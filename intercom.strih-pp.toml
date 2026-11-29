@@ -70,9 +70,11 @@ cmc_port = 8802
 flows_port = 4457
 process_id = 1
 network_rate = 96000
-# intercom#46 (dstack#381): 4.5 ms (25.11-26.11.2026) had 1 late packet and network peaks up to
-# 4.24 ms, so strih-pp is back on the default terms (P = 13.04 ms). A later step down needs a day
-# whose max arrival is at most half of P (about 9 ms), once the PP link is clean (dstack#487).
+# intercom#46 (dstack#381): 4.5 ms (25.11.2026) had a late packet (network peaks to 4.24 ms), so it
+# went back to the default 13.04 ms. After the PP link fix (dstack#487) the 29.11 service peaked at
+# 2362 us, so P = the default 1 ms network latency + 7 ms = 8 ms. Any late packet in dstack's
+# next-day read puts it back to 13.04 ms.
+receive_buffer_ms = 7.0
 
 [[dlink.subscribe]]
 rx = "STREAM L"
