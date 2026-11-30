@@ -4,6 +4,8 @@ name: Release
 #   intercom-hub-linux-amd64.tar.gz         the hub binary, its systemd unit, the routing TOMLs and the
 #                                           cutters' tray icon `intercom-tray` (intercom#34)
 #   intercom-hub-linux-amd64.tar.gz.sha256  `sha256sum` of the tarball
+#   intercom-cambox-linux-amd64.tar.gz      the cambox service (scripts/package_cambox.sh, intercom#55)
+#   intercom-cambox-linux-amd64.tar.gz.sha256
 # camera-box fetches these by exact tag, never "latest" (issue 1467: a stale hub dropped the FOH).
 #
 # One way in: workflow_call from ci.yml after release-tag pushed the tag on a main commit that passed
@@ -11,9 +13,9 @@ name: Release
 # binary that run built and tested; it must report the tag's version and load every TOML it ships.
 # There is no tag-push trigger: a release never skips the gates and never comes from off main.
 #
-# Published assets never change. A release that already carries both assets is left alone, so a
+# Published assets never change. A release that already carries all its assets is left alone, so a
 # later "re-run all jobs" (a new rustc, a new binary) cannot replace what a box already installed
-# (issue 1467). Only a release missing both assets is (re)published.
+# (issue 1467). Only a release without any of them is (re)published.
 on:
   workflow_call:
     inputs:
@@ -55,11 +57,12 @@ jobs:
       # intercom#39: intercom-tray links WebKitGTK 4.1 (its mix window), which the runner image
       # lacks, so its `--version` below would not even start without it. The runtime package only,
       # with the tray job's apt retry.
-      - name: WebKitGTK runtime for intercom-tray --version
+      # intercom-cambox (intercom#55) links ALSA the same way.
+      - name: WebKitGTK and ALSA runtimes for the --version checks
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libwebkit2gtk-4.1-0
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libwebkit2gtk-4.1-0 libasound2t64
 
       - name: The binary reports the tag's version and loads every TOML
         env:
@@ -113,7 +116,35 @@ jobs:
           sha256sum intercom-hub-linux-amd64.tar.gz > intercom-hub-linux-amd64.tar.gz.sha256
           cat intercom-hub-linux-amd64.tar.gz.sha256
 
-      - name: Upload the tarball
+      # intercom#55: the package the caller run built and tested, published as it is.
+      - name: Download the caller run's cambox package
+        uses: actions/download-artifact@v4
+        with:
+          name: intercom-cambox-linux-amd64
+          path: .
+
+      - name: The cambox package is whole and is this tag's
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          pkg=intercom-cambox-linux-amd64.tar.gz
+          sha256sum -c "$pkg.sha256"
+          tar -tzf "$pkg" > cambox-members.txt
+          printf '%s\n' README.md button-vectors.json intercom-cambox intercom-cambox.example.toml intercom-cambox.service \
+            | diff - cambox-members.txt
+          mkdir cambox-package
+          tar -xzf "$pkg" -C cambox-package
+          got="$(cambox-package/intercom-cambox --version)"
+          want="intercom-cambox ${TAG#v} ($(git rev-parse HEAD))"
+          echo "want ${want}, got ${got}"
+          if [ "$got" != "$want" ]; then
+            echo "::error::the cambox package is not the one for ${TAG} -- refusing to publish it"
+            exit 1
+          fi
+          cambox-package/intercom-cambox --check-config --config cambox-package/intercom-cambox.example.toml
+
+      - name: Upload the tarballs
         uses: actions/upload-artifact@v4
         with:
           name: release-tarball
@@ -121,6 +152,8 @@ jobs:
           path: |
             intercom-hub-linux-amd64.tar.gz
             intercom-hub-linux-amd64.tar.gz.sha256
+            intercom-cambox-linux-amd64.tar.gz
+            intercom-cambox-linux-amd64.tar.gz.sha256
 
   publish:
     name: Create the GitHub Release
@@ -135,7 +168,7 @@ jobs:
           name: release-tarball
           path: ./artifacts
 
-      # Never replace a published asset: both present = done (a re-run), one present = a broken
+      # Never replace a published asset: all present = done (a re-run), some present = a broken
       # release a person must look at, none = publish.
       - name: Published assets never change
         id: existing
@@ -153,13 +186,13 @@ jobs:
             names=""
           fi
           n=0
-          for a in intercom-hub-linux-amd64.tar.gz intercom-hub-linux-amd64.tar.gz.sha256; do
+          for a in intercom-{hub,cambox}-linux-amd64.tar.gz{,.sha256}; do
             if grep -qxF -- "$a" <<<"$names"; then n=$((n + 1)); fi
           done
           case "$n" in
-            2) echo "${TAG} already carries both assets: left unchanged"; echo "publish=no" >> "$GITHUB_OUTPUT" ;;
+            4) echo "${TAG} already carries all four assets: left unchanged"; echo "publish=no" >> "$GITHUB_OUTPUT" ;;
             0) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::${TAG} carries only one of its two assets: fix it by hand, never overwrite"; exit 1 ;;
+            *) echo "::error::${TAG} carries only ${n} of its four assets: fix it by hand, never overwrite"; exit 1 ;;
           esac
 
       - name: Create Release
@@ -173,4 +206,6 @@ jobs:
           files: |
             artifacts/intercom-hub-linux-amd64.tar.gz
             artifacts/intercom-hub-linux-amd64.tar.gz.sha256
+            artifacts/intercom-cambox-linux-amd64.tar.gz
+            artifacts/intercom-cambox-linux-amd64.tar.gz.sha256
           generate_release_notes: true

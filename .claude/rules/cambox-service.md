@@ -1,0 +1,40 @@
+---
+paths:
+  - "cambox/**"
+  - "audio/**"
+  - "systemd/intercom-cambox.service"
+  - "scripts/package_cambox.sh"
+---
+
+# The camera box service (`cambox/`, intercom#55)
+
+The binding design is the record 7289428412 on intercom#55, with its amendments. `cambox/README.md`
+ships with the package and holds the config keys, the status and the PRIVACY text. Update it with
+every change to one of them. camera-box pins and installs the service; agree any change to a fixed
+value with it first.
+
+- **Mic samples leave only through `gate.rs`.** `MicAudio`'s samples are private there, and a packet
+  is built from a `Payload`, which only a gate makes. Never add another reader (a `compile_fail`
+  doctest guards it). A closed gate sends zeros, never nothing: the hub has to hear a camera's new
+  address before it sends return audio there (`tests/hub_learning.rs`, the hub's real code).
+- **The limiter holds 24 frames.** The first real packet after the gate opens zeroes them
+  (`STALE_HEAD_FRAMES`), or audio from before the opening would leave.
+- **`NetworkFill` wants arrival times on the CONSUMER's clock.** Here that is the headset card, so
+  `CardClock` counts played blocks. Timed on CLOCK_MONOTONIC, a +540 ppm card breaks the rate fit.
+- **Locks:** nobody does I/O or logs while holding the hub table. A guard made inside a larger
+  expression lives to the end of its statement. `Run { a: lock(x).len(), b: f_that_locks_x() }`
+  deadlocks, and `match lock(x).foo() { .. }` holds the lock through every arm.
+- **One sending socket per hub**, replaced when its address changes.
+- **Fixed for camera-box:** unit `intercom-cambox.service`, main thread `intercom-cambox`, exit 78 for a
+  config error, 70 for a panic. The `audio` thread opens both PCMs. Neither the card nor UDP 6980 is
+  held during the 2 s wait.
+- **The button** follows `button-vectors.json`, which camera-box reads too. Work out each expected
+  result from the rule, never from this code's output. Any loss re-opens ALL devices.
+- **Fake card:** `tests/support/fake_card.rs` runs the real service in a child process; locked files
+  stand in for the PCMs. It is never packaged. Release times from it are not a real card's.
+- **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
+  minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides
+  about added latency before any install.
+- Not tested here: a real card, a headset, CPU use on a camera, lost picture frames, the unit on a
+  read-only root, and a hub address that does not answer ARP (unprivileged network namespaces are
+  blocked on dev1).

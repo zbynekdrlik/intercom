@@ -1,7 +1,8 @@
 # intercom
 
-The strih/stream intercom: the mix-minus hub (`hub/`, crate `intercom-hub`), the shared VBAN codec
-(`vban/`, crate `intercom-vban`), the phone PWA (`web/`, embedded in the hub binary), the Leptos web UI
+The strih/stream intercom: the mix-minus hub (`hub/`, crate `intercom-hub`), the camera box service (`cambox/`,
+crate `intercom-cambox`), their shared clock crossing (`audio/`, crate `intercom-audio`), the shared
+VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA (`web/`, embedded in the hub binary), the Leptos web UI
 (`ui/`, crate `intercom-ui`: the cutters' level page since intercom#48) and the routing TOMLs (`intercom.*.toml`). Split from camera-box on 2026-11-01; start with `docs/HANDOVER.md`.
 
 ## Release contract with camera-box
@@ -22,6 +23,7 @@ The strih/stream intercom: the mix-minus hub (`hub/`, crate `intercom-hub`), the
 - HDMI audio leg -> `.claude/rules/strih-intercom-hdmi-leg.md`
 - the cutters' level sliders (loopback `:8791`, `[[level]]`, `levels_file`) -> `.claude/rules/strih-intercom-levels.md`
 - the Leptos web UI (`ui/`, Trunk -> `ui/dist`, embedded by `hub/build.rs`) -> `.claude/rules/web-ui.md`
+- the camera box service (`cambox/`: mic gate, button, card/6980 lifecycle, package) -> `.claude/rules/cambox-service.md`
 - card (ALSA) leg -> `.claude/rules/strih-intercom-alsa-leg.md`
 - the hub's Dante device (dstack dlink) -> `.claude/rules/strih-intercom-dlink.md`
 - the cameramen's Discord thread (`scripts/discord_thread.py`, mention-only, owner's rule) -> `.claude/rules/discord-thread.md`

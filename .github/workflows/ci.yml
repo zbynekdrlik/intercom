@@ -88,7 +88,8 @@ jobs:
 
       # intercom#42 phase 3: the hub-side TURN relay tests run a REAL TURN server (coturn's
       # turnserver as a user process on loopback, hub/tests/coturn); a missing one fails them.
-      - name: coturn (the TURN relay tests)
+      # intercom#55: `intercom-cambox` links ALSA (libasound2-dev).
+      - name: coturn (the TURN relay tests) and the ALSA headers
         # A stuck apt fetch must fail fast (23.11.2026: one hung 1.5 h under the 6 h job default).
         timeout-minutes: 10
         env:
@@ -96,7 +97,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn libasound2-dev
           command -v turnserver
 
       - name: Check formatting
@@ -106,11 +107,27 @@ jobs:
       - name: Clippy (intercom members)
         run: cargo clippy -p intercom-vban -p intercom-hub --all-targets --locked -- -D warnings
 
+      - name: Clippy (the cambox service and the shared audio crate)
+        run: cargo clippy -p intercom-audio -p intercom-cambox --all-targets --locked -- -D warnings
+
       - name: Clippy (intercom-hub, --no-default-features — stub picture path)
         run: cargo clippy -p intercom-hub --no-default-features --all-targets --locked -- -D warnings
 
       - name: Test (intercom members)
         run: cargo test -p intercom-vban -p intercom-hub --locked
+
+      - name: Test (the cambox service and the shared audio crate)
+        run: cargo test -p intercom-audio -p intercom-cambox --locked
+
+      # The hub is a dev-dependency of one test only. It must never get into the service.
+      - name: The cambox service does not link the hub
+        run: |
+          set -euo pipefail
+          cargo tree -p intercom-cambox -e normal --locked > cambox-tree.txt
+          grep -q '^intercom-cambox ' cambox-tree.txt
+          if grep -E 'intercom-hub|dstack|dlink|str0m' cambox-tree.txt; then
+            echo "::error::intercom-cambox links the hub or its stack"; exit 1
+          fi
 
       - name: Test (intercom-hub, --no-default-features — stub picture path)
         run: cargo test -p intercom-hub --no-default-features --locked
@@ -132,6 +149,34 @@ jobs:
           name: intercom-hub-linux-amd64
           if-no-files-found: error
           path: target/release/intercom-hub
+
+      # intercom#55. This workflow runs on a push, so GITHUB_SHA is the pushed commit itself (a
+      # PR's head, never a merge of it). A run on dev only makes a test package: it publishes
+      # nothing. The release publishes the package its own main run built here.
+      - name: Build and package the cambox service
+        env:
+          INTERCOM_GIT_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$INTERCOM_GIT_COMMIT"
+          cargo build --release --bin intercom-cambox -p intercom-cambox --locked
+          scripts/package_cambox.sh target/release/intercom-cambox dist-cambox
+          version="$(target/release/intercom-cambox --version)"
+          echo "$version"
+          grep -qF "($INTERCOM_GIT_COMMIT)" <<<"$version"
+          echo "The newest glibc symbols it needs:"
+          objdump -T target/release/intercom-cambox > symbols.txt
+          grep -o 'GLIBC_[0-9.]*' symbols.txt | sort -Vu | tail -n 3
+
+      - name: Upload the cambox package
+        uses: actions/upload-artifact@v4
+        with:
+          name: intercom-cambox-linux-amd64
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            dist-cambox/intercom-cambox-linux-amd64.tar.gz
+            dist-cambox/intercom-cambox-linux-amd64.tar.gz.sha256
 
   tray:
     name: Tray (intercom-tray, its own workspace)
@@ -305,7 +350,8 @@ jobs:
 
       # intercom#42 phase 3: the hub-side TURN relay tests run a REAL TURN server (coturn's
       # turnserver as a user process on loopback, hub/tests/coturn); a missing one fails them.
-      - name: coturn (the TURN relay tests)
+      # intercom#55: `intercom-cambox` links ALSA (libasound2-dev).
+      - name: coturn (the TURN relay tests) and the ALSA headers
         # A stuck apt fetch must fail fast (23.11.2026: one hung 1.5 h under the 6 h job default).
         timeout-minutes: 10
         env:
@@ -313,7 +359,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn libasound2-dev
           command -v turnserver
 
       - name: Install coverage tools (prebuilt)
