@@ -86,7 +86,7 @@ async function hubState() {
 }
 
 test("two phones: each hears the cutter's tone, and A's mic reaches B but never A itself", async ({ browser }) => {
-  test.setTimeout(90000); // the ICE-quiet drop alone takes ~15 s (str0m's ICE-lite pair timeout)
+  test.setTimeout(90000); // the ICE-quiet drop alone takes ~25 s (str0m's 15 s ICE-lite pair timeout + the hub's 10 s ICE grace)
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
@@ -164,14 +164,15 @@ test("two phones: each hears the cutter's tone, and A's mic reaches B but never 
   await b.close({ runBeforeUnload: true });
   await expect.poll(async () => (await hubState()).webrtc.phones.map((p) => p.display)).toEqual(["Kamera 7"]);
   await ctxB.close();
-  // ... and a phone that vanishes without a word is dropped by the hub once its ICE goes quiet.
+  // ... and a phone that vanishes without a word is dropped by the hub once its ICE stayed quiet
+  // past the grace (intercom#42: 15 s to Disconnected + the 10 s ICE grace = ~25 s).
   // The renderer is crashed, so no pagehide, no DELETE and no DTLS close reach the hub: only the
   // missing STUN checks do (closing the context would fire pagehide -> DELETE).
   const cdp = await ctxA.newCDPSession(a);
   // Page.crash never answers (its target is gone), so it is not awaited: the hub sees the
   // phone's checks stop.
   cdp.send("Page.crash").catch(() => {});
-  await expect.poll(async () => (await hubState()).webrtc.phones.length, { timeout: 30000 }).toBe(0);
+  await expect.poll(async () => (await hubState()).webrtc.phones.length, { timeout: 40000 }).toBe(0);
   const ended = fs
     .readFileSync(path.join(hubCtl.RUN_DIR, "hub.log"), "utf8")
     .split("\n")
