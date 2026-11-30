@@ -194,3 +194,40 @@ fn the_start_log_shows_the_configured_key_and_the_split() {
     );
     assert!(line.contains("latency = ?d.latency"), "{line}");
 }
+
+#[test]
+fn the_clock_back_limit_follows_w_in_dstack_s_own_schedule() {
+    // dstack::stream::Blocks::next (v0.6.215): a block due more than W + B ahead of media now is
+    // the clock gone back, and the schedule starts again. Real schedule, the device's own Timing;
+    // the PTP clock's re-anchor path around it is not run here.
+    use dstack::stream::{Blocks, Cause, Due, Timing};
+    for (w, margin, limit_us) in [(None, 1440, 16_333), (Some(42.67), 4096, 44_000)] {
+        let lines = w.map_or(String::new(), |ms| format!("work_margin_ms = {ms}"));
+        let device = snv_with(&lines)
+            .unwrap()
+            .dlink
+            .unwrap()
+            .link_config(48_000)
+            .device()
+            .unwrap();
+        let timing = Timing::of(&device);
+        assert_eq!((timing.margin, timing.block), (margin, 128));
+        let fresh = Blocks::bootstrap(1_000_000_000, timing);
+        let due = fresh.due();
+        let mut b = fresh;
+        let wait = due - margin - 128;
+        assert_eq!(b.next(wait), Due::Wait { until: due }, "{w:?}");
+        let mut b = fresh;
+        assert_eq!(
+            b.next(wait - 1),
+            Due::Rebootstrap {
+                skipped: 0,
+                cause: Cause::ClockBack
+            },
+            "{w:?}"
+        );
+        // W + B in time: the largest wait a schedule may hold (a clock step back of W + 1 to W + B
+        // samples restarts it, by where the step falls in the block).
+        assert_eq!((margin + 128) * 1_000_000 / 96_000, limit_us, "{w:?}");
+    }
+}
