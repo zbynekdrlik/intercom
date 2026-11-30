@@ -86,7 +86,9 @@ async function hubState() {
 }
 
 test("two phones: each hears the cutter's tone, and A's mic reaches B but never A itself", async ({ browser }) => {
-  test.setTimeout(120000); // the ICE-quiet drop alone takes ~25 s (str0m's 15 s ICE-lite pair timeout + the hub's 10 s ICE grace)
+  // The ICE-quiet drop alone takes ~25 s (str0m's 15 s ICE-lite pair timeout + the hub's 10 s ICE
+  // grace, polled for up to 40 s); the steps before it take ~30 s.
+  test.setTimeout(120000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
@@ -184,7 +186,7 @@ test("two phones: each hears the cutter's tone, and A's mic reaches B but never 
   // ... only after the ICE grace ran out (intercom#42): kept first, then ended with grace_ms.
   const kept = hubLog.filter((l) => l.includes("keeping the session for the grace") && l.includes("Kamera 7"));
   expect(kept.length, kept.join("\n")).toBe(1);
-  expect(ended[0], "ended once its grace ran out").toMatch(/grace_ms=(\d{5,})/);
+  expect(ended[0], "ended once its grace ran out").toMatch(/grace_ms=(\d+)/);
   expect(Number(ended[0].match(/grace_ms=(\d+)/)[1]), "the whole 10 s grace").toBeGreaterThanOrEqual(10000);
   await ctxA.close();
 });

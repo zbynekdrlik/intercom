@@ -11,7 +11,7 @@ mod webrtc_phone;
 use webrtc_phone::*;
 
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use intercom_hub::webrtc_leg::{ice_grace_step, IceGraceStep, PhoneFacet, ICE_DISCONNECT_GRACE};
@@ -19,12 +19,63 @@ use str0m::IceConnectionState::{Checking, Completed, Connected, Disconnected, Ne
 
 /// str0m's ICE-lite pair timeout (`is` 0.12 `RECENT_BINDING_REQUEST`).
 const ICE_LITE_TIMEOUT: Duration = Duration::from_secs(15);
-/// The hub's grace after `Disconnected` (the design's 10 s).
-const GRACE: Duration = Duration::from_secs(10);
+const GRACE: Duration = ICE_DISCONNECT_GRACE;
 
-#[test]
-fn the_grace_is_the_designs_ten_seconds() {
-    assert_eq!(ICE_DISCONNECT_GRACE, GRACE);
+/// The hub's journal for this test binary (the network task logs from tokio's threads, so a
+/// global subscriber): the tests tell their phones apart by display name.
+#[derive(Clone, Default)]
+struct HubLog(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for HubLog {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for HubLog {
+    type Writer = HubLog;
+    fn make_writer(&'a self) -> HubLog {
+        self.clone()
+    }
+}
+
+fn hub_log() -> &'static HubLog {
+    static LOG: OnceLock<HubLog> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = HubLog::default();
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(log.clone())
+            .init();
+        log
+    })
+}
+
+/// The journal lines naming `display` and containing `what`.
+fn log_lines(display: &str, what: &str) -> Vec<String> {
+    let text = String::from_utf8_lossy(&hub_log().0.lock().unwrap()).into_owned();
+    let tag = format!("display={display} ");
+    text.lines()
+        .filter(|l| l.contains(what) && l.contains(&tag))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The number after `field=` in a journal line.
+fn field_ms(line: &str, field: &str) -> u64 {
+    let at = line
+        .find(&format!("{field}="))
+        .unwrap_or_else(|| panic!("no {field} in {line}"));
+    line[at + field.len() + 1..]
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| panic!("no number after {field}= in {line}"))
 }
 
 // A browser (libwebrtc nominates a lite peer again only once its pair is writable) comes back
@@ -32,6 +83,11 @@ fn the_grace_is_the_designs_ten_seconds() {
 // str0m test phone nominates on every check, so the live tests below never pass Checking.
 #[test]
 fn the_grace_runs_through_checking_and_ends_only_on_connected_or_completed() {
+    assert_eq!(
+        ICE_DISCONNECT_GRACE,
+        Duration::from_secs(10),
+        "the design's 10 s"
+    );
     let t0 = Instant::now();
     let at = |ms: u64| t0 + Duration::from_millis(ms);
     // No grace running: nothing but Disconnected starts one.
@@ -117,10 +173,11 @@ async fn wait_disconnected(hub: &Hub, within: Duration) -> (PhoneFacet, Instant)
 // A phone that goes Disconnected and recovers within the 10 s grace keeps its session and slot.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slot() {
+    hub_log();
     let hub = start_hub(2).await;
     // Its sends lost 1 s after the connect for 17 s (the 29.11. shape: it kept hearing the room):
     // the hub's ICE goes Disconnected ~15 s after the phone's last check, the phone's checks
-    // resume ~2 s into the grace.
+    // resume ~2-4 s into the grace (its STUN retransmit backoff after 17 s without an answer).
     let gap = ICE_LITE_TIMEOUT + Duration::from_secs(2);
     let client = spawn_gapped_phone(
         &hub,
@@ -154,6 +211,19 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
         into_grace < GRACE - Duration::from_secs(3),
         "recovered {into_grace:?} into the grace: too close to its end"
     );
+    // The journal: the grace started once, and the recovery says how long it ran.
+    assert_eq!(
+        log_lines("Simon", "keeping the session for the grace").len(),
+        1
+    );
+    let recovered = log_lines("Simon", "webrtc: ICE recovered");
+    assert_eq!(recovered.len(), 1, "{recovered:?}");
+    let after_ms = field_ms(&recovered[0], "after_ms");
+    assert!(
+        (1..GRACE.as_millis() as u64).contains(&after_ms),
+        "{}",
+        recovered[0]
+    );
     let back = only_phone(&hub).unwrap();
     assert_eq!(back.id, before.id, "recovered in place, no new session");
     assert_eq!(back.slot, before.slot, "the slot was kept");
@@ -175,11 +245,13 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
     let still = only_phone(&hub).expect("kept past the grace once recovered");
     assert_eq!(still.id, before.id);
     assert_eq!(hub.shared.snapshot().sessions_ended, 0);
+    assert!(log_lines("Simon", "phone session ended").is_empty());
     let (_, run) = client.await.unwrap();
     assert!(run.connected);
     // The hub kept sending the room to the phone through the whole gap, its grace included
     // (str0m keeps the pair's destination while Disconnected).
     let in_gap_s = run.received_in_gap as f64 / 48_000.0;
+    println!("the phone heard {in_gap_s:.1} s of the room in its {gap:?} gap");
     assert!(
         in_gap_s > gap.as_secs_f64() - 1.0,
         "the phone heard {in_gap_s:.1} s of the room in its {gap:?} gap"
@@ -189,11 +261,12 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
 // A phone that stays Disconnected past the 10 s grace is ended and its slot freed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_whose_ice_stays_quiet_past_the_grace_is_ended() {
+    hub_log();
     let hub = start_hub(2).await;
     // Quiet 1 s after the connect until the run ends: a phone that vanished.
     let client = spawn_gapped_phone(
         &hub,
-        "Simon",
+        "Vanished",
         Duration::from_secs(1),
         Duration::from_secs(120),
         false,
@@ -228,6 +301,24 @@ async fn a_phone_whose_ice_stays_quiet_past_the_grace_is_ended() {
     let f = hub.shared.snapshot();
     assert_eq!(f.sessions_ended, 1, "{f:?}");
     assert_eq!(f.phones_connected, 0, "{f:?}");
+    // The journal: the grace started, never recovered, and the end line carries its length.
+    assert_eq!(
+        log_lines("Vanished", "keeping the session for the grace").len(),
+        1
+    );
+    assert!(log_lines("Vanished", "ICE recovered").is_empty());
+    let ended = log_lines("Vanished", "phone session ended");
+    assert_eq!(ended.len(), 1, "{ended:?}");
+    assert!(
+        ended[0].contains(r#"why="ICE disconnected""#),
+        "{}",
+        ended[0]
+    );
+    assert!(
+        field_ms(&ended[0], "grace_ms") >= GRACE.as_millis() as u64,
+        "{}",
+        ended[0]
+    );
     let (_, run) = client.await.unwrap();
     assert!(run.connected);
 }

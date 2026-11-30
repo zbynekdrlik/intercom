@@ -1536,9 +1536,9 @@ the end).
 - **Slot deadlines.** A phone's slot is held 3 s (`STUN_DEADLINE`) for its first valid STUN
   binding request (`is_stun` + `Rtc::accepts`), then 10 s (`CONNECT_DEADLINE`) for ICE + DTLS. A
   phone is also dropped on leave, ICE `Disconnected` past its grace, a dead `Rtc`, an rtc error
-  or its replace; its slot frees with a new generation, so a late packet never reaches the next phone. Each packet
-  carries its room tick and the RTP time is `(tick - first tick) x 960` (`rtp_time_for`), so a
-  packet the full queue dropped still moves the phone's clock on.
+  or its replace; its slot frees with a new generation, so a late packet never reaches the next
+  phone. Each packet carries its room tick and the RTP time is `(tick - first tick) x 960`
+  (`rtp_time_for`), so a packet the full queue dropped still moves the phone's clock on.
 - **The ICE grace (intercom#42, the 29.11.2026 SNV drops; design issuecomment-7294358437).** One
   phone lost 7 of 10 sessions to `why="ICE disconnected"` 19-29 s after the start: a short gap in
   its STUN checks (Wi-Fi power save, a roam) made str0m say `Disconnected` 15 s later, and the hub
@@ -1569,8 +1569,9 @@ the end).
     the shared harness `hub/tests/webrtc_phone/`): its sends lost for 17 s (`gap_uplink_only`, the
     29.11. shape) and back = the same session and slot, ICE recovered well inside the grace, the
     room heard through the whole gap, its audio in the slot again; quiet both ways for good = kept
-    for the grace, then ended. `webrtc.spec.js` (a crashed page) checks the journal: the grace line,
-    then the end line with `grace_ms` >= 10000.
+    for the grace, then ended; both read the journal (`ICE recovered` + `after_ms`, the end line's
+    `grace_ms`). `webrtc.spec.js` (a crashed page) checks the journal too: the grace line and the
+    end line with `grace_ms` >= 10000.
 - **phones-room thread** (`webrtc_room.rs`, "phones-room", `PaceSchedule` 20 ms): takes H from the
   phones bus ring the block loop feeds (the same `PacedRing` the Janus sender pops; the block loop
   now feeds `phones_ring = (pid, ring)` whichever leg runs), each phone's mic from its own
