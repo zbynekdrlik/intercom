@@ -1436,6 +1436,18 @@ name = "intercom-audio"
 version = "1.9.39"
 
 [[package]]
+name = "intercom-cambox"
+version = "1.9.39"
+dependencies = [
+ "anyhow",
+ "intercom-audio",
+ "intercom-vban",
+ "libc",
+ "serde",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "intercom-hub"
 version = "1.9.39"
 dependencies = [

@@ -7,7 +7,7 @@
 # differs from the tag. 1.9.0 continues past the 1.8.x hubs camera-box deployed, so no box ever
 # sees its hub version go down.
 [workspace]
-members = ["vban", "audio", "hub"]
+members = ["vban", "audio", "hub", "cambox"]
 # The tray (intercom#34) is its own workspace with its own lockfile: its GTK tree (glib-macros ->
 # proc-macro-crate) pins toml_datetime =0.6.3, which would pull the hub's own `toml` down to 0.8.2.
 # The web UI (intercom#48, `ui/`, Leptos CSR -> WASM by Trunk) is its own workspace too: the
