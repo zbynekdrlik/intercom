@@ -46,3 +46,6 @@ tracing-appender = "0.2"
 
 [dev-dependencies]
 tempfile = "3.9"
+# Only for `tests/hub_learning.rs`, which runs against the hub's real address learning. The service
+# itself never links the hub (CI checks the normal dependency tree).
+intercom-hub = { path = "../hub" }

@@ -17,9 +17,9 @@ use crate::wire::{RETURN_FRAMES, RETURN_SAMPLES, SAMPLE_RATE};
 pub const BLOCK_FRAMES: usize = 256;
 
 /// The fixed depth the queue starts at and is held around: three blocks, 16 ms. It never adapts.
-/// A pop needs one block plus the resampler's 16 frames, and the depth drops by one packet (256
-/// frames) each time the hub's clock slips past the card's. Two blocks would not cover both
-/// (`tests/latency_bench.rs`).
+/// With two, 1 ms of jitter already causes dropouts at some phases between the hub and the card;
+/// with three it causes none. A single packet may be 5.5 to 10.5 ms late, depending on that phase;
+/// a longer stall costs a dropout (`tests/latency_bench.rs`).
 pub const TARGET_BLOCKS: usize = 3;
 pub const TARGET_FRAMES: usize = TARGET_BLOCKS * BLOCK_FRAMES;
 
@@ -42,24 +42,19 @@ pub struct ReturnQueue {
 
 impl Default for ReturnQueue {
     fn default() -> Self {
-        Self::with_target(TARGET_FRAMES)
-    }
-}
-
-impl ReturnQueue {
-    /// A queue with another fixed depth (the benches compare depths).
-    pub fn with_target(target_frames: usize) -> Self {
         ReturnQueue {
             left: VecDeque::with_capacity(CAP_FRAMES + 2 * RETURN_FRAMES),
             right: VecDeque::with_capacity(CAP_FRAMES + 2 * RETURN_FRAMES),
-            fill: NetworkFill::with_rate(target_frames, CAP_FRAMES, SAMPLE_RATE),
+            fill: NetworkFill::with_rate(TARGET_FRAMES, CAP_FRAMES, SAMPLE_RATE),
             out: vec![vec![0; BLOCK_FRAMES]; 2],
             last_rx: None,
             ran_dry: false,
             underruns: 0,
         }
     }
+}
 
+impl ReturnQueue {
     /// Drop what is queued and start again from the fixed depth.
     pub fn restart(&mut self) {
         self.left.clear();
@@ -71,7 +66,7 @@ impl ReturnQueue {
     /// Forget everything the stream taught, its clock too (the hub has another address).
     pub fn clear(&mut self) {
         let underruns = self.underruns;
-        *self = Self::with_target(self.fill.target());
+        *self = Self::default();
         self.underruns = underruns;
     }
 
