@@ -18,7 +18,6 @@
 pub mod alsa_card;
 pub mod alsa_leg;
 pub mod alsa_spec;
-pub mod asrc;
 pub mod block_clock;
 // The part-1 connector -> HDMI PCM matcher (issue 1424). The hub's own copy since the split from
 // camera-box (intercom#1): camera-box keeps the appliance copy and its C-twin parity test against the
@@ -27,7 +26,6 @@ pub mod dante_guard;
 pub mod dlink_leg;
 pub mod drm_output_audio_match;
 pub mod engine;
-pub mod fir;
 pub mod hdmi_audio;
 pub mod hdmi_leg;
 pub mod http;
@@ -54,10 +52,13 @@ pub mod turn;
 pub mod ui_assets;
 pub mod vban_classify;
 pub mod vban_io;
-pub mod vban_jitter;
 pub mod vban_rate;
 pub mod webrtc_http;
 pub mod webrtc_leg;
 pub mod webrtc_room;
 pub mod webrtc_signal;
 pub mod webrtc_turn;
+
+// The clock crossing, shared with the cambox service since intercom#55 (crate `intercom-audio`),
+// under the paths it always had here.
+pub use intercom_audio::{asrc, fir, vban_jitter};

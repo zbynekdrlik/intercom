@@ -1432,6 +1432,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "intercom-audio"
+version = "1.9.39"
+
+[[package]]
 name = "intercom-hub"
 version = "1.9.39"
 dependencies = [
@@ -1442,6 +1446,7 @@ dependencies = [
  "dstack",
  "futures-util",
  "hyper-util",
+ "intercom-audio",
  "intercom-vban",
  "jpeg-encoder",
  "libc",

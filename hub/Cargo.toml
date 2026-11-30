@@ -33,6 +33,8 @@ ndi = ["dep:libloading"]
 [dependencies]
 # The ONE shared VBAN codec (byte-identical to the appliance's src/vban.rs re-export).
 intercom-vban = { path = "../vban" }
+# The resampler and the fill controller, shared with the cambox service (intercom#55).
+intercom-audio = { path = "../audio" }
 # axum `ws` = the /ws live-state push; tokio `net`+`time`+`sync` = the UDP adapter + the output
 # re-resolve / Janus keepalive timers + the watch channel the http layer reads (the bkshading service
 # skeleton). The block loop itself runs on its own OS thread, not on tokio's timer (issue 1401).
