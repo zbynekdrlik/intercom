@@ -9,6 +9,8 @@ paths:
   - "hub/src/pktinfo.rs"
   - "hub/src/http_serve.rs"
   - "hub/tests/dante_guard_25.rs"
+  - "hub/tests/dlink_*_56.rs"
+  - "hub/tests/support/dlink_sim.rs"
 ---
 
 # The hub's own Dante device: dstack `dlink` in process (intercom#5)
@@ -219,3 +221,54 @@ and the box's nginx keeps `127.0.0.1:8790`.
   to the default 13.041666 ms (the exact default; 13.04 is rounded). A late packet in dstack's
   next-day read means back to the default. Pinned in `hub/tests/dlink_5.rs`.
 - strih-snv: default terms (50 late, 6.39 ms max; no margin). Change only on dstack's review.
+
+## The optional pump margin `work_margin_ms` (intercom#56, dstack#526; OFF by default)
+
+- **What it is:** `[dlink] work_margin_ms` (ms, decimals) goes to dlink's `Config::work_margin_ns`
+  only when set: W, how late dlink's pump may run before it skips blocks. Unset = dlink's RX-only
+  default, 1440 samples (15 ms), so the config and the split stay exactly as before (pinned for both
+  shipped TOMLs in `hub/tests/dlink_work_margin_56.rs`). dlink's `device()` / `split()` decide the
+  limits (192..=4096 samples at 96 kHz, rounded to the nearest sample) and word the refusal; the
+  hub checks only the ms format of its other terms. 42.67 ms = 4096 samples = 42.666666 ms.
+- **It is NOT a fix**, and no shipped TOML sets it. The cause of the 29./30.11 losses is not known.
+  Setting it on a rig needs dstack's evidence, an agreed off-air test and the OWNER's decision.
+- **Seen:** `/api/state` `participants[<foh_dante>].dlink.latency.work_margin_ns` (the W used,
+  whole samples: 42666666 for 42.67); the start line `dlink: the hub's Dante device enabled`
+  carries `work_margin_ms` (the key) and `latency` (the split). No `/api/state` field was added.
+- **The baseline of a trial is the SAME build with the key unset**, compared with the key set,
+  never 1.9.37 (which also lacks the late-pass log below).
+- **Install note:** the release package also carries `intercom.strih-pp.toml` with
+  `receive_buffer_ms = 7.0` (P = 8 ms, dstack#381). A build for dstack#526 must NOT be installed on
+  strih-pp: dstack#381 is a separate step after 2.12.2026 and needs dstack's OK for its 24 h read.
+- **Rollback order:** REMOVE the key from `/etc/intercom-hub/intercom.toml` FIRST, then install
+  1.9.37 or 1.9.38: both refuse an unknown `[dlink]` key and would not start.
+- **What the model says** (`hub/tests/dlink_late_burst_56.rs` + `support/dlink_sim.rs`, simulated
+  time; real: dstack's pump schedule, dlink's `Rated`, the hub's processor, ring, drain and leg;
+  modelled: the pump loop, sockets, Dante rings, the `dlink-rx` and hub-mix loops, one clock). The
+  matrix (672 runs of 120 s) is in `~/.claude/work-products/intercom-56/matrix.csv` (dev1), not here:
+  - W 1440: a pump 20-30 ms late skips 15-23 blocks, 20-30 ms are never played, no silence, and the
+    leg's latency drops by as much, then walks back over minutes (not back after 119 s). 40 ms: 42.7
+    ms of silence + 40 ms never played, latency +2.7 ms after.
+  - W 4096: up to 30 ms nothing is lost. 40 ms: no skip but the leg runs dry once (5-11 ms of
+    silence) and its latency stays +5.3 ms (inside the leg's dead band, so for good); with 400 /
+    800 us blocks up to +10.7 / +21.3 ms, the latter still +6.4 ms after 119 s. 46 ms: exactly W
+    1440's loss.
+  - `dlink-rx` held 20-60 ms longer than the pump: W 4096 gains less and less; at +60 ms it
+    overflows the 4096-frame ring (192-960 frames dropped), W 1440 never does.
+  - The clock-back restart (dstack `Blocks::next`) moves with W: a step back of W + 1 .. W + B
+    samples, 15.0-16.3 ms at W 1440, 42.7-44.0 ms at W 4096 (dstack's schedule, pinned; the PTP
+    re-anchor path around it not run).
+
+## The late `dlink-rx` pass log (intercom#56)
+
+- `dlink-rx` reads the clock once at each pass's start. A gap of `LATE_PASS_GAP` (10 ms) or more
+  between two starts (the loop sleeps 1 ms) is a late pass; `LatePasses` (pure) keeps the count and
+  the longest gap. At most one WARN per `LATE_PASS_LOG_FLOOR` (10 s), written after the pass's drain:
+  `dlink: dlink-rx passes were late participant=foh_dante late_wakes=N max_gap_ms=X total=T`. It
+  says only that a pass was LATE, never why. Normal 1 ms passes log nothing.
+- Cost on dev1 (release, not strih-snv): 32 ns a pass (clock read + check, 13 ns the check), 2.2 us
+  for a pass that formats the WARN (into a sink, the journal not included). No allocation except the
+  line, no lock, thread or timer (pinned in `hub/tests/dlink_late_pass_56.rs`).
+- In the simulation, the same input and pass times with and without it give bit-identical output
+  and counters (`dlink_late_pass_audio_56.rs`). That does not cover the real pass's own extra clock
+  read.
