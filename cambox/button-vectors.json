@@ -1,0 +1,1974 @@
+{
+ "schema_version": 1,
+ "about": [
+  "The shared rule of the power button: intercom mutes on a single, camera-box's preview switches on a double.",
+  "Both programs run every vector through their own classifier. Times are kernel CLOCK_MONOTONIC microseconds.",
+  "Devices: /dev/input/event0 to event9 that report KEY_POWER. `device` is that N. No program grabs a device.",
+  "Steps, in order: `all_open_us` = every device is open with its clock set at that time. `pass` = now was read first, then `events` in this reading order; `drained` = every device was read until empty. `loss` = a loss found outside the events; all devices are closed until the next `all_open_us`.",
+  "`expect` lists every decision with the index of its step, in order, and nothing else may be decided. `loss` in `expect` = the events of that pass show a loss.",
+  "`intercom_muted_at_end`: the mic starts muted, a single toggles it, every loss mutes it. Only intercom uses this."
+ ],
+ "late_us": 40000,
+ "echo_us": 60000,
+ "window_us": 400000,
+ "vectors": [
+  {
+   "name": "a single is decided 440 ms after the press, not 1 us earlier",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1439999,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1440000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "two singles toggle the mic twice",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1500000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 2000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2500000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    },
+    {
+     "step": 4,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "two presses 399 999 us apart are a double",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1399999,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1399999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1439999,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "two presses exactly 400 000 us apart are two singles",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1400000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1400000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1440000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1840000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "single"
+    },
+    {
+     "step": 4,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "three quick presses are a double and a single",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1150000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1150000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1300000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1300000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "double"
+    },
+    {
+     "step": 4,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "four quick presses are two doubles",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1100000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1300000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 1,
+     "decision": "double"
+    },
+    {
+     "step": 1,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an echo 59 999 us later on another device is dropped",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1059999,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 1,
+        "time_us": 1059999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a press exactly 60 000 us later on another device counts",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1060000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 1,
+        "time_us": 1060000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "the same device twice within the echo time is two presses",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1000001,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an echo does not move the echo time",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1070000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 1,
+        "time_us": 1040000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 1,
+        "time_us": 1070000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "two devices, the lower number read first",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1050000,
+      "drained": true,
+      "events": [
+       {
+        "device": 2,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 5,
+        "time_us": 1010000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "two devices, the higher number read first",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1050000,
+      "drained": true,
+      "events": [
+       {
+        "device": 5,
+        "time_us": 1010000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 2,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "equal times: the lower device number comes first, lower read first",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1050000,
+      "drained": true,
+      "events": [
+       {
+        "device": 2,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 5,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 2,
+        "time_us": 1050000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "equal times: the lower device number comes first, higher read first",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1050000,
+      "drained": true,
+      "events": [
+       {
+        "device": 5,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 2,
+        "time_us": 1050000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 2,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an echo is read one pass before the press it echoes",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1030000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1035000,
+      "drained": true,
+      "events": [
+       {
+        "device": 1,
+        "time_us": 1020000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1039000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 4,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a paused reader decides as if it had read in time",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 9000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1399999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 3000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 3400000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 1,
+     "decision": "double"
+    },
+    {
+     "step": 1,
+     "decision": "single"
+    },
+    {
+     "step": 1,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a pass that did not drain every device decides nothing",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": false,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1100000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an event exactly at the earlier watermark is late: a loss",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1040000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1040001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "loss"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an event 1 us after the earlier watermark is in time",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1040000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1040001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000001,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a late event that is no press is a loss too",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1040000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1040001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 0
+       }
+      ]
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "loss"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a loss after an unmute mutes again",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 3000000,
+        "kind": 0,
+        "code": 3,
+        "value": 0
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 5000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    },
+    {
+     "step": 3,
+     "decision": "loss"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "release, autorepeat, other keys and other events are no presses",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 0
+       },
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 2
+       },
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 115,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 4,
+        "code": 4,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 0,
+        "code": 0,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a press with its autorepeats and its release is one single",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1300000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1250000,
+        "kind": 1,
+        "code": 116,
+        "value": 2
+       },
+       {
+        "device": 0,
+        "time_us": 1280000,
+        "kind": 1,
+        "code": 116,
+        "value": 2
+       },
+       {
+        "device": 0,
+        "time_us": 1290000,
+        "kind": 1,
+        "code": 116,
+        "value": 0
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a press 399 999 us after all devices were open does not count",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1400000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1399999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a press exactly 400 000 us after all devices were open counts",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1400000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1400000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "an ignored press starts the quiet time again, 1 us short",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1800000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1300000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1699999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "an ignored press starts the quiet time again, exactly long enough",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1800000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1300000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1700000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "in the quiet time an echo counts as a press",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1800000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1300000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 1,
+        "time_us": 1350000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1700000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a press from before the devices were open restarts nothing later",
+   "steps": [
+    {
+     "all_open_us": 1000000
+    },
+    {
+     "pass": {
+      "now_us": 1000001,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 999999,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1400000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1400000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a restart between the two presses of a double: the second one never acts",
+   "steps": [
+    {
+     "all_open_us": 1100000
+    },
+    {
+     "pass": {
+      "now_us": 1200000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "the same double for the program that did not restart",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1200000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 3,
+     "decision": "double"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "SYN_DROPPED between two presses cancels the first one",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 1100000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1100000,
+        "kind": 0,
+        "code": 3,
+        "value": 0
+       }
+      ]
+     }
+    },
+    {
+     "all_open_us": 1110000
+    },
+    {
+     "pass": {
+      "now_us": 1200000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "loss"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "SYN_DROPPED drops the presses read in the same pass",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1010000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       },
+       {
+        "device": 0,
+        "time_us": 1005000,
+        "kind": 0,
+        "code": 3,
+        "value": 0
+       },
+       {
+        "device": 1,
+        "time_us": 1009000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "all_open_us": 1020000
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 1,
+     "decision": "loss"
+    }
+   ],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "after a loss a press counts again after 400 000 us of quiet",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "loss": "read_error"
+    },
+    {
+     "all_open_us": 2000000
+    },
+    {
+     "pass": {
+      "now_us": 2400000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 2400000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 5,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": false
+  },
+  {
+   "name": "a device that disappears between two presses",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "loss": "device_disappeared"
+    },
+    {
+     "pass": {
+      "now_us": 1100000,
+      "drained": true,
+      "events": [
+       {
+        "device": 1,
+        "time_us": 1100000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "all_open_us": 1150000
+    },
+    {
+     "pass": {
+      "now_us": 1200000,
+      "drained": true,
+      "events": [
+       {
+        "device": 1,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a device that appears between two presses",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "loss": "device_appeared"
+    },
+    {
+     "all_open_us": 1150000
+    },
+    {
+     "pass": {
+      "now_us": 1200000,
+      "drained": true,
+      "events": [
+       {
+        "device": 3,
+        "time_us": 1200000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 4000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a device without CLOCK_MONOTONIC: nothing ever counts",
+   "steps": [
+    {
+     "loss": "clock_error"
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 3000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 5000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [],
+   "intercom_muted_at_end": true
+  },
+  {
+   "name": "a clock error after an unmute mutes",
+   "steps": [
+    {
+     "all_open_us": 0
+    },
+    {
+     "pass": {
+      "now_us": 1000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 1000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 2000000,
+      "drained": true,
+      "events": []
+     }
+    },
+    {
+     "loss": "clock_error"
+    },
+    {
+     "pass": {
+      "now_us": 3000000,
+      "drained": true,
+      "events": [
+       {
+        "device": 0,
+        "time_us": 3000000,
+        "kind": 1,
+        "code": 116,
+        "value": 1
+       }
+      ]
+     }
+    },
+    {
+     "pass": {
+      "now_us": 5000000,
+      "drained": true,
+      "events": []
+     }
+    }
+   ],
+   "expect": [
+    {
+     "step": 2,
+     "decision": "single"
+    }
+   ],
+   "intercom_muted_at_end": true
+  }
+ ]
+}
