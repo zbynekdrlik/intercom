@@ -30,12 +30,7 @@
 
 use std::time::Duration;
 
-/// The most missed ticks one wake runs late: 4 blocks (21.3 ms at 256 frames / 48 kHz, design
-/// 5980775411). Every VBAN leg's cap is derived from it ([`crate::vban_jitter::vban_cap_blocks`]:
-/// the target + these ticks + the current one + one block of headroom), so the blocks that arrive
-/// while the loop is up to 4 ticks late never trim a leg. Beyond this the part past the first four
-/// is given up instead (`TickBatch::lost`).
-pub const CATCHUP_MAX_BLOCKS: u64 = 4;
+pub use intercom_audio::block_clock::CATCHUP_MAX_BLOCKS;
 
 /// What one wake of the block loop does with the ticks that are due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

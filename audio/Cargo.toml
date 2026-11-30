@@ -1,0 +1,13 @@
+[package]
+name = "intercom-audio"
+version.workspace = true
+edition = "2021"
+authors = ["zbynekdrlik"]
+description = "Clock crossing shared by the intercom hub and the cambox service: the resampler and the fixed-target fill controller (intercom#55)"
+# The modules moved unchanged from `intercom-hub`, so they keep its licence.
+license = "GPL-3.0-or-later"
+repository = "https://github.com/zbynekdrlik/intercom"
+
+[lib]
+name = "intercom_audio"
+path = "src/lib.rs"

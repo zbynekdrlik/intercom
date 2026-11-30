@@ -1,0 +1,27 @@
+# /etc/intercom-cambox/config.toml: root-owned, readable by every user, written by camera-box's
+# setup. It holds no secret. Check it with: intercom-cambox --check-config --config <file>
+# An unknown key is refused.
+
+# The VBAN stream name in both directions.
+stream_name = "cam7"
+
+# The one hub: an IPv4 address or a host name. The mic goes to this hub and to nobody else, and only
+# its return audio is played. Read PRIVACY in the README next to this file first.
+hub = "10.77.9.202"
+
+# The read-only status page (GET /api/status). Required: one address of this box, never 0.0.0.0.
+status_bind = "127.0.0.1:8793"
+
+# Everything below is optional and shown with its default.
+
+# The headset card's ALSA id (hw:CARD=HID,DEV=0).
+# card = "HID"
+
+# false = this box has no power button: the mic then stays muted for good.
+# button = true
+
+# sidetone_gain = 100.0
+# mic_gain = 12.0
+# headphone_gain = 15.0
+# limiter_enabled = true
+# limiter_threshold = 0.5

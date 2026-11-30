@@ -1,0 +1,39 @@
+[Unit]
+Description=Camera box intercom: the cameraman's headset to and from its intercom hub
+Documentation=https://github.com/zbynekdrlik/intercom
+After=network-online.target
+Wants=network-online.target
+# No start limit: after a crash it keeps trying.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/intercom-cambox --config /etc/intercom-cambox/config.toml
+Restart=on-failure
+RestartSec=2
+# 78 = the config is wrong. Trying again cannot help.
+RestartPreventExitStatus=78
+# A stop normally takes less than a second. After this, systemd sends SIGKILL.
+TimeoutStopSec=5
+
+# Never in the way of the camera program: low priority and no real-time thread.
+Nice=10
+LimitRTPRIO=0
+OOMScoreAdjust=500
+# The CPU set belongs to the box: camera-box's drop-in sets it off the capture core, for example
+#   CPUAffinity=0-2
+
+# No root and no capabilities. The two groups give it /dev/snd/* and /dev/input/event*. It reads
+# the world-readable config and writes no file.
+DynamicUser=yes
+SupplementaryGroups=audio input
+CapabilityBoundingSet=
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

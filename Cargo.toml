@@ -7,7 +7,7 @@
 # differs from the tag. 1.9.0 continues past the 1.8.x hubs camera-box deployed, so no box ever
 # sees its hub version go down.
 [workspace]
-members = ["vban", "hub"]
+members = ["vban", "audio", "hub", "cambox"]
 # The tray (intercom#34) is its own workspace with its own lockfile: its GTK tree (glib-macros ->
 # proc-macro-crate) pins toml_datetime =0.6.3, which would pull the hub's own `toml` down to 0.8.2.
 # The web UI (intercom#48, `ui/`, Leptos CSR -> WASM by Trunk) is its own workspace too: the
@@ -17,7 +17,7 @@ exclude = ["tray", "ui"]
 resolver = "2"
 
 [workspace.package]
-version = "1.9.38"
+version = "1.9.39"
 
 # The dlink device's rate converter (dstack-resample -> rubato) runs on its real-time pump. Built
 # unoptimised (cargo test, CI's llvm-cov) a 96 -> 48 kHz block took 2.3-3.3 ms against its 1.33 ms
