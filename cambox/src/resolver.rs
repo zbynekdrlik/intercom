@@ -77,9 +77,11 @@ mod tests {
     #[test]
     fn a_hung_lookup_never_delays_the_mic() {
         let answered = Arc::new(AtomicBool::new(false));
-        let first = Arc::clone(&answered);
+        let hanging = Arc::new(AtomicBool::new(false));
+        let (first, hangs) = (Arc::clone(&answered), Arc::clone(&hanging));
         let hub = start(Arc::new(move |_| {
             if first.swap(true, Ordering::SeqCst) {
+                hangs.store(true, Ordering::SeqCst);
                 loop {
                     std::thread::park();
                 }
@@ -98,6 +100,8 @@ mod tests {
             assert_eq!(data[24..28], n.to_le_bytes());
         }
         assert!(start.elapsed() < Duration::from_secs(5));
+        // The mic did not wait for the lookup; now the second one hangs for good.
+        until("the second lookup hangs", || hanging.load(Ordering::SeqCst));
         let later = Instant::now() + Duration::from_millis(5100);
         assert!(
             lock(&hub).view(later).stale,
