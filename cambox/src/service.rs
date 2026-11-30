@@ -103,7 +103,12 @@ pub fn run<C: Card>(
             return EXIT_CONFIG;
         }
     };
-    let shared = Arc::new(Shared::new(Hubs::new(&config.stream_name, &targets)));
+    let entries: Vec<(String, HubTarget)> =
+        config.hubs.iter().cloned().zip(targets.clone()).collect();
+    let shared = Arc::new(Shared::new(Hubs::with_entries(
+        &config.stream_name,
+        &entries,
+    )));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();

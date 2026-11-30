@@ -100,6 +100,12 @@ impl Shared {
         run.unwrap_or_else(PoisonError::into_inner).clone()
     }
 
+    /// As if the card and the port were held (the status tests).
+    #[doc(hidden)]
+    pub fn set_running_for_tests(&self) {
+        self.set_run(RunState::Running, None);
+    }
+
     fn set_run(&self, state: RunState, error: Option<String>) {
         *self.run.lock().unwrap_or_else(PoisonError::into_inner) = (state, error);
     }
@@ -149,7 +155,9 @@ fn run_once<C: Card>(
     let playback = card
         .open_playback()
         .map_err(|e| format!("cannot open the playback: {}", e.text))?;
-    shared.mute.fault("muted since the card was opened");
+    shared
+        .mute
+        .fault("audio_restart", "muted since the card was opened");
     lock(&shared.hubs).start_run();
     let receiver = socket
         .start(Arc::clone(&shared.hubs))
@@ -170,7 +178,7 @@ fn run_once<C: Card>(
     };
     let result = run.play(capture, playback, || receiver.is_running());
     if let Err(error) = &result {
-        shared.mute.fault(&format!("audio: {error}"));
+        shared.mute.fault("card_error", &format!("audio: {error}"));
     }
     drop(receiver);
     result
@@ -314,9 +322,10 @@ impl<C: Card> Run<'_, C> {
         add(&audio.reopens, 1);
         // The card allows one playback stream: the old one closes before the new one opens.
         drop(playback);
-        self.shared
-            .mute
-            .fault(&format!("the playback was opened again: {reason}"));
+        self.shared.mute.fault(
+            "playback_reopened",
+            &format!("the playback was opened again: {reason}"),
+        );
         let fresh = self
             .card
             .open_playback()
@@ -410,6 +419,7 @@ mod tests {
     use super::*;
     use crate::card::CardError;
     use crate::config::HubTarget;
+    use crate::mute::Cause;
     use crate::playback_stall::{CardIdentity, IdentityRead};
     use crate::wire::return_packet;
     use std::net::{Ipv4Addr, UdpSocket};
@@ -752,7 +762,7 @@ mod tests {
             rig.mic_samples()
                 .is_some_and(|s| s.iter().all(|&s| s == 1000))
         });
-        rig.shared.mute.fault("test");
+        rig.shared.mute.fault("test", "test");
         until("muted again: nothing is sent", || {
             rig.mic_samples().is_none()
         });
@@ -813,6 +823,7 @@ mod tests {
             muted && reason.contains("capture error: fake error 19"),
             "{reason}"
         );
+        assert_eq!(rig.shared.mute.cause(), Cause::Fault("card_error"));
         assert!(rig.port_is_free());
         // A press while no card is open does not carry over into the next run.
         rig.unmute();

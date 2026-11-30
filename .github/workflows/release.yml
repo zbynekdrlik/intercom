@@ -131,7 +131,7 @@ jobs:
           pkg=intercom-cambox-linux-amd64.tar.gz
           sha256sum -c "$pkg.sha256"
           tar -tzf "$pkg" > cambox-members.txt
-          printf '%s\n' README.md button-vectors.json intercom-cambox intercom-cambox.example.toml intercom-cambox.service \
+          printf '%s\n' README.md button-vectors.json intercom-cambox intercom-cambox.example.toml intercom-cambox.service status-sample.json \
             | diff - cambox-members.txt
           mkdir cambox-package
           tar -xzf "$pkg" -C cambox-package

@@ -90,6 +90,8 @@ pub struct RxStats {
 
 struct Hub {
     name: String,
+    /// The entry exactly as the config wrote it.
+    entry: String,
     literal: bool,
     address: Option<Ipv4Addr>,
     lookup_started: Option<Instant>,
@@ -105,6 +107,8 @@ struct Hub {
 #[derive(Debug, Clone)]
 pub struct HubView {
     pub name: String,
+    /// The entry exactly as the config wrote it.
+    pub entry: String,
     pub address: Option<Ipv4Addr>,
     /// The earlier entry with the same address, which is served instead of this one.
     pub same_as: Option<String>,
@@ -129,16 +133,30 @@ pub struct Hubs {
 }
 
 impl Hubs {
+    /// Hubs whose config entries are their names (the tests).
     pub fn new(stream_name: &str, targets: &[HubTarget]) -> Self {
-        let hubs = targets
+        let entries: Vec<(String, HubTarget)> = targets
             .iter()
-            .map(|target| {
+            .map(|t| match t {
+                HubTarget::Literal(ip) => (ip.to_string(), t.clone()),
+                HubTarget::Name(name) => (name.clone(), t.clone()),
+            })
+            .collect();
+        Self::with_entries(stream_name, &entries)
+    }
+
+    /// Each hub with its config entry, as written.
+    pub fn with_entries(stream_name: &str, hubs: &[(String, HubTarget)]) -> Self {
+        let hubs = hubs
+            .iter()
+            .map(|(entry, target)| {
                 let (name, address) = match target {
                     HubTarget::Literal(ip) => (ip.to_string(), Some(*ip)),
                     HubTarget::Name(name) => (name.clone(), None),
                 };
                 Hub {
                     name,
+                    entry: entry.clone(),
                     literal: address.is_some(),
                     address,
                     lookup_started: None,
@@ -400,6 +418,7 @@ impl Hubs {
             .zip(same_as)
             .map(|(h, same_as)| HubView {
                 name: h.name.clone(),
+                entry: h.entry.clone(),
                 address: h.address,
                 same_as,
                 stale: !h.literal

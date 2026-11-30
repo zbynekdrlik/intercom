@@ -169,7 +169,13 @@ pub fn run(source: &impl ButtonSource, mute: &Mute, shared: &ButtonShared, stop:
             Err(reason) => {
                 // Nothing can unmute while no device is open: mute and log once per reason.
                 if last_reason.as_ref() != Some(&reason) {
-                    lost(&mut classifier, mute, shared, &reason, true);
+                    lost(
+                        &mut classifier,
+                        mute,
+                        shared,
+                        &reason,
+                        Some(open_code(&reason)),
+                    );
                     last_reason = Some(reason);
                 }
                 std::thread::sleep(RESCAN);
@@ -195,14 +201,14 @@ pub fn run(source: &impl ButtonSource, mute: &Mute, shared: &ButtonShared, stop:
         };
         let reason = loss.reason();
         // Another fault already muted the mic and said why: keep its reason.
-        let mute_now = !matches!(loss, Loss::OtherFault);
+        let code = loss.code();
         let repeated = last_reason.as_ref() == Some(&reason);
         if !repeated {
-            lost(&mut classifier, mute, shared, &reason, mute_now);
+            lost(&mut classifier, mute, shared, &reason, code);
         } else {
             classifier.loss();
-            if mute_now {
-                mute.fault(&format!("power button: {reason}"));
+            if let Some(code) = code {
+                mute.fault(code, &format!("power button: {reason}"));
             }
         }
         last_reason = Some(reason);
@@ -215,7 +221,10 @@ pub fn run(source: &impl ButtonSource, mute: &Mute, shared: &ButtonShared, stop:
 
 /// Why the devices were closed again.
 enum Loss {
+    /// Events may be missing (`button_lost`).
     Button(String),
+    /// A device appeared or went (`button_device_changed`).
+    Devices,
     /// Another fault moved the epoch on. The mic is muted with that fault's reason already.
     OtherFault,
 }
@@ -224,7 +233,17 @@ impl Loss {
     fn reason(&self) -> String {
         match self {
             Loss::Button(reason) => reason.clone(),
+            Loss::Devices => "an input device appeared or disappeared".to_string(),
             Loss::OtherFault => "another fault muted the mic".to_string(),
+        }
+    }
+
+    /// The mute code, `None` when the mic is muted already for another fault.
+    fn code(&self) -> Option<&'static str> {
+        match self {
+            Loss::Button(_) => Some("button_lost"),
+            Loss::Devices => Some("button_device_changed"),
+            Loss::OtherFault => None,
         }
     }
 }
@@ -234,11 +253,11 @@ fn lost(
     mute: &Mute,
     shared: &ButtonShared,
     reason: &str,
-    mute_now: bool,
+    code: Option<&'static str>,
 ) {
     classifier.loss();
-    if mute_now {
-        mute.fault(&format!("power button: {reason}"));
+    if let Some(code) = code {
+        mute.fault(code, &format!("power button: {reason}"));
         tracing::warn!("power button: {reason}; the mic is muted");
     } else {
         tracing::info!("power button: {reason}; its devices are opened again");
@@ -295,9 +314,7 @@ fn read_until_loss(
         if now.saturating_sub(last_scan) >= RESCAN.as_micros() as u64 {
             last_scan = now;
             if source.present() != open.present {
-                return Some(Loss::Button(
-                    "an input device appeared or disappeared".to_string(),
-                ));
+                return Some(Loss::Devices);
             }
         }
         if drained {
@@ -317,13 +334,25 @@ fn read_until_loss(
     None
 }
 
+/// What `evdev.rs` says when a device cannot time its events with CLOCK_MONOTONIC.
+pub const NO_CLOCK: &str = "cannot use CLOCK_MONOTONIC";
+
+/// The mute code of a device that could not be opened.
+fn open_code(reason: &str) -> &'static str {
+    if reason.contains(NO_CLOCK) {
+        "no_clock_monotonic"
+    } else {
+        "button_unreadable"
+    }
+}
+
 /// Mute when the reader has not run for a while: the cameraman could not mute any more.
 pub const READER_STUCK: Duration = Duration::from_secs(3);
 
 pub fn mute_if_stuck(mute: &Mute, shared: &ButtonShared) {
     let stuck = shared.status() != ButtonStatus::Off && shared.last_pass_age() > READER_STUCK;
     if stuck && !mute.is_muted() {
-        mute.fault("power button: its reader is stuck");
+        mute.fault("button_stuck", "power button: its reader is stuck");
         tracing::error!("power button: its reader is stuck; the mic is muted");
     }
 }
@@ -344,6 +373,7 @@ pub fn spawn(
 mod tests {
     use super::*;
     use crate::button::{EV_KEY, EV_SYN, KEY_POWER, SYN_DROPPED, WINDOW_US};
+    use crate::mute::Cause;
     use std::io::Write;
     use std::os::fd::FromRawFd;
     use std::time::Instant;
@@ -512,6 +542,7 @@ mod tests {
         r.pipes.press(3);
         r.pipes.send(0, monotonic_us(), EV_SYN, SYN_DROPPED, 0);
         until("the loss mutes", || r.mute.is_muted());
+        assert_eq!(r.mute.cause(), Cause::Fault("button_lost"));
         until("the devices are opened again", || r.pipes.opens() == 2);
         decided();
         assert!(
@@ -537,6 +568,7 @@ mod tests {
         r.unmute();
         r.pipes.change(|fake| fake.numbers = vec![0, 7]);
         until("a new device mutes", || r.mute.is_muted());
+        assert_eq!(r.mute.cause(), Cause::Fault("button_device_changed"));
         r.ready(3);
         assert_eq!(r.shared.status(), ButtonStatus::Readable(vec![0, 7]));
     }
@@ -544,13 +576,17 @@ mod tests {
     #[test]
     fn an_unusable_button_mutes_says_why_and_is_tried_again() {
         let pipes = Pipes::new(&[0]);
-        pipes.change(|fake| fake.error = Some("no CLOCK_MONOTONIC".into()));
+        let reason = format!("event0 {NO_CLOCK}: Invalid argument");
+        pipes.change(|fake| fake.error = Some(reason.clone()));
         let r = Reader::start(pipes);
-        let unusable = ButtonStatus::Unusable("no CLOCK_MONOTONIC".into());
+        let unusable = ButtonStatus::Unusable(reason.clone());
         until("the status says why", || r.shared.status() == unusable);
+        assert_eq!(r.mute.status(), (true, "muted since the start".into()));
+        assert_eq!(r.mute.cause(), Cause::Start, "it was muted already");
+        assert_eq!(open_code(&reason), "no_clock_monotonic");
         assert_eq!(
-            r.mute.status(),
-            (true, "power button: no CLOCK_MONOTONIC".into())
+            open_code("no input device reports KEY_POWER"),
+            "button_unreadable"
         );
         r.pipes.change(|fake| fake.error = None);
         r.ready(1);
@@ -561,17 +597,28 @@ mod tests {
     fn a_press_from_before_another_fault_never_unmutes() {
         let r = Reader::start(Pipes::new(&[0]));
         r.ready(1);
+        // Pending while the fault comes: decided later, it would unmute.
         r.pipes.press(0);
         std::thread::sleep(Duration::from_millis(100));
-        r.mute.fault("the card is gone");
+        r.mute.fault("card_error", "the card is gone");
         decided();
-        assert_eq!(r.mute.status(), (true, "the card is gone".to_string()));
+        assert!(r.mute.is_muted());
         r.ready(2);
-        assert_eq!(
-            r.mute.status().1,
-            "the card is gone",
-            "the real reason stays"
-        );
+        r.unmute();
+    }
+
+    /// The card fails while the mic is open; the button thread re-opens its devices and the
+    /// card's reason stays the one shown.
+    #[test]
+    fn another_faults_reason_survives_the_button_reopen() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        r.mute.fault("card_error", "the card is gone");
+        until("the devices are opened again", || r.pipes.opens() == 2);
+        r.ready(2);
+        assert_eq!(r.mute.status(), (true, "the card is gone".to_string()));
+        assert_eq!(r.mute.cause(), Cause::Fault("card_error"));
         r.unmute();
     }
 
@@ -622,5 +669,6 @@ mod tests {
         shared.last_pass_us.store(old, Ordering::Relaxed);
         mute_if_stuck(&mute, &shared);
         assert!(mute.is_muted());
+        assert_eq!(mute.cause(), Cause::Fault("button_stuck"));
     }
 }

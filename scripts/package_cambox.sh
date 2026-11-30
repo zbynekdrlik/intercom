@@ -17,6 +17,7 @@ install -m 0644 \
   "$root/cambox/intercom-cambox.example.toml" \
   "$root/cambox/button-vectors.json" \
   "$root/cambox/README.md" \
+  "$root/cambox/status-sample.json" \
   "$stage/"
 "$stage/intercom-cambox" --check-config --config "$stage/intercom-cambox.example.toml"
 
@@ -24,5 +25,5 @@ mkdir -p "$out"
 # The same files always give the same bytes.
 tar --sort=name --mtime='UTC 2026-01-01' --owner=0 --group=0 --numeric-owner --format=gnu \
   -C "$stage" -cf - README.md button-vectors.json intercom-cambox intercom-cambox.example.toml \
-  intercom-cambox.service | gzip -n > "$out/$name"
+  intercom-cambox.service status-sample.json | gzip -n > "$out/$name"
 (cd "$out" && sha256sum "$name" > "$name.sha256" && cat "$name.sha256")

@@ -11,6 +11,7 @@ pins, installs and configures it.
 | `intercom-cambox.example.toml` | every config key with its default |
 | `button-vectors.json` | the power button's rule and its test cases, shared with camera-box |
 | `README.md` | this file |
+| `status-sample.json` | an example of `GET /api/status` |
 
 It needs glibc 2.39 or newer (it is built on Ubuntu 24.04) and `libasound.so.2`. Licence:
 GPL-3.0-or-later. Parts are ported from camera-box (MIT, same author); their files say so.
@@ -102,6 +103,19 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   only that one is served). `hubs[].gate` shows the gate alone, also while muted.
 - `hubs[].audio_packets_sent` counts real audio and `zero_packets_sent` the zeros. A growing packet
   count on the HUB does not prove that microphone audio arrives.
-- `healthy` is false while anything is wrong. EVERY configured hub has to prove itself, so one
-  missing hub makes it false while the service works with the others. A muted mic is not a fault.
+- `healthy` is true when at least one configured hub's gate is open, the card and the button work,
+  no unconfigured source is active, and the mic is not muted by a fault. `reasons` says why not, as
+  machine codes where they exist (`mute_fault:<code>`). In the normal layout a camera reaches only
+  its own venue's hub.
+- `mute_reason` is `start` (muted since the start, nobody pressed yet), `user` (the cameraman's own
+  press, muted or not) or the code of the fault that muted an OPEN mic: `card_error`,
+  `audio_restart`, `playback_reopened`, `button_unreadable`, `no_clock_monotonic`, `button_lost`
+  (SYN_DROPPED, a late event, a read error), `button_device_changed`, `button_stuck`. A fault on a
+  mic that is muted already keeps its cause; the fault shows in `card` or `button`. A fault mute
+  lasts until the next press.
+- `degraded_reasons` lists every hub that does not work fully, also while `healthy` is true:
+  `{"hub": <the config entry exactly as written>, "reason": <code>, "detail": <text>}`. The codes
+  are those of `hubs[].mic_tx`: `closed_no_return`, `closed_too_few`, `closed_address_changed`,
+  `unresolved`, `send_error`, `duplicate_address`. A check that needs EVERY hub, as in the joint
+  layout, requires it to be empty. `status-sample.json` is an example.
 - `card.output_level_dbfs` is what was written to the card. It does not prove sound in the headset.

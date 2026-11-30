@@ -71,6 +71,7 @@ fn the_package_has_exactly_its_members_and_the_same_bytes_each_time() {
         ("-rwxr-xr-x", "intercom-cambox"),
         ("-rw-r--r--", "intercom-cambox.example.toml"),
         ("-rw-r--r--", "intercom-cambox.service"),
+        ("-rw-r--r--", "status-sample.json"),
     ];
     assert_eq!(members, expected);
 }

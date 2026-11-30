@@ -14,6 +14,7 @@ use crate::button_reader::{ButtonShared, ButtonStatus};
 use crate::config::Config;
 use crate::gate::GateState;
 use crate::hubs::{active, HubView};
+use crate::mute::Cause;
 use crate::return_queue::TARGET_FRAMES;
 use crate::sender::lock;
 use crate::wire::SAMPLE_RATE;
@@ -78,6 +79,8 @@ pub struct CardView {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HubStatus {
+    /// The config entry exactly as written.
+    pub hub: String,
     pub name: String,
     pub address: Measured<String>,
     /// The earlier entry with the same address: that one is served, this one is not.
@@ -108,6 +111,17 @@ pub struct HubStatus {
     pub clock_ppm: Measured<f64>,
 }
 
+/// One hub that does not work fully.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Degraded {
+    /// The config entry exactly as written.
+    pub hub: String,
+    /// `closed_no_return`, `closed_too_few`, `closed_address_changed`, `unresolved`, `send_error`
+    /// or `duplicate_address`, as in `hubs[].mic_tx`.
+    pub reason: &'static str,
+    pub detail: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct UnconfiguredView {
     pub ip: String,
@@ -130,9 +144,17 @@ pub struct Status {
     /// How old this snapshot is.
     pub snapshot_age_ms: u64,
     pub stream_name: String,
+    /// At least one configured hub's gate is open, and the card, the button and the senders are
+    /// fine. In the normal layout a camera reaches only its own venue's hub.
     pub healthy: bool,
     /// Why `healthy` is false.
     pub reasons: Vec<String>,
+    /// What is wrong with single hubs, also while `healthy` is true: a closed gate, no address, a
+    /// stale address, failing sends. A check that needs every hub (the joint layout) requires this
+    /// to be empty.
+    pub degraded_reasons: Vec<Degraded>,
+    /// `user`, `start`, or the code of the fault that muted an open mic. Unmuted: `user`.
+    pub mute_reason: &'static str,
     pub mute: MuteStatus,
     pub button: ButtonView,
     pub card: CardView,
@@ -252,6 +274,7 @@ impl StatusBuilder {
             .iter()
             .enumerate()
             .map(|(i, v)| HubStatus {
+                hub: v.entry.clone(),
                 name: v.name.clone(),
                 address: Measured::new(v.address.map(|ip| ip.to_string()), "not resolved yet"),
                 same_address_as: v.same_as.clone(),
@@ -358,7 +381,11 @@ impl StatusBuilder {
             })
             .collect();
 
-        let reasons = reasons(&card, &button, &hubs, &unconfigured_sources);
+        let cause = shared.mute.cause();
+        let (mut reasons, degraded_reasons) = reasons(&card, &button, &hubs, &unconfigured_sources);
+        if let (true, Cause::Fault(code)) = (muted, cause) {
+            reasons.insert(0, format!("mute_fault:{code}"));
+        }
         self.previous = Some(current);
         Status {
             schema_version: SCHEMA_VERSION,
@@ -372,6 +399,8 @@ impl StatusBuilder {
             stream_name: self.stream_name.clone(),
             healthy: reasons.is_empty(),
             reasons,
+            degraded_reasons,
+            mute_reason: cause.code(),
             mute: MuteStatus { muted, reason },
             button,
             card,
@@ -385,13 +414,13 @@ impl StatusBuilder {
     }
 }
 
-/// Everything that is wrong now. A muted mic is not.
+/// What makes the service unhealthy, and what is wrong with single hubs. A muted mic is neither.
 fn reasons(
     card: &CardView,
     button: &ButtonView,
     hubs: &[HubStatus],
     unconfigured: &[UnconfiguredView],
-) -> Vec<String> {
+) -> (Vec<String>, Vec<Degraded>) {
     let mut reasons = Vec::new();
     if card.state != "running" {
         let error = card.last_error.as_deref().unwrap_or("not started yet");
@@ -401,26 +430,41 @@ fn reasons(
         let error = button.reason.as_deref().unwrap_or("unknown");
         reasons.push(format!("power button: {error}"));
     }
-    for hub in hubs {
-        let name = &hub.name;
-        if hub.address.value.is_none() {
-            reasons.push(format!("hub {name}: no address"));
-        } else if let Some(other) = &hub.same_address_as {
-            reasons.push(format!("hub {name}: same address as {other}"));
-        } else if hub.gate != "open" {
-            reasons.push(format!("hub {name}: {}", hub.gate));
-        }
-        if hub.address_stale {
-            reasons.push(format!("hub {name}: its address is stale"));
-        }
-        if let Some(error) = &hub.send_error {
-            reasons.push(format!("hub {name}: sending fails: {error}"));
-        }
+    if !hubs
+        .iter()
+        .any(|h| h.gate == "open" && h.same_address_as.is_none())
+    {
+        reasons.push("no configured hub's gate is open".to_string());
     }
     for source in unconfigured.iter().filter(|s| s.active) {
         reasons.push(format!("unconfigured source {}", source.ip));
     }
-    reasons
+    let mut degraded = Vec::new();
+    for hub in hubs {
+        let mut add = |reason, detail: String| {
+            degraded.push(Degraded {
+                hub: hub.hub.clone(),
+                reason,
+                detail,
+            })
+        };
+        if hub.address.value.is_none() {
+            let error = hub.last_dns_error.as_deref().unwrap_or("not looked up yet");
+            add("unresolved", format!("no address: {error}"));
+        } else if let Some(other) = &hub.same_address_as {
+            add(
+                "duplicate_address",
+                format!("the same address as {other}, which is served"),
+            );
+        } else if hub.gate != "open" {
+            let detail = format!("the gate is closed ({})", hub.gate);
+            add(hub.gate, detail);
+        }
+        if let Some(error) = &hub.send_error {
+            add("send_error", format!("sending fails: {error}"));
+        }
+    }
+    (reasons, degraded)
 }
 
 /// The last snapshot and when it was made.
@@ -511,7 +555,10 @@ mod tests {
         }
         assert_eq!(status["healthy"], false);
         let reasons = status["reasons"].to_string();
-        assert!(reasons.contains("no address") && reasons.contains("not started yet"));
+        assert!(reasons.contains("not started yet"), "{reasons}");
+        assert_eq!(status["degraded_reasons"][0]["reason"], "unresolved");
+        assert_eq!(status["degraded_reasons"][0]["hub"], "strih");
+        assert_eq!(status["mute_reason"], "start");
         assert_eq!(
             (&status["schema_version"], &status["mute"]["muted"]),
             (&1.into(), &true.into())
@@ -585,7 +632,7 @@ mod tests {
         lock(&f.shared.hubs).sent(0, PayloadKind::Audio, Ok(()));
         lock(&f.shared.hubs).lookup_done(0, Ok(vec![SECOND]));
         assert_eq!(states(&mut f)[0], "closed_address_changed");
-        f.shared.mute.fault("test");
+        f.shared.mute.fault("test", "test");
         let status = f.build(now);
         assert_eq!(
             (status.hubs[0].mic_tx, status.hubs[0].gate),
@@ -615,9 +662,15 @@ mod tests {
         let t2 = t0 + Duration::from_secs(2);
         let status = f.build(t2);
         assert_eq!(status.hubs[0].mic_tx, "closed_no_return");
+        let closed = Degraded {
+            hub: "127.58.0.1".into(),
+            reason: "closed_no_return",
+            detail: "the gate is closed (closed_no_return)".into(),
+        };
+        assert_eq!(status.degraded_reasons, [closed]);
         assert!(status
             .reasons
-            .contains(&"hub 127.58.0.1: closed_no_return".to_string()));
+            .contains(&"no configured hub's gate is open".to_string()));
         assert_eq!(
             status.hubs[0].rx_packets, 8,
             "nothing from the second address counts"
@@ -630,6 +683,140 @@ mod tests {
         let status = f.build(t0 + Duration::from_secs(10));
         assert!(!status.reasons.contains(&reason), "it stopped 10 s ago");
         assert!(!status.unconfigured_sources[0].active);
+    }
+
+    /// A camera reaches only its own venue's hub in the normal layout: one open gate is healthy.
+    #[test]
+    fn one_open_gate_is_healthy_and_every_closed_one_is_degraded() {
+        let now = Instant::now();
+        let entries = [
+            ("127.58.0.1".to_string(), HubTarget::Literal(A)),
+            (
+                "Strih-PP.lan.".to_string(),
+                HubTarget::Name("strih-pp.lan".into()),
+            ),
+        ];
+        let mut f = Fixture::new(&[]);
+        f.shared = Shared::new(Hubs::with_entries("cam7", &entries));
+        f.shared.set_running_for_tests();
+        let build = |f: &mut Fixture| {
+            let s = f.build(now);
+            let degraded: Vec<(String, &str)> = s
+                .degraded_reasons
+                .iter()
+                .map(|d| (d.hub.clone(), d.reason))
+                .collect();
+            (s.healthy, s.reasons, degraded)
+        };
+        let (healthy, reasons, degraded) = build(&mut f);
+        assert!(!healthy);
+        assert_eq!(reasons, ["no configured hub's gate is open"]);
+        let both = [
+            ("127.58.0.1".to_string(), "closed_no_return"),
+            ("Strih-PP.lan.".to_string(), "unresolved"),
+        ];
+        assert_eq!(degraded, both);
+
+        f.receive(A, 0..8, now);
+        let (healthy, reasons, degraded) = build(&mut f);
+        assert!(healthy && reasons.is_empty(), "{reasons:?}");
+        assert_eq!(degraded, [both[1].clone()]);
+
+        lock(&f.shared.hubs).lookup_done(1, Ok(vec![SECOND]));
+        assert_eq!(
+            build(&mut f).2,
+            [("Strih-PP.lan.".to_string(), "closed_no_return")]
+        );
+        f.receive(SECOND, 0..8, now);
+        let (healthy, reasons, degraded) = build(&mut f);
+        assert!(healthy && reasons.is_empty() && degraded.is_empty());
+
+        lock(&f.shared.hubs).sent(1, crate::gate::PayloadKind::Audio, Err(libc::EAGAIN));
+        let send = build(&mut f).2;
+        assert_eq!(send, [("Strih-PP.lan.".to_string(), "send_error")]);
+    }
+
+    /// A mute the cameraman chose is healthy; one a fault forced on an open mic is not.
+    #[test]
+    fn a_fault_mute_is_unhealthy_with_its_code_and_a_user_mute_is_not() {
+        let now = Instant::now();
+        let mut f = Fixture::new(&[HubTarget::Literal(A)]);
+        f.shared.set_running_for_tests();
+        f.receive(A, 0..8, now);
+        let state = |f: &mut Fixture| {
+            let s = f.build(now);
+            (s.healthy, s.mute_reason, s.reasons)
+        };
+        assert_eq!(state(&mut f), (true, "start", vec![]));
+        for code in [
+            "card_error",
+            "audio_restart",
+            "playback_reopened",
+            "button_unreadable",
+            "no_clock_monotonic",
+            "button_lost",
+            "button_device_changed",
+            "button_stuck",
+        ] {
+            f.shared.mute.press(f.shared.mute.epoch());
+            assert_eq!(state(&mut f), (true, "user", vec![]), "unmuted");
+            f.shared.mute.fault(code, "a fault");
+            let (healthy, reason, reasons) = state(&mut f);
+            assert_eq!((healthy, reason), (false, code));
+            assert_eq!(reasons, [format!("mute_fault:{code}")]);
+        }
+        // The cameraman unmutes and mutes himself: healthy.
+        f.shared.mute.press(f.shared.mute.epoch());
+        f.shared.mute.press(f.shared.mute.epoch());
+        assert_eq!(state(&mut f), (true, "user", vec![]));
+        // A fault on a muted mic changes nothing he hears.
+        f.shared.mute.fault("card_error", "a fault");
+        assert_eq!(state(&mut f), (true, "user", vec![]));
+    }
+
+    /// Every field name, nested, of a JSON value (list items merged).
+    fn keys(value: &serde_json::Value, path: &str, out: &mut std::collections::BTreeSet<String>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    let path = format!("{path}.{key}");
+                    out.insert(path.clone());
+                    keys(value, &path, out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    keys(item, &format!("{path}[]"), out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The shipped example has exactly the fields this code writes.
+    #[test]
+    fn the_shipped_sample_has_the_schema_of_this_code() {
+        let now = Instant::now();
+        let mut f = Fixture::new(&[HubTarget::Literal(A), HubTarget::Literal(SECOND)]);
+        f.receive(A, 0..8, now);
+        lock(&f.shared.hubs).receive(
+            Ipv4Addr::new(127, 58, 0, 9),
+            &return_packet("cam7", 1, 1),
+            now,
+        );
+        lock(&f.shared.hubs).receive(A, &[0; 3], now);
+        let built = serde_json::to_value(f.build(now)).unwrap();
+        let sample: serde_json::Value =
+            serde_json::from_str(include_str!("../status-sample.json")).unwrap();
+        let (mut want, mut got) = Default::default();
+        keys(&built, "", &mut want);
+        keys(&sample, "", &mut got);
+        // Values that are a map of counters may differ in their keys.
+        let fixed = |k: &String| !k.contains(".rejected_packets.");
+        let want: std::collections::BTreeSet<_> = want.into_iter().filter(fixed).collect();
+        let got: std::collections::BTreeSet<_> = got.into_iter().filter(fixed).collect();
+        assert_eq!(want, got);
+        assert_eq!(sample["schema_version"], SCHEMA_VERSION);
     }
 
     #[test]

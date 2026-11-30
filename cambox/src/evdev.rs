@@ -9,7 +9,7 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
 
 use crate::button::{EV_KEY, KEY_POWER};
-use crate::button_reader::{ButtonDevice, ButtonSource};
+use crate::button_reader::{ButtonDevice, ButtonSource, NO_CLOCK};
 
 /// `/dev/input/event0` up to, not including, this one.
 const DEVICES: u32 = 10;
@@ -75,8 +75,7 @@ impl Evdev {
             Ok(false) => return Ok(None),
             Err(e) => return Err(format!("{name} does not tell its keys: {e}")),
         }
-        use_monotonic_clock(file.as_raw_fd())
-            .map_err(|e| format!("{name} cannot use CLOCK_MONOTONIC: {e}"))?;
+        use_monotonic_clock(file.as_raw_fd()).map_err(|e| format!("{name} {NO_CLOCK}: {e}"))?;
         Ok(Some(ButtonDevice { number, file }))
     }
 }

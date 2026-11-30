@@ -1,0 +1,214 @@
+{
+ "schema_version": 1,
+ "service": "intercom-cambox",
+ "version": "<the release version>",
+ "commit": "<the git commit of the build>",
+ "run_id": "3b5178c4-7dc9-47ed-a118-68970ce1d0d4",
+ "started_unix_s": 1796069335,
+ "uptime_s": 7,
+ "snapshot_age_ms": 555,
+ "stream_name": "cam7",
+ "healthy": true,
+ "reasons": [],
+ "degraded_reasons": [
+  {
+   "hub": "strih-pp.lan",
+   "reason": "closed_no_return",
+   "detail": "the gate is closed (closed_no_return)"
+  }
+ ],
+ "mute_reason": "user",
+ "mute": {
+  "muted": false,
+  "reason": "unmuted by the button"
+ },
+ "button": {
+  "enabled": true,
+  "readable": true,
+  "devices": [
+   0
+  ],
+  "reason": null
+ },
+ "card": {
+  "id": "HID",
+  "state": "running",
+  "last_error": null,
+  "capture_rate_hz": {
+   "value": 48123.4,
+   "reason": null
+  },
+  "playback_rate_hz": {
+   "value": 48168.3,
+   "reason": null
+  },
+  "playback_queue_frames": {
+   "value": 512,
+   "reason": null
+  },
+  "output_level_dbfs": {
+   "value": -23.4,
+   "reason": null
+  },
+  "output_level_note": "what was written to the card; it does not prove sound in the headset",
+  "capture_overruns": 0,
+  "playback_underruns": 0,
+  "playback_reopens": 0,
+  "playback_reopens_refused": 0
+ },
+ "return_target_frames": 768,
+ "return_target_ms": 16.0,
+ "hubs": [
+  {
+   "hub": "10.77.9.202",
+   "name": "10.77.9.202",
+   "address": {
+    "value": "10.77.9.202",
+    "reason": null
+   },
+   "same_address_as": null,
+   "address_stale": false,
+   "last_dns_error": null,
+   "mic_tx": "open",
+   "gate": "open",
+   "send_error": null,
+   "audio_packets_sent": 1522,
+   "zero_packets_sent": 0,
+   "send_errors": 0,
+   "tx_packets_per_s": {
+    "value": 374.0,
+    "reason": null
+   },
+   "valid_packets_last_second": 188,
+   "last_valid_packet_age_ms": {
+    "value": 1,
+    "reason": null
+   },
+   "rejected_packets": {},
+   "rx_packets": 1033,
+   "rx_packets_per_s": {
+    "value": 188.0,
+    "reason": null
+   },
+   "last_packet_age_ms": {
+    "value": 1,
+    "reason": null
+   },
+   "lost_packets": 0,
+   "queue_depth_frames": {
+    "value": 763,
+    "reason": null
+   },
+   "queue_underruns": 2,
+   "queue_resyncs": 0,
+   "clock_ppm": {
+    "value": 136.5,
+    "reason": null
+   }
+  },
+  {
+   "hub": "10.77.8.202",
+   "name": "10.77.8.202",
+   "address": {
+    "value": "10.77.8.202",
+    "reason": null
+   },
+   "same_address_as": null,
+   "address_stale": false,
+   "last_dns_error": null,
+   "mic_tx": "open",
+   "gate": "open",
+   "send_error": null,
+   "audio_packets_sent": 1522,
+   "zero_packets_sent": 0,
+   "send_errors": 0,
+   "tx_packets_per_s": {
+    "value": 374.0,
+    "reason": null
+   },
+   "valid_packets_last_second": 188,
+   "last_valid_packet_age_ms": {
+    "value": 1,
+    "reason": null
+   },
+   "rejected_packets": {},
+   "rx_packets": 1033,
+   "rx_packets_per_s": {
+    "value": 188.0,
+    "reason": null
+   },
+   "last_packet_age_ms": {
+    "value": 1,
+    "reason": null
+   },
+   "lost_packets": 0,
+   "queue_depth_frames": {
+    "value": 763,
+    "reason": null
+   },
+   "queue_underruns": 2,
+   "queue_resyncs": 0,
+   "clock_ppm": {
+    "value": 155.4,
+    "reason": null
+   }
+  },
+  {
+   "hub": "strih-pp.lan",
+   "name": "strih-pp.lan",
+   "address": {
+    "value": "10.76.8.202",
+    "reason": null
+   },
+   "same_address_as": null,
+   "address_stale": false,
+   "last_dns_error": null,
+   "mic_tx": "closed_no_return",
+   "gate": "closed_no_return",
+   "send_error": null,
+   "audio_packets_sent": 0,
+   "zero_packets_sent": 1522,
+   "send_errors": 0,
+   "tx_packets_per_s": {
+    "value": 374.0,
+    "reason": null
+   },
+   "valid_packets_last_second": 0,
+   "last_valid_packet_age_ms": {
+    "value": null,
+    "reason": "no valid packet since the gate was reset"
+   },
+   "rejected_packets": {},
+   "rx_packets": 0,
+   "rx_packets_per_s": {
+    "value": 0.0,
+    "reason": null
+   },
+   "last_packet_age_ms": {
+    "value": null,
+    "reason": "no packet yet"
+   },
+   "lost_packets": 0,
+   "queue_depth_frames": {
+    "value": null,
+    "reason": "no whole second of return audio played"
+   },
+   "queue_underruns": 0,
+   "queue_resyncs": 0,
+   "clock_ppm": {
+    "value": null,
+    "reason": "not enough return audio yet"
+   }
+  }
+ ],
+ "unconfigured_sources": [
+  {
+   "ip": "10.77.9.50",
+   "packets": 412,
+   "last_packet_age_ms": 25300,
+   "active": false
+  }
+ ],
+ "unconfigured_packets": 412,
+ "foreign_packets": 0
+}
