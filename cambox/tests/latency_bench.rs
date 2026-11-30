@@ -19,8 +19,7 @@ use std::net::Ipv4Addr;
 use std::time::{Duration, Instant};
 
 use intercom_audio::vban_jitter::{vban_cap_blocks, NetworkFill, PopPlan};
-use intercom_cambox::config::HubTarget;
-use intercom_cambox::hubs::Hubs;
+use intercom_cambox::hub::HubLink;
 use intercom_cambox::return_queue::{CardClock, BLOCK_FRAMES, TARGET_FRAMES};
 use intercom_cambox::wire::{return_packet_of, RETURN_FRAMES, RETURN_SAMPLES};
 
@@ -68,7 +67,7 @@ trait Player {
 }
 
 /// The service's own table: the real parsing, queue, clock and sum.
-struct New(Hubs);
+struct New(HubLink);
 
 impl Player for New {
     fn receive(&mut self, counter: u32, samples: &[i16; RETURN_SAMPLES], now: Instant) {
@@ -77,7 +76,7 @@ impl Player for New {
     }
 
     fn play(&mut self, now: Instant) -> Vec<i16> {
-        self.0.mix_block(now).to_vec()
+        self.0.play_block(now).to_vec()
     }
 }
 
@@ -180,7 +179,7 @@ fn simulate(player: &mut dyn Player, s: Scenario) -> Outcome {
 }
 
 fn new_player() -> New {
-    New(Hubs::new("cam7", &[HubTarget::Literal(HUB)]))
+    New(HubLink::literal("cam7", HUB))
 }
 
 fn report(name: &str, player: &str, o: &Outcome) {

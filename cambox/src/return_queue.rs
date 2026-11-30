@@ -1,9 +1,7 @@
-//! One hub's return audio, waiting to be played.
-//!
-//! Each hub has a queue of its own. Until 30.11.2026 every hub's packets went into ONE buffer, so
-//! two hubs with the same stream name were interleaved into chopped audio. Here each stream crosses
-//! into the headset card's clock by itself ([`NetworkFill`], the hub's own controller), and only
-//! the finished blocks are added up.
+//! The hub's return audio, waiting to be played. It crosses into the headset card's clock through
+//! [`NetworkFill`], the hub's own controller, at a fixed depth. Only the hub's own address feeds it
+//! (`crate::hub`): until 30.11.2026 any sender of the stream name went into ONE buffer, and two of
+//! them were interleaved into chopped audio.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};

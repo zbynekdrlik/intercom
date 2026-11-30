@@ -1,5 +1,5 @@
 [Unit]
-Description=Camera box intercom: the cameraman's headset to and from the intercom hubs
+Description=Camera box intercom: the cameraman's headset to and from its intercom hub
 Documentation=https://github.com/zbynekdrlik/intercom
 After=network-online.target
 Wants=network-online.target

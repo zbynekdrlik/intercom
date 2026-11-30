@@ -4,7 +4,7 @@
 //! [`ReturnReceiver`] belongs to ONE audio run. Dropping it stops and joins the thread and frees the
 //! port, so the next run can bind it again (cam5, 29.11.2026: an old thread kept the port).
 //!
-//! Changed from camera-box: the packets go to the [`Hubs`] table by source address, a panic ends
+//! Changed from camera-box: only the hub's own address is played ([`HubLink`]), a panic ends
 //! the whole process, and a repeated socket error pauses and is logged once.
 
 use std::io;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::hubs::Hubs;
+use crate::hub::HubLink;
 use crate::sender::{lock, log};
 
 /// How long one receive waits before the loop looks at its stop flag. It also bounds the drop.
@@ -46,7 +46,7 @@ impl ReturnSocket {
     }
 
     /// Discard what queued up while the card opened (it is old audio), then start receiving.
-    pub fn start(self, hubs: Arc<Mutex<Hubs>>) -> io::Result<ReturnReceiver> {
+    pub fn start(self, hubs: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
         let discarded = discard_queued(&self.0, MAX_DISCARDED_PACKETS)?;
         if discarded > 0 {
             tracing::info!("discarded {discarded} return packets from before the start");
@@ -105,7 +105,7 @@ impl Drop for ReturnReceiver {
     }
 }
 
-fn receive_loop(socket: &UdpSocket, hubs: &Mutex<Hubs>, stop: &AtomicBool) {
+fn receive_loop(socket: &UdpSocket, hubs: &Mutex<HubLink>, stop: &AtomicBool) {
     let mut buffer = [0u8; MAX_DATAGRAM];
     let mut failing = false;
     while !stop.load(Ordering::SeqCst) {
@@ -135,7 +135,6 @@ fn receive_loop(socket: &UdpSocket, hubs: &Mutex<Hubs>, stop: &AtomicBool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::HubTarget;
     use crate::wire::return_packet;
     use std::net::Ipv4Addr;
 
@@ -147,8 +146,8 @@ mod tests {
         )
     }
 
-    fn table(hub: Ipv4Addr) -> Arc<Mutex<Hubs>> {
-        Arc::new(Mutex::new(Hubs::new("cam7", &[HubTarget::Literal(hub)])))
+    fn table(hub: Ipv4Addr) -> Arc<Mutex<HubLink>> {
+        Arc::new(Mutex::new(HubLink::literal("cam7", hub)))
     }
 
     fn port_of(socket: &ReturnSocket) -> u16 {
@@ -205,7 +204,7 @@ mod tests {
             lock(&hubs).received_total() >= 5
         });
         for _ in 0..5 {
-            let block = lock(&hubs).mix_block(Instant::now());
+            let block = lock(&hubs).play_block(Instant::now());
             assert!(block.iter().all(|&s| s == 0 || s == 7), "{:?}", &block[..4]);
         }
     }
@@ -229,18 +228,17 @@ mod tests {
         assert_eq!(discard_queued(&socket, 4).unwrap(), 0);
     }
 
-    /// The failure of 30.11.2026 over real sockets: two sources, one stream name, one port.
+    /// The failure of 30.11.2026 over real sockets: three senders of one stream name on one port.
+    /// Only the hub's own stream plays, never interleaved with the others.
     #[test]
-    fn two_hubs_on_one_port_come_out_as_their_sum() {
-        let (a, me) = addresses(4);
-        let b = Ipv4Addr::new(127, 56, 4, 3);
-        let stranger = Ipv4Addr::new(127, 56, 4, 4);
-        let targets = [a, b].map(HubTarget::Literal);
-        let hubs = Arc::new(Mutex::new(Hubs::new("cam7", &targets)));
+    fn other_senders_of_the_stream_name_never_reach_the_headset() {
+        let (hub_ip, me) = addresses(4);
+        let others = [Ipv4Addr::new(127, 56, 4, 3), Ipv4Addr::new(127, 56, 4, 4)];
+        let hub = table(hub_ip);
         let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
         let to = socket.local_addr().unwrap();
-        let _receiver = socket.start(Arc::clone(&hubs)).unwrap();
-        let senders = [a, b, stranger].map(|ip| UdpSocket::bind((ip, 0)).unwrap());
+        let _receiver = socket.start(Arc::clone(&hub)).unwrap();
+        let senders = [hub_ip, others[0], others[1]].map(|ip| UdpSocket::bind((ip, 0)).unwrap());
         // The card's time is made up: a slow runner must not look like a card that stood still.
         let t0 = Instant::now();
         for n in 0..100u32 {
@@ -249,21 +247,21 @@ mod tests {
                     .send_to(&return_packet("cam7", n, value), to)
                     .unwrap();
             }
-            let all = 2 * (u64::from(n) + 1);
-            until("both hubs' packets arrive", || {
-                lock(&hubs).received_total() == all
+            let all = u64::from(n) + 1;
+            until("the hub's packet arrives", || {
+                lock(&hub).received_total() == all
             });
             let now = t0 + Duration::from_nanos(5_333_333) * n;
-            let block = lock(&hubs).mix_block(now);
-            let expected = if n < 3 { 0 } else { 1300 };
+            let block = lock(&hub).play_block(now);
+            let expected = if n < 3 { 0 } else { 1000 };
             assert!(
                 block.iter().all(|&s| s == expected),
                 "block {n}: {:?}",
                 &block[..4]
             );
         }
-        until("the stranger is counted", || {
-            lock(&hubs).unconfigured_packets() == 100
+        until("the others are counted", || {
+            lock(&hub).unconfigured_packets() == 200
         });
     }
 

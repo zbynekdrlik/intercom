@@ -6,7 +6,7 @@
 //! | `intercom-cambox` (main) | signals and the status page |
 //! | `audio` | opens both PCMs, binds UDP 6980, sends the mic |
 //! | `vban-rx` | receives return packets, one thread per audio run |
-//! | `dns-0` to `dns-3` | one per hub that is a name |
+//! | `dns` | looks the hub up, when it is a name |
 //! | `button` | reads the power button (not with `button = false`) |
 //! | `monitor` | the status snapshot, its log lines, the stuck-button watch |
 //! | `log` | writes the log |
@@ -30,7 +30,7 @@ use crate::audio_loop::{self, Ports, Shared};
 use crate::button_reader::{self, ButtonShared, ButtonSource};
 use crate::card::Card;
 use crate::config::{Config, HubTarget};
-use crate::hubs::Hubs;
+use crate::hub::HubLink;
 use crate::receive_watch::{ReceiveEvent, ReceiveWatch};
 use crate::resolver::{self, Lookup};
 use crate::sender::lock;
@@ -96,19 +96,15 @@ pub fn run<C: Card>(
     lookup: &Lookup,
 ) -> i32 {
     end_on_panic();
-    let targets = match config.hub_targets() {
-        Ok(targets) => targets,
+    let target = match config.hub_target() {
+        Ok(target) => target,
         Err(e) => {
             tracing::error!("config: {e:#}");
             return EXIT_CONFIG;
         }
     };
-    let entries: Vec<(String, HubTarget)> =
-        config.hubs.iter().cloned().zip(targets.clone()).collect();
-    let shared = Arc::new(Shared::new(Hubs::with_entries(
-        &config.stream_name,
-        &entries,
-    )));
+    let hub = HubLink::new(&config.stream_name, &config.hub, &target);
+    let shared = Arc::new(Shared::new(hub));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
@@ -119,7 +115,7 @@ pub fn run<C: Card>(
             let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
             let board = Board::default();
             let stopped = start_threads(
-                config, &targets, ports, card, button, lookup, &shared, &board,
+                config, &target, ports, card, button, lookup, &shared, &board,
             )?;
             tokio::select! {
                 _ = term.recv() => {}
@@ -150,7 +146,7 @@ pub fn run<C: Card>(
 #[allow(clippy::too_many_arguments)] // one call; a struct would only repeat the names
 fn start_threads<C: Card>(
     config: &Config,
-    targets: &[HubTarget],
+    target: &HubTarget,
     ports: Ports,
     card: C,
     source: impl ButtonSource,
@@ -158,20 +154,10 @@ fn start_threads<C: Card>(
     shared: &Arc<Shared>,
     board: &Board,
 ) -> Result<mpsc::Receiver<()>, String> {
-    for (hub, target) in targets.iter().enumerate() {
-        let HubTarget::Name(name) = target else {
-            continue;
-        };
+    if let HubTarget::Name(name) = target {
         let (s, name, lookup) = (Arc::clone(shared), name.clone(), Arc::clone(lookup));
-        spawn(&format!("dns-{hub}"), shared, move || {
-            resolver::run(
-                &s.hubs,
-                hub,
-                &name,
-                &lookup,
-                resolver::LOOKUP_EVERY,
-                &s.stop,
-            );
+        spawn("dns", shared, move || {
+            resolver::run(&s.hub, &name, &lookup, resolver::LOOKUP_EVERY, &s.stop);
         })?;
     }
     let button = Arc::new(ButtonShared::new(config.button));
@@ -209,10 +195,10 @@ fn monitor(shared: &Shared, button: &ButtonShared, mut builder: StatusBuilder, b
         let status = builder.build(shared, button, now);
         if count % LOG_EVERY == 0 {
             log_status(&status);
-            let received = lock(&shared.hubs).received_total();
+            let received = lock(&shared.hub).received_total();
             match watch.observe_total(received) {
                 Some(ReceiveEvent::Stopped) => {
-                    tracing::warn!("return packets stopped: none from any hub in {LOG_EVERY} s")
+                    tracing::warn!("return packets stopped: none from the hub in {LOG_EVERY} s")
                 }
                 Some(ReceiveEvent::Returned) => tracing::info!("return packets are back"),
                 None => {}
@@ -225,23 +211,9 @@ fn monitor(shared: &Shared, button: &ButtonShared, mut builder: StatusBuilder, b
 }
 
 fn log_status(status: &Status) {
-    let hubs: Vec<String> = status
-        .hubs
-        .iter()
-        .map(|h| {
-            format!(
-                "{} {} rx {} audio {} zeros {} errors {}",
-                h.name,
-                h.mic_tx,
-                h.rx_packets,
-                h.audio_packets_sent,
-                h.zero_packets_sent,
-                h.send_errors
-            )
-        })
-        .collect();
+    let h = &status.hub;
     tracing::info!(
-        "status: card {}, muted {}, underruns {}, overruns {}, re-opens {}, refused {}, level {:?} dBFS; {}",
+        "status: card {}, muted {}, underruns {}, overruns {}, re-opens {}, refused {}, level {:?} dBFS; hub {} {} rx {} audio {} zeros {} errors {}",
         status.card.state,
         status.mute.muted,
         status.card.playback_underruns,
@@ -249,7 +221,12 @@ fn log_status(status: &Status) {
         status.card.playback_reopens,
         status.card.playback_reopens_refused,
         status.card.output_level_dbfs.value,
-        hubs.join("; ")
+        h.hub,
+        h.mic_tx,
+        h.rx_packets,
+        h.audio_packets_sent,
+        h.zero_packets_sent,
+        h.send_errors
     );
 }
 

@@ -45,7 +45,7 @@ fn free_port(ip: Ipv4Addr, udp: bool) -> u16 {
 
 impl Service {
     /// Everything but the process. The hub is 127.61.`test`.2 and the service 127.61.`test`.1.
-    fn prepare(test: u8, more_hubs: &str) -> Self {
+    fn prepare(test: u8, by_name: bool) -> Self {
         let me = Ipv4Addr::new(127, 61, test, 1);
         let hub_ip = Ipv4Addr::new(127, 61, test, 2);
         let hub = UdpSocket::bind((hub_ip, 0)).unwrap();
@@ -53,7 +53,12 @@ impl Service {
         let dir = tempfile::tempdir().unwrap();
         let status = SocketAddrV4::new(me, free_port(me, false));
         let config = format!(
-            "stream_name = \"cam7\"\nhubs = [\"{hub_ip}\"{more_hubs}]\nstatus_bind = \"{status}\"\n"
+            "stream_name = \"cam7\"\nhub = \"{}\"\nstatus_bind = \"{status}\"\n",
+            if by_name {
+                "a-name".to_string()
+            } else {
+                hub_ip.to_string()
+            }
         );
         std::fs::write(dir.path().join("config.toml"), config).unwrap();
         let pipe = Command::new("mkfifo")
@@ -70,7 +75,7 @@ impl Service {
     }
 
     fn started(test: u8) -> Self {
-        let mut service = Self::prepare(test, "");
+        let mut service = Self::prepare(test, false);
         service.start();
         service.wait_running();
         service
@@ -240,7 +245,7 @@ fn sigkill_frees_everything() {
 #[test]
 fn a_panic_in_any_thread_ends_the_process_and_frees_everything() {
     for (test, thread) in [(5, "audio"), (6, "button"), (7, "dns")] {
-        let mut service = Service::prepare(test, ", \"a-name\"");
+        let mut service = Service::prepare(test, true);
         service.start();
         service.wait_running();
         // Wait until the thread has run once, so the panic comes in the middle of its work.
@@ -255,7 +260,7 @@ fn a_panic_in_any_thread_ends_the_process_and_frees_everything() {
 
 #[test]
 fn a_taken_port_means_the_card_is_never_opened() {
-    let mut service = Service::prepare(8, "");
+    let mut service = Service::prepare(8, false);
     let holder = UdpSocket::bind(service.listen).unwrap();
     service.start();
     until("the status gives the reason", || {
@@ -279,7 +284,7 @@ fn a_taken_port_means_the_card_is_never_opened() {
 #[test]
 fn a_card_that_does_not_open_leaves_port_and_card_free_during_the_wait() {
     for (test, name) in [(9, "capture"), (10, "playback")] {
-        let mut service = Service::prepare(test, "");
+        let mut service = Service::prepare(test, false);
         service.fault(&format!("refuse-{name}"));
         service.start();
         until("the status gives the reason", || {
@@ -307,8 +312,8 @@ fn a_card_that_does_not_open_leaves_port_and_card_free_during_the_wait() {
 
 #[test]
 fn a_config_error_has_its_own_exit_code_and_touches_nothing() {
-    let mut service = Service::prepare(11, "");
-    std::fs::write(service.dir.path().join("config.toml"), "hubs = []").unwrap();
+    let mut service = Service::prepare(11, false);
+    std::fs::write(service.dir.path().join("config.toml"), "hub = \"\"").unwrap();
     service.start();
     let code = service.child.take().unwrap().wait().unwrap().code();
     assert_eq!(code, Some(EXIT_CONFIG));
@@ -330,13 +335,15 @@ fn the_shipped_binary_checks_configs_and_shows_its_version_and_commit() {
     let bad = dir.path().join("bad.toml");
     std::fs::write(
         &bad,
-        "stream_name = \"cam7\"\nhubs = []\nstatus_bind = \"127.0.0.1:1\"",
+        "stream_name = \"cam7\"\nhub = \"\"\nstatus_bind = \"127.0.0.1:1\"",
     )
     .unwrap();
     let bad = bad.to_str().unwrap();
     let check = cambox(&["--check-config", "--config", bad]);
     assert_eq!(check.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&check.stderr).contains("hubs is empty"));
+    assert!(
+        String::from_utf8_lossy(&check.stderr).contains("neither an IPv4 address nor a host name")
+    );
     // The service itself, before it touches the card or UDP 6980.
     assert_eq!(cambox(&["--config", bad]).status.code(), Some(EXIT_CONFIG));
 
@@ -356,7 +363,7 @@ fn the_shipped_binary_checks_configs_and_shows_its_version_and_commit() {
 /// camera-box finds the card's owner by its thread id, so these names are part of the contract.
 #[test]
 fn the_threads_have_their_names() {
-    let mut service = Service::prepare(12, ", \"a-name\"");
+    let mut service = Service::prepare(12, true);
     service.start();
     service.wait_running();
     let tasks = format!("/proc/{}/task", service.pid());
@@ -373,11 +380,15 @@ fn the_threads_have_their_names() {
         "audio",
         "button",
         "cambox-fake-car",
-        "dns-1",
+        "dns",
         "monitor",
         "vban-rx",
     ];
-    until("all threads run", || names() == expected);
+    let deadline = Instant::now() + DEADLINE;
+    while names() != expected && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(names(), expected);
 }
 
 /// The real mic's way out, with a real button press: zeros first, then audio, and after a stop of
@@ -458,13 +469,13 @@ fn a_hub_restart_closes_the_mic_and_opens_it_again() {
     // The status is made once a second.
     until("the status shows the open gate", || {
         let status = service.status().unwrap();
-        status["hubs"][0]["mic_tx"] == "open" && status["mute"]["muted"] == false
+        status["hub"]["mic_tx"] == "open" && status["mute"]["muted"] == false
     });
 }
 
 #[test]
 fn a_taken_status_port_never_stops_the_audio_and_no_other_port_is_used() {
-    let mut service = Service::prepare(14, "");
+    let mut service = Service::prepare(14, false);
     let holder = TcpListener::bind(service.status).unwrap();
     service.start();
     service.wait_running();

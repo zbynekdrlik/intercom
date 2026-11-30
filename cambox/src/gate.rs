@@ -1,7 +1,7 @@
 //! The privacy gate (intercom#55, design amendment 3): real mic audio goes to a hub ONLY while that
 //! hub proves itself with a steady, valid return stream for this camera.
 //!
-//! One [`ReturnGate`] per configured hub, pure (the caller passes the time):
+//! One [`ReturnGate`] for the hub, pure (the caller passes the time):
 //! - it opens at [`OPEN_PACKETS`] valid return packets within [`OPEN_WINDOW`];
 //! - it closes when [`CLOSE_AFTER`] pass without one, when the hub's address changes and when an
 //!   audio run starts. Then it has to open from zero again.

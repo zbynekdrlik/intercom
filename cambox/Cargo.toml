@@ -3,7 +3,7 @@ name = "intercom-cambox"
 version.workspace = true
 edition = "2021"
 authors = ["zbynekdrlik"]
-description = "The camera box intercom service: the cameraman's headset to and from every configured hub (intercom#55)"
+description = "The camera box intercom service: the cameraman's headset to and from its intercom hub (intercom#55)"
 # Links `intercom-audio` (GPL-3.0-or-later). The parts ported from camera-box are MIT, same author.
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zbynekdrlik/intercom"

@@ -92,7 +92,7 @@ mod tests {
     use std::time::Instant;
 
     fn config(extra: &str) -> Config {
-        let text = "stream_name = \"cam7\"\nhubs = [\"a\"]\nstatus_bind = \"127.0.0.1:1\"\n";
+        let text = "stream_name = \"cam7\"\nhub = \"a\"\nstatus_bind = \"127.0.0.1:1\"\n";
         Config::parse(&format!("{text}{extra}")).unwrap()
     }
 

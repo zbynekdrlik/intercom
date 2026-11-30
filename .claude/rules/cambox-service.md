@@ -8,7 +8,9 @@ paths:
 
 # The camera box service (`cambox/`, intercom#55)
 
-The binding design is the record 7289428412 on intercom#55, with its amendments. `cambox/README.md`
+The binding design is the record 7289428412 on intercom#55, with its amendments, and the owner's
+ruling of 30.11.2026 (the newest ROZHODNUTÉ there): ONE hub per camera, no fan-out, no duplicate
+traffic. Never add a second target or a second return queue. `cambox/README.md`
 ships with the package and holds the config keys, the status and the PRIVACY text. Update it with
 every change to one of them. camera-box pins and installs the service; agree any change to a fixed
 value with it first.
@@ -21,10 +23,11 @@ value with it first.
   (`STALE_HEAD_FRAMES`), or audio from before the opening would leave.
 - **`NetworkFill` wants arrival times on the CONSUMER's clock.** Here that is the headset card, so
   `CardClock` counts played blocks. Timed on CLOCK_MONOTONIC, a +540 ppm card breaks the rate fit.
-- **Locks:** nobody does I/O or logs while holding the hub table. A guard made inside a larger
+- **Locks:** nobody does I/O or logs while holding the `HubLink`. A guard made inside a larger
   expression lives to the end of its statement. `Run { a: lock(x).len(), b: f_that_locks_x() }`
   deadlocks, and `match lock(x).foo() { .. }` holds the lock through every arm.
-- **One sending socket per hub**, replaced when its address changes.
+- **The hub's sending socket is replaced when its address changes**, so packets held for an old
+  address that does not answer ARP never fill it.
 - **Fixed for camera-box:** unit `intercom-cambox.service`, main thread `intercom-cambox`, exit 78 for a
   config error, 70 for a panic. The `audio` thread opens both PCMs. Neither the card nor UDP 6980 is
   held during the 2 s wait.

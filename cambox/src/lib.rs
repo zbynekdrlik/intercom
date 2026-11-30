@@ -1,5 +1,5 @@
-//! The camera box intercom service (intercom#55): the cameraman's headset, to and from every
-//! configured hub. It runs apart from the camera program, so neither restarts the other.
+//! The camera box intercom service (intercom#55): the cameraman's headset, to and from its one
+//! hub. It runs apart from the camera program, so neither restarts the other.
 //!
 //! Start reading at [`service`] (the threads) and [`gate`] (who may get the mic).
 
@@ -11,7 +11,7 @@ pub mod card;
 pub mod config;
 pub mod evdev;
 pub mod gate;
-pub mod hubs;
+pub mod hub;
 pub mod limiter;
 pub mod mute;
 pub mod playback_stall;

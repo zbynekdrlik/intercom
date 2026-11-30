@@ -7,9 +7,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use intercom_cambox::config::HubTarget;
 use intercom_cambox::gate::{MicAudio, PayloadKind};
-use intercom_cambox::hubs::Hubs;
+use intercom_cambox::hub::HubLink;
 use intercom_cambox::wire::return_packet;
 use intercom_hub::return_addr::{LearnFilter, ReturnAddrs, RETURN_PORT};
 use intercom_hub::vban_classify::{classify_packet, RoutedPacket};
@@ -37,7 +36,7 @@ fn hub() -> (ReturnAddrs, LearnFilter) {
 fn run(muted: bool, blocks: u32) -> (Option<u32>, u32, Option<SocketAddr>) {
     let (mut addrs, mut filter) = hub();
     let known = HashMap::from([("cam7".to_string(), 0)]);
-    let mut camera = Hubs::new("cam7", &[HubTarget::Literal(HUB)]);
+    let mut camera = HubLink::literal("cam7", HUB);
     let t0 = Instant::now();
     let (mut first_audio, mut zeros) = (None, 0);
     for block in 0..blocks {
@@ -51,7 +50,7 @@ fn run(muted: bool, blocks: u32) -> (Option<u32>, u32, Option<SocketAddr>) {
         }
         for _ in 0..2 {
             let mic = MicAudio::new(&[i16::MAX; 128]);
-            let packet = camera.mic_packet(0, &mic, now).unwrap();
+            let packet = camera.mic_packet(&mic, now).unwrap();
             assert_eq!(packet.to, HUB);
             let RoutedPacket::Audio { audio, .. } = classify_packet(&known, &packet.bytes) else {
                 panic!("the hub reads every packet, zeros too");

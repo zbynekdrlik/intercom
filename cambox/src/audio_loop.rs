@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use crate::card::{Capture, Card, Playback};
 use crate::config::Config;
-use crate::hubs::Hubs;
+use crate::hub::HubLink;
 use crate::mute::Mute;
 use crate::playback_stall::{
     PlaybackObservation, PlaybackStallDetector, PlaybackVerdict, ReopenBudget, StallReason,
@@ -72,7 +72,7 @@ fn add(counter: &AtomicU64, n: u64) {
 
 /// What the threads share.
 pub struct Shared {
-    pub hubs: Arc<Mutex<Hubs>>,
+    pub hub: Arc<Mutex<HubLink>>,
     pub mute: Arc<Mute>,
     pub stop: Arc<AtomicBool>,
     pub audio: AudioStats,
@@ -80,9 +80,9 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(hubs: Hubs) -> Self {
+    pub fn new(hub: HubLink) -> Self {
         Shared {
-            hubs: Arc::new(Mutex::new(hubs)),
+            hub: Arc::new(Mutex::new(hub)),
             mute: Arc::default(),
             stop: Arc::default(),
             audio: AudioStats::default(),
@@ -158,20 +158,18 @@ fn run_once<C: Card>(
     shared
         .mute
         .fault("audio_restart", "muted since the card was opened");
-    lock(&shared.hubs).start_run();
+    lock(&shared.hub).start_run();
     let receiver = socket
-        .start(Arc::clone(&shared.hubs))
+        .start(Arc::clone(&shared.hub))
         .map_err(|e| format!("cannot start receiving: {e}"))?;
     shared.set_run(RunState::Running, None);
     tracing::info!("audio: running, UDP {} and the card are open", ports.listen);
 
-    // Its own statement: the lock must be free again before `Window::start` takes it.
-    let hubs = lock(&shared.hubs).len();
     let mut run = Run {
         shared,
         card,
         voice: Voice::new(config),
-        sender: MicSender::new(hubs, ports.hub_port),
+        sender: MicSender::new(ports.hub_port),
         stall: stall_detector(&playback),
         heal,
         window: Window::start(shared),
@@ -210,7 +208,7 @@ impl Window {
         Window {
             start: Instant::now(),
             written: 0,
-            received: lock(&shared.hubs).received_total(),
+            received: lock(&shared.hub).received_total(),
         }
     }
 }
@@ -247,10 +245,10 @@ impl<C: Card> Run<'_, C> {
             let muted = self.shared.mute.is_muted();
             if frames > 0 && !muted {
                 for mic in self.voice.mic(&captured[..frames]) {
-                    self.sender.send(&self.shared.hubs, &mic, Instant::now());
+                    self.sender.send(&self.shared.hub, &mic, Instant::now());
                 }
             }
-            let returns = lock(&self.shared.hubs).mix_block(Instant::now());
+            let returns = lock(&self.shared.hub).play_block(Instant::now());
             let block = self.voice.headset(&returns, muted);
             playback = self.play_block(playback, &block)?;
         }
@@ -271,8 +269,8 @@ impl<C: Card> Run<'_, C> {
                 if !capture.recover(e.errno) {
                     return Err(format!("capture error: {}", e.text));
                 }
-                // The capture paces this loop, so the loop lost time against the hubs.
-                lock(&self.shared.hubs).restart_queues();
+                // The capture paces this loop, so the loop lost time against the hub.
+                lock(&self.shared.hub).restart_queue();
                 Ok(0)
             }
         }
@@ -343,7 +341,7 @@ impl<C: Card> Run<'_, C> {
         audio
             .playback_queue_plus_one
             .store(queue.map_or(0, |d| d + 1), Ordering::Relaxed);
-        let received = lock(&self.shared.hubs).received_total();
+        let received = lock(&self.shared.hub).received_total();
         let observation = PlaybackObservation {
             elapsed_ns: elapsed.as_nanos() as u64,
             frames_written: self.window.written,
@@ -418,7 +416,6 @@ impl Heal {
 mod tests {
     use super::*;
     use crate::card::CardError;
-    use crate::config::HubTarget;
     use crate::mute::Cause;
     use crate::playback_stall::{CardIdentity, IdentityRead};
     use crate::wire::return_packet;
@@ -618,10 +615,7 @@ mod tests {
                 .unwrap();
             Rig {
                 card: FakeCard::default(),
-                shared: Arc::new(Shared::new(Hubs::new(
-                    "cam7",
-                    &[HubTarget::Literal(hub_ip)],
-                ))),
+                shared: Arc::new(Shared::new(HubLink::literal("cam7", hub_ip))),
                 listen: SocketAddrV4::new(me, port),
                 hub,
                 thread: None,
@@ -629,7 +623,7 @@ mod tests {
         }
 
         fn start(&mut self) {
-            let text = "stream_name = \"cam7\"\nhubs = [\"a\"]\nstatus_bind = \"127.0.0.1:1\"\n\
+            let text = "stream_name = \"cam7\"\nhub = \"a\"\nstatus_bind = \"127.0.0.1:1\"\n\
                         mic_gain = 1.0\nheadphone_gain = 1.0\nsidetone_gain = 0.0\nlimiter_enabled = false";
             let config = Config::parse(text).unwrap();
             let ports = Ports {

@@ -8,9 +8,6 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
-/// The most hubs one camera serves.
-pub const MAX_HUBS: usize = 4;
-
 /// The longest stream name the VBAN codec keeps (16 bytes with the closing NUL).
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
 
@@ -28,8 +25,8 @@ pub enum HubTarget {
 pub struct Config {
     /// The VBAN stream name, both ways (`camN`).
     pub stream_name: String,
-    /// 1 to 4 hubs, each an IPv4 literal or a name. The mic goes to these and to nobody else.
-    pub hubs: Vec<String>,
+    /// The one hub: an IPv4 literal or a name. The mic goes to it and to nobody else.
+    pub hub: String,
     /// Where the read-only status page listens. Required, and never every interface.
     pub status_bind: SocketAddr,
     /// The ALSA id of the headset card (`hw:CARD=<card>,DEV=0`).
@@ -83,9 +80,9 @@ impl Config {
         Ok(config)
     }
 
-    /// The configured hubs in order. Only call it on a checked config.
-    pub fn hub_targets(&self) -> Result<Vec<HubTarget>> {
-        self.hubs.iter().map(|h| parse_hub(h)).collect()
+    /// What `hub` is. Only call it on a checked config.
+    pub fn hub_target(&self) -> Result<HubTarget> {
+        parse_hub(&self.hub)
     }
 
     fn check(&self) -> Result<()> {
@@ -96,21 +93,7 @@ impl Config {
         {
             bail!("stream_name {name:?} must be 1 to {MAX_STREAM_NAME} printable ASCII characters without spaces");
         }
-        if self.hubs.is_empty() {
-            bail!("hubs is empty: list 1 to {MAX_HUBS} hubs");
-        }
-        if self.hubs.len() > MAX_HUBS {
-            bail!(
-                "hubs lists {} hubs, at most {MAX_HUBS} are allowed",
-                self.hubs.len()
-            );
-        }
-        let targets = self.hub_targets()?;
-        for (i, target) in targets.iter().enumerate() {
-            if targets[..i].contains(target) {
-                bail!("hubs lists {:?} twice", self.hubs[i]);
-            }
-        }
+        self.hub_target()?;
         if self.status_bind.ip().is_unspecified()
             || self.status_bind.ip().to_canonical().is_unspecified()
         {
@@ -187,7 +170,8 @@ fn parse_hub(text: &str) -> Result<HubTarget> {
 mod tests {
     use super::*;
 
-    const GOOD: &str = "stream_name = \"cam7\"\nhubs = [\"10.77.9.202\", \"Strih-PP.lan.\"]\nstatus_bind = \"127.0.0.1:8793\"\n";
+    const GOOD: &str =
+        "stream_name = \"cam7\"\nhub = \"Strih-SNV.lan.\"\nstatus_bind = \"127.0.0.1:8793\"\n";
 
     fn with(line: &str) -> String {
         // Replace the key when GOOD has it, else append it.
@@ -215,11 +199,8 @@ mod tests {
         );
         assert_eq!((c.limiter_enabled, c.limiter_threshold), (true, 0.5));
         assert_eq!(
-            c.hub_targets().unwrap(),
-            [
-                HubTarget::Literal(Ipv4Addr::new(10, 77, 9, 202)),
-                HubTarget::Name("strih-pp.lan".into())
-            ]
+            c.hub_target().unwrap(),
+            HubTarget::Name("strih-snv.lan".into())
         );
     }
 
@@ -229,21 +210,23 @@ mod tests {
     }
 
     #[test]
-    fn the_hub_list_is_checked() {
+    fn the_hub_is_checked() {
+        let literal = Config::parse(&with("hub = \"10.77.9.202\"")).unwrap();
+        let ip = Ipv4Addr::new(10, 77, 9, 202);
+        assert_eq!(literal.hub_target().unwrap(), HubTarget::Literal(ip));
+        let without = "stream_name = \"cam7\"\nstatus_bind = \"127.0.0.1:1\"\n";
+        assert!(refusal(without).contains("hub"));
         for (line, reason) in [
-            ("hubs = []", "empty"),
-            ("hubs = [\"a\",\"b\",\"c\",\"d\",\"e\"]", "at most 4"),
-            ("hubs = [\"a.lan\",\"A.lan.\"]", "twice"),
-            ("hubs = [\"10.0.0.1\",\"10.0.0.1\"]", "twice"),
-            ("hubs = [\"0.0.0.0\"]", "one host"),
-            ("hubs = [\"224.0.0.1\"]", "one host"),
-            ("hubs = [\"255.255.255.255\"]", "one host"),
-            ("hubs = [\"10.77.9\"]", "neither"),
-            ("hubs = [\"10.77.9.999\"]", "neither"),
-            ("hubs = [\"strih.lan:6980\"]", "neither"),
-            ("hubs = [\"::1\"]", "neither"),
-            ("hubs = [\"\"]", "neither"),
-            ("hubs = [\"-a\"]", "neither"),
+            ("hub = \"0.0.0.0\"", "one host"),
+            ("hub = \"224.0.0.1\"", "one host"),
+            ("hub = \"255.255.255.255\"", "one host"),
+            ("hub = \"10.77.9\"", "neither"),
+            ("hub = \"10.77.9.999\"", "neither"),
+            ("hub = \"strih.lan:6980\"", "neither"),
+            ("hub = \"::1\"", "neither"),
+            ("hub = \"\"", "neither"),
+            ("hub = \"-a\"", "neither"),
+            ("hub = [\"a\", \"b\"]", "invalid type"),
         ] {
             let error = refusal(&with(line));
             assert!(error.contains(reason), "{line}: {error}");
@@ -252,7 +235,7 @@ mod tests {
 
     #[test]
     fn the_status_address_is_required_and_is_one_address() {
-        let without = "stream_name = \"cam7\"\nhubs = [\"a\"]\n";
+        let without = "stream_name = \"cam7\"\nhub = \"a\"\n";
         assert!(refusal(without).contains("status_bind"));
         for line in [
             "status_bind = \"0.0.0.0:8793\"",
@@ -281,6 +264,7 @@ mod tests {
             ("limiter_threshold = 0.0", "limiter_threshold"),
             ("button = \"yes\"", "button"),
             ("hub_networks = [\"10.77.0.0/16\"]", "unknown field"),
+            ("hubs = [\"a\", \"b\"]", "unknown field"),
             ("target = \"strih.lan\"", "unknown field"),
         ] {
             let error = refusal(&with(line));
