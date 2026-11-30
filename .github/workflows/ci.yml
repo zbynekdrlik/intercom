@@ -164,9 +164,12 @@ jobs:
           version="$(target/release/intercom-cambox --version)"
           echo "$version"
           grep -qF "($INTERCOM_GIT_COMMIT)" <<<"$version"
-          echo "The newest glibc symbols it needs:"
+          # The cameras run Ubuntu 24.04 (camera-box SETUP.md): glibc 2.39.
           objdump -T target/release/intercom-cambox > symbols.txt
-          grep -o 'GLIBC_[0-9.]*' symbols.txt | sort -Vu | tail -n 3
+          newest="$(grep -o 'GLIBC_[0-9.]*' symbols.txt | sort -Vu | tail -n 1)"
+          echo "the newest glibc symbol it needs: ${newest}"
+          top="$(printf '%s\n' "$newest" GLIBC_2.39 | sort -V | tail -n 1)"
+          [ "$top" = GLIBC_2.39 ] || { echo "::error::intercom-cambox needs ${newest}, the cameras have 2.39"; exit 1; }
 
       - name: Upload the cambox package
         uses: actions/upload-artifact@v4

@@ -241,6 +241,8 @@ mod tests {
         let to = socket.local_addr().unwrap();
         let _receiver = socket.start(Arc::clone(&hubs)).unwrap();
         let senders = [a, b, stranger].map(|ip| UdpSocket::bind((ip, 0)).unwrap());
+        // The card's time is made up: a slow runner must not look like a card that stood still.
+        let t0 = Instant::now();
         for n in 0..100u32 {
             for (sender, value) in senders.iter().zip([1000, 300, 7000]) {
                 sender
@@ -251,7 +253,8 @@ mod tests {
             until("both hubs' packets arrive", || {
                 lock(&hubs).received_total() == all
             });
-            let block = lock(&hubs).mix_block(Instant::now());
+            let now = t0 + Duration::from_nanos(5_333_333) * n;
+            let block = lock(&hubs).mix_block(now);
             let expected = if n < 3 { 0 } else { 1300 };
             assert!(
                 block.iter().all(|&s| s == expected),

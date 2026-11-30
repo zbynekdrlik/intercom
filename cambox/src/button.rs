@@ -29,6 +29,9 @@ pub const SYN_DROPPED: u16 = 3;
 pub const EV_KEY: u16 = 1;
 pub const KEY_POWER: u16 = 116;
 
+/// The most presses waiting for the watermark. More can only come from a broken device.
+pub const MAX_WAITING: usize = 1024;
+
 /// One input event, as the kernel reported it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ButtonEvent {
@@ -108,6 +111,10 @@ impl Classifier {
                 return vec![Decision::Loss];
             }
             if (event.kind, event.code, event.value) == (EV_KEY, KEY_POWER, 1) {
+                if self.waiting.len() == MAX_WAITING {
+                    self.loss();
+                    return vec![Decision::Loss];
+                }
                 self.waiting.push((event.time_us, event.device));
             }
         }
@@ -299,6 +306,28 @@ mod tests {
             assert_eq!(got, vector.expect, "{}", vector.name);
             assert_eq!(muted, vector.intercom_muted_at_end, "{}", vector.name);
         }
+    }
+
+    #[test]
+    fn a_flood_of_presses_that_never_drains_is_a_loss() {
+        let mut classifier = Classifier::default();
+        classifier.all_open(0);
+        let press = |n: u64| ButtonEvent {
+            time_us: 1_000_000 + n,
+            device: 0,
+            kind: EV_KEY,
+            code: KEY_POWER,
+            value: 1,
+        };
+        let flood: Vec<ButtonEvent> = (0..256).map(press).collect();
+        for _ in 0..4 {
+            assert_eq!(classifier.pass(2_000_000, &flood, false), []);
+        }
+        assert_eq!(
+            classifier.pass(2_000_000, &[press(999)], false),
+            [Decision::Loss]
+        );
+        assert!(classifier.idle());
     }
 
     #[test]

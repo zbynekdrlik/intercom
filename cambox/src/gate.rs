@@ -38,7 +38,7 @@ pub const MIC_PACKET_FRAMES: usize = 128;
 
 /// The limiter's look-ahead: the first frames it puts out are older than the block that went in.
 /// After the gate opened they are sent as zeros, so nothing captured for an earlier block leaves.
-pub const STALE_HEAD_FRAMES: usize = 24;
+pub const STALE_HEAD_FRAMES: usize = crate::limiter::LOOKAHEAD_FRAMES_48K;
 
 /// The arrival times kept at most. A hub sends 187.5 packets/s; only a flood reaches this.
 const MAX_RECENT: usize = 1024;

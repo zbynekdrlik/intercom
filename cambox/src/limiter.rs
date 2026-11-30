@@ -6,6 +6,9 @@ use std::collections::VecDeque;
 /// Look-ahead peak limiter to prevent audio spikes from reaching the network.
 /// Uses a small delay buffer to detect peaks before they hit the output,
 /// allowing preemptive gain reduction for transparent limiting.
+/// The look-ahead at 48 kHz: its output runs this many frames behind its input.
+pub const LOOKAHEAD_FRAMES_48K: usize = 24;
+
 pub struct PeakLimiter {
     /// Threshold as fraction of max (0.5 = -6dB)
     threshold: f32,
@@ -235,6 +238,7 @@ mod tests {
         // At 48kHz, 0.5ms = 24 samples
         let limiter_48k = PeakLimiter::new(0.5, 48000);
         assert_eq!(limiter_48k.lookahead_samples, 24);
+        assert_eq!(limiter_48k.lookahead_samples, LOOKAHEAD_FRAMES_48K);
 
         // At 44100Hz, 0.5ms = ~22 samples
         let limiter_44k = PeakLimiter::new(0.5, 44100);

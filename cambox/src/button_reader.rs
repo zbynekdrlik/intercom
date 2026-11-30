@@ -9,7 +9,7 @@ use std::io::{ErrorKind, Read};
 use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::button::{ButtonEvent, Classifier, Decision};
 use crate::mute::Mute;
@@ -160,41 +160,90 @@ fn wait_readable(devices: &[ButtonDevice], limit: Duration) {
 /// The button thread: run until `stop`.
 pub fn run(source: &impl ButtonSource, mute: &Mute, shared: &ButtonShared, stop: &AtomicBool) {
     let mut classifier = Classifier::default();
+    let mut last_reason: Option<String> = None;
     while !stop.load(Ordering::SeqCst) {
         shared.last_pass_us.store(monotonic_us(), Ordering::Relaxed);
         let present = source.present();
-        let reason = match source.open_all() {
-            Ok(devices) => {
-                // Every press from now on belongs to this epoch.
-                let epoch = mute.epoch();
-                classifier.all_open(monotonic_us());
-                let numbers: Vec<u32> = devices.iter().map(|d| d.number).collect();
-                tracing::info!(devices = ?numbers, "power button: reading its devices");
-                shared.set(ButtonStatus::Readable(numbers));
-                let open = Open {
-                    devices,
-                    present,
-                    epoch,
-                };
-                match read_until_loss(source, &mut classifier, open, mute, shared, stop) {
-                    Some(reason) => reason,
-                    None => return,
-                }
-            }
+        let devices = match source.open_all() {
+            Ok(devices) => devices,
             Err(reason) => {
-                // Log and mute once per reason. Nothing can unmute while no device is open.
-                if shared.status() == ButtonStatus::Unusable(reason.clone()) {
-                    std::thread::sleep(RESCAN);
-                    continue;
+                // Nothing can unmute while no device is open: mute and log once per reason.
+                if last_reason.as_ref() != Some(&reason) {
+                    lost(&mut classifier, mute, shared, &reason, true);
+                    last_reason = Some(reason);
                 }
-                reason
+                std::thread::sleep(RESCAN);
+                continue;
             }
         };
-        classifier.loss();
+        // Every press from now on belongs to this epoch.
+        let epoch = mute.epoch();
+        let opened = Instant::now();
+        classifier.all_open(monotonic_us());
+        let numbers: Vec<u32> = devices.iter().map(|d| d.number).collect();
+        if last_reason.is_some() || shared.status() != ButtonStatus::Readable(numbers.clone()) {
+            tracing::info!(devices = ?numbers, "power button: reading its devices");
+        }
+        shared.set(ButtonStatus::Readable(numbers));
+        let open = Open {
+            devices,
+            present,
+            epoch,
+        };
+        let Some(loss) = read_until_loss(source, &mut classifier, open, mute, shared, stop) else {
+            return;
+        };
+        let reason = loss.reason();
+        // Another fault already muted the mic and said why: keep its reason.
+        let mute_now = !matches!(loss, Loss::OtherFault);
+        let repeated = last_reason.as_ref() == Some(&reason);
+        if !repeated {
+            lost(&mut classifier, mute, shared, &reason, mute_now);
+        } else {
+            classifier.loss();
+            if mute_now {
+                mute.fault(&format!("power button: {reason}"));
+            }
+        }
+        last_reason = Some(reason);
+        // A device that fails right after each open must not spin the re-opens.
+        if opened.elapsed() < RESCAN {
+            std::thread::sleep(RESCAN);
+        }
+    }
+}
+
+/// Why the devices were closed again.
+enum Loss {
+    Button(String),
+    /// Another fault moved the epoch on. The mic is muted with that fault's reason already.
+    OtherFault,
+}
+
+impl Loss {
+    fn reason(&self) -> String {
+        match self {
+            Loss::Button(reason) => reason.clone(),
+            Loss::OtherFault => "another fault muted the mic".to_string(),
+        }
+    }
+}
+
+fn lost(
+    classifier: &mut Classifier,
+    mute: &Mute,
+    shared: &ButtonShared,
+    reason: &str,
+    mute_now: bool,
+) {
+    classifier.loss();
+    if mute_now {
         mute.fault(&format!("power button: {reason}"));
         tracing::warn!("power button: {reason}; the mic is muted");
-        shared.set(ButtonStatus::Unusable(reason));
+    } else {
+        tracing::info!("power button: {reason}; its devices are opened again");
     }
+    shared.set(ButtonStatus::Unusable(reason.to_string()));
 }
 
 /// The devices of one open, with what belongs to it.
@@ -204,7 +253,7 @@ struct Open {
     epoch: u64,
 }
 
-/// Read until events may have been lost (the reason) or `stop` is set (`None`). Dropping `open`
+/// Read until events may have been lost or `stop` is set (`None`). Dropping `open`
 /// closes every device.
 fn read_until_loss(
     source: &impl ButtonSource,
@@ -213,7 +262,7 @@ fn read_until_loss(
     mute: &Mute,
     shared: &ButtonShared,
     stop: &AtomicBool,
-) -> Option<String> {
+) -> Option<Loss> {
     let mut events = Vec::new();
     let mut last_scan = monotonic_us();
     while !stop.load(Ordering::SeqCst) {
@@ -223,28 +272,32 @@ fn read_until_loss(
         events.clear();
         let drained = match drain(&mut open.devices, &mut events) {
             Ok(drained) => drained,
-            Err(reason) => return Some(reason),
+            Err(reason) => return Some(Loss::Button(reason)),
         };
         if mute.epoch() != open.epoch {
-            return Some("another fault muted the mic".to_string());
+            return Some(Loss::OtherFault);
         }
         for decision in classifier.pass(now, &events, drained) {
             match decision {
                 Decision::Single => match mute.press(open.epoch) {
                     Some(true) => tracing::info!("microphone MUTED (single press)"),
                     Some(false) => tracing::info!("microphone UNMUTED (single press)"),
-                    None => return Some("another fault muted the mic".to_string()),
+                    None => return Some(Loss::OtherFault),
                 },
                 Decision::Double => {
                     tracing::info!("double press: the preview switch, not the microphone")
                 }
-                Decision::Loss => return Some("events may have been lost".to_string()),
+                Decision::Loss => {
+                    return Some(Loss::Button("events may have been lost".to_string()))
+                }
             }
         }
         if now.saturating_sub(last_scan) >= RESCAN.as_micros() as u64 {
             last_scan = now;
             if source.present() != open.present {
-                return Some("an input device appeared or disappeared".to_string());
+                return Some(Loss::Button(
+                    "an input device appeared or disappeared".to_string(),
+                ));
             }
         }
         if drained {
@@ -512,9 +565,33 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         r.mute.fault("the card is gone");
         decided();
-        assert!(r.mute.is_muted());
+        assert_eq!(r.mute.status(), (true, "the card is gone".to_string()));
         r.ready(2);
+        assert_eq!(
+            r.mute.status().1,
+            "the card is gone",
+            "the real reason stays"
+        );
         r.unmute();
+    }
+
+    #[test]
+    fn a_device_that_fails_at_once_is_opened_again_once_a_second() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        let start = Instant::now();
+        // Every open from now on finds a short event at once.
+        for _ in 0..30 {
+            r.pipes.change(|fake| {
+                if let Some((_, writer)) = fake.writers.first_mut() {
+                    let _ = writer.write_all(&[1; 5]);
+                }
+            });
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let opens = r.pipes.opens();
+        assert!(opens <= 5, "{opens} opens in {:?}", start.elapsed());
+        assert!(r.mute.is_muted());
     }
 
     #[test]

@@ -23,7 +23,11 @@ fn main() {
     println!("cargo:rerun-if-env-changed=INTERCOM_GIT_COMMIT");
     // HEAD's log changes with every commit, checkout and merge.
     println!("cargo:rerun-if-changed=../.git/logs/HEAD");
-    println!("cargo:rerun-if-changed=src");
+    // Any change to the tree: the index moves with `git add`, the sources with every edit.
+    println!("cargo:rerun-if-changed=../.git/index");
+    for dir in ["src", "../audio/src", "../vban/src"] {
+        println!("cargo:rerun-if-changed={dir}");
+    }
     let commit = std::env::var("INTERCOM_GIT_COMMIT")
         .ok()
         .filter(|commit| !commit.is_empty())

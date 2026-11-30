@@ -41,9 +41,9 @@ pub const EXIT_CONFIG: i32 = 78;
 /// A panic, or a thread that ended. systemd starts the service again.
 pub const EXIT_FAULT: i32 = 70;
 
-/// How long a stop waits for the audio thread. One stuck in a read is left to the process exit,
-/// which closes the card and the port too.
-const STOP_WAIT: Duration = Duration::from_millis(700);
+/// How long a stop waits for the audio thread (a normal stop takes one block). One stuck in the
+/// card never answers, so it is left to the process exit, which closes the card and the port too.
+const STOP_WAIT: Duration = Duration::from_millis(300);
 
 /// How long a status address that cannot be bound waits for its next try.
 const STATUS_RETRY: Duration = Duration::from_secs(10);
