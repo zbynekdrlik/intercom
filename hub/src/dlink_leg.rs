@@ -644,20 +644,51 @@ pub struct LatePassReport {
     pub total: u64,
 }
 
-/// Follows the `dlink-rx` pass starts.
+/// Measures the late `dlink-rx` passes for the journal, from their start times alone (pure: the
+/// caller passes the time; no allocation, lock or log). The gap between two starts covers the sleep
+/// and the whole pass before it, so it says that a pass was late, never why.
 #[derive(Debug, Default)]
-pub struct LatePasses {}
+pub struct LatePasses {
+    last: Option<Instant>,
+    reported: Option<Instant>,
+    /// Late passes not reported yet, and their longest gap.
+    waiting: u64,
+    max_gap: Duration,
+    total: u64,
+}
 
 impl LatePasses {
-    /// A pass starts at `now`.
-    pub fn observe(&mut self, _now: Instant) -> Option<LatePassReport> {
-        None
+    /// A pass starts at `now`. Returns what to log, at most once per [`LATE_PASS_LOG_FLOOR`]: the
+    /// late passes since the last report. Those inside the floor are reported by the first pass
+    /// after it, late or not, so a late pass never waits for another one.
+    pub fn observe(&mut self, now: Instant) -> Option<LatePassReport> {
+        if let Some(last) = self.last.replace(now) {
+            let gap = now.saturating_duration_since(last);
+            if gap >= LATE_PASS_GAP {
+                self.waiting += 1;
+                self.total += 1;
+                self.max_gap = self.max_gap.max(gap);
+            }
+        }
+        let in_floor = |t| now.saturating_duration_since(t) < LATE_PASS_LOG_FLOOR;
+        if self.waiting == 0 || self.reported.is_some_and(in_floor) {
+            return None;
+        }
+        self.reported = Some(now);
+        Some(LatePassReport {
+            late_wakes: std::mem::take(&mut self.waiting),
+            max_gap: std::mem::take(&mut self.max_gap),
+            total: self.total,
+        })
     }
 }
 
-/// The `dlink-rx` check at the start of each pass.
-pub fn check_late_pass(late: &mut LatePasses, now: Instant, _participant: &str) {
-    let _ = late.observe(now);
+/// The `dlink-rx` check at the start of each pass: the warning, when [`LatePasses::observe`] has one.
+pub fn check_late_pass(late: &mut LatePasses, now: Instant, participant: &str) {
+    if let Some(r) = late.observe(now) {
+        let max_gap_ms = r.max_gap.as_micros() as f64 / 1000.0;
+        tracing::warn!(%participant, late_wakes = r.late_wakes, max_gap_ms, total = r.total, "dlink: dlink-rx passes were late");
+    }
 }
 
 /// One drain: every whole hub block queued in the ring, pushed into the participant's buffer.
@@ -669,6 +700,19 @@ pub fn drain_blocks(
     participant: usize,
     jitter: &Mutex<Vec<JitterBuffer>>,
 ) -> u64 {
+    drain_blocks_at(ring, block_frames, name, participant, jitter, Instant::now)
+}
+
+/// [`drain_blocks`] with the clock each block's arrival time is read from: a simulation passes its
+/// own (intercom#56), the `dlink-rx` thread always [`Instant::now`].
+pub fn drain_blocks_at(
+    ring: &SampleRing,
+    block_frames: usize,
+    name: &str,
+    participant: usize,
+    jitter: &Mutex<Vec<JitterBuffer>>,
+    clock: impl Fn() -> Instant,
+) -> u64 {
     let mut pushed = 0;
     while let Some(channels) = ring.pop_planar(block_frames) {
         let audio = DecodedAudio {
@@ -677,7 +721,7 @@ pub fn drain_blocks(
             frames: block_frames,
         };
         // The arrival time, before the lock: the resampler's rate fit times every block by it.
-        let arrived = Instant::now();
+        let arrived = clock();
         if let Ok(mut jb) = jitter.lock() {
             if let Some(b) = jb.get_mut(participant) {
                 b.push_at(&audio, arrived);
@@ -708,7 +752,9 @@ pub fn spawn_dlink(
             .spawn(move || {
                 let mut logged_drops = 0u64;
                 let mut last_log: Option<Instant> = None;
+                let mut late = LatePasses::default();
                 while !stop.load(Ordering::Relaxed) {
+                    check_late_pass(&mut late, Instant::now(), &name);
                     let n = drain_blocks(&ring, block, &name, pid, &jitter);
                     stats.blocks.fetch_add(n, Ordering::Relaxed);
                     // A full ring (this thread fell behind the pump) drops frames: one warning at
