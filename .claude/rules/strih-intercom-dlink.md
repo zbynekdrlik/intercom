@@ -251,17 +251,17 @@ and the box's nginx keeps `127.0.0.1:8790`.
   50 us blocks unless named; "never played" counts source audio the hub skipped:
   - W 1440, `dlink-rx` not held: 16 ms late skips 0-12 blocks (up to 16 ms never played, by the
     offset). 20-30 ms skips 15-23 blocks, 20-31 ms never played, no silence; the leg's latency drops
-    by as much and walks back over minutes (still 2-9 ms short after 119 s). 40 ms: 37-43 ms of
-    silence + 40 ms never played, latency +2.7 ms after (at 400 / 800 us blocks 2.6 ms under its
+    by as much and walks back over minutes (still 2-9 ms short after 119 s). 40 ms: 42.7 ms of
+    silence (37.3 ms at 400 / 800 us blocks) + 40 ms never played, latency +2.7 ms after (at 400 / 800 us blocks 2.6 ms under its
     own 57.9 ms before).
   - W 4096, not held: up to 30 ms nothing is lost. 40 ms: no skip, but the leg runs dry once:
     5-11 ms of silence and up to 5 ms never played (400 us blocks: 11-16 ms / up to 16 ms; 800 us:
     21-27 ms / up to 5 ms), and its latency stays higher: +5.3 ms (inside the leg's dead band, so for
-    good), +10.7 ms at 400 us, +21.3 ms at 800 us (+6.4 ms after 119 s). 46 ms: exactly W 1440's loss.
+    good), up to +10.7 ms at 400 us (0 to +10.7 by the offset), +21.3 ms at 800 us (+6.4 ms after 119 s). 46 ms: exactly W 1440's loss.
   - `dlink-rx` held as long as the pump: nearly as not held (W 4096 at 40 ms: up to 5 ms more
-    never played). 20 ms longer: W 4096 has less silence. 40 ms longer: about the same loss. 60 ms
-    longer: about the same loss, MORE at W 4096 with the pump 40 ms late (up to 65 more frames never
-    played), and W 4096 overflows the hub's 4096-frame ring (0-192 / 256-448 / 704-960 frames dropped
+    never played). 20 ms longer: W 4096 has less silence up to a 40 ms pump, the same at 46 ms. 40 ms
+    longer: about the same loss. 60 ms longer: never played within -192 .. +65 frames of W 1440, by
+    the offset (more at some offsets, less at others), and W 4096 overflows the hub's 4096-frame ring (0-192 / 256-448 / 704-960 frames dropped
     with the pump 25 / 30 / 40 ms late, none at 16, 20 or 46 ms); W 1440 never overflows it.
   - The clock-back restart (dstack `Blocks::next`) moves with W: a step back of W + 1 .. W + B
     samples, 15.0-16.3 ms at W 1440, 42.7-44.0 ms at W 4096 (dstack's schedule, pinned; the PTP

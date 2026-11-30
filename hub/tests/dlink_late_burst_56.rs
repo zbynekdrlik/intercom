@@ -128,7 +128,25 @@ fn the_reader_measures_known_faults() {
         run(&[clean(0.0, 5_000), clean(4_700.0, 5_000)]),
         (0, 0, 300, 0, 1)
     );
+    // 40 frames off the signal (a converter's restart) in place of 40 source frames: disturbed,
+    // nothing never played; the same 40 inserted (delaying the audio): 40 repeated.
+    let off = vec![(1_000, 1_000); 40];
+    assert_eq!(
+        run(&[clean(0.0, 5_000), off.clone(), clean(5_040.0, 5_000)]),
+        (0, 0, 0, 40, 1)
+    );
+    assert_eq!(
+        run(&[clean(0.0, 5_000), off, clean(5_000.0, 5_000)]),
+        (0, 0, 40, 40, 1)
+    );
     // A loss of 2 frames is under the reader's tolerance; of 3 it counts.
     assert_eq!(run(&[clean(0.0, 5_000), clean(5_002.0, 5_000)]).1, 0);
     assert_eq!(run(&[clean(0.0, 5_000), clean(5_003.0, 5_000)]).1, 3);
+}
+
+#[test]
+#[should_panic(expected = "past the reader's range")]
+fn the_reader_refuses_a_jump_it_cannot_tell_apart() {
+    // A jump of a third of a turn (10923 frames) could be read the other way round: refused.
+    read_back(&[clean(0.0, 1_000), clean(11_923.0, 1_000)].concat());
 }
