@@ -48,6 +48,11 @@ pub const DRAIN_INTERVAL: Duration = Duration::from_millis(1);
 pub const WATCH_INTERVAL: Duration = Duration::from_millis(200);
 /// At most one ring-drop warning per this interval.
 pub const DROP_LOG_FLOOR: Duration = Duration::from_secs(10);
+/// A `dlink-rx` pass that starts this long or longer after the pass before it is LATE (the loop
+/// sleeps [`DRAIN_INTERVAL`] between passes).
+pub const LATE_PASS_GAP: Duration = Duration::from_millis(10);
+/// At most one late-pass warning per this interval.
+pub const LATE_PASS_LOG_FLOOR: Duration = Duration::from_secs(10);
 /// A run at least this long resets the restart backoff (as the card leg does).
 pub const STABLE_RUN: Duration = Duration::from_secs(10);
 
@@ -626,6 +631,33 @@ impl DlinkLeg {
             let _ = t.join();
         }
     }
+}
+
+/// What one late-pass warning carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatePassReport {
+    /// Late passes since the report before this one.
+    pub late_wakes: u64,
+    /// The longest time between two pass starts among them.
+    pub max_gap: Duration,
+    /// Late passes since the thread started.
+    pub total: u64,
+}
+
+/// Follows the `dlink-rx` pass starts.
+#[derive(Debug, Default)]
+pub struct LatePasses {}
+
+impl LatePasses {
+    /// A pass starts at `now`.
+    pub fn observe(&mut self, _now: Instant) -> Option<LatePassReport> {
+        None
+    }
+}
+
+/// The `dlink-rx` check at the start of each pass.
+pub fn check_late_pass(late: &mut LatePasses, now: Instant, _participant: &str) {
+    let _ = late.observe(now);
 }
 
 /// One drain: every whole hub block queued in the ring, pushed into the participant's buffer.
