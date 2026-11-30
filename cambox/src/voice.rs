@@ -1,0 +1,206 @@
+//! What happens to the sound itself, ported from camera-box `src/intercom.rs` (MIT, dev
+//! `d15f3275e5`): the mic's pre-clip, gain and limiter, and the headset's mix of return audio and
+//! sidetone. The gains, the order and the rounding are the same.
+
+use std::collections::VecDeque;
+
+use crate::config::Config;
+use crate::gate::{MicAudio, MIC_PACKET_FRAMES};
+use crate::limiter::PeakLimiter;
+use crate::return_queue::BLOCK_FRAMES;
+use crate::wire::SAMPLE_RATE;
+
+/// Samples near full scale are plug/unplug garbage: clipped before the gain multiplies them.
+const PRE_CLIP: i16 = 30_000;
+/// The most sidetone samples kept waiting.
+const SIDETONE_MAX: usize = 512;
+
+pub struct Voice {
+    mic_gain: f32,
+    headphone_gain: f32,
+    sidetone_gain: f32,
+    limiter: Option<PeakLimiter>,
+    sidetone: VecDeque<i16>,
+}
+
+impl Voice {
+    pub fn new(config: &Config) -> Self {
+        Voice {
+            mic_gain: config.mic_gain,
+            headphone_gain: config.headphone_gain,
+            sidetone_gain: config.sidetone_gain,
+            limiter: config
+                .limiter_enabled
+                .then(|| PeakLimiter::new(config.limiter_threshold, SAMPLE_RATE)),
+            sidetone: VecDeque::with_capacity(SIDETONE_MAX * 2),
+        }
+    }
+
+    /// Captured samples of an UNMUTED mic: feed the raw sidetone, and make the packets' audio.
+    pub fn mic(&mut self, captured: &[i16]) -> Vec<MicAudio> {
+        for &sample in captured {
+            if self.sidetone.len() < SIDETONE_MAX {
+                self.sidetone.push_back(sample);
+            }
+        }
+        let mut samples: Vec<i16> = captured
+            .iter()
+            .map(|&s| {
+                let clipped = s.clamp(-PRE_CLIP, PRE_CLIP);
+                (clipped as f32 * self.mic_gain).clamp(-32768.0, 32767.0) as i16
+            })
+            .collect();
+        if let Some(limiter) = &mut self.limiter {
+            limiter.process_buffer(&mut samples);
+        }
+        samples
+            .chunks(MIC_PACKET_FRAMES)
+            .map(MicAudio::new)
+            .collect()
+    }
+
+    /// One block for the headset: the hubs' summed audio plus the sidetone. The right channel takes
+    /// the NEXT sidetone sample, as before.
+    pub fn headset(
+        &mut self,
+        returns: &[i16; BLOCK_FRAMES * 2],
+        muted: bool,
+    ) -> [i16; BLOCK_FRAMES * 2] {
+        let mut out = [0i16; BLOCK_FRAMES * 2];
+        for (i, (out, &sample)) in out.iter_mut().zip(returns).enumerate() {
+            let hubs = (sample as f32 * self.headphone_gain) as i32;
+            let sidetone = if muted {
+                0
+            } else {
+                let mono = if i % 2 == 0 {
+                    self.sidetone.pop_front().unwrap_or(0)
+                } else {
+                    self.sidetone.front().copied().unwrap_or(0)
+                };
+                (mono as f32 * self.sidetone_gain) as i32
+            };
+            *out = hubs.saturating_add(sidetone).clamp(-32768, 32767) as i16;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::ReturnGate;
+    use std::time::Instant;
+
+    fn config(extra: &str) -> Config {
+        let text = "stream_name = \"cam7\"\nhubs = [\"a\"]\nstatus_bind = \"127.0.0.1:1\"\n";
+        Config::parse(&format!("{text}{extra}")).unwrap()
+    }
+
+    /// Any repeatable signal with loud and quiet parts.
+    fn signal(block: usize, i: usize) -> i16 {
+        let x = (block * BLOCK_FRAMES + i) as f32;
+        let loud = if block.is_multiple_of(7) {
+            32_000.0
+        } else {
+            900.0
+        };
+        ((x * 0.05).sin() * loud) as i16
+    }
+
+    /// The mic samples as an open gate lets them out (its silent start already passed).
+    fn sent(gate: &mut ReturnGate, packets: &[MicAudio], now: Instant) -> Vec<i16> {
+        let mut bytes = Vec::new();
+        for packet in packets {
+            gate.payload(packet, now).write_stereo(&mut bytes);
+        }
+        let frames = bytes.chunks(4);
+        frames.map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
+    /// The mic chain and the mix of camera-box's `run_intercom_inner`, copied literally, against
+    /// the ported ones: the same samples, so neither path gained a frame of latency.
+    #[test]
+    fn mic_sidetone_and_return_mix_are_sample_identical_to_the_in_program_code() {
+        for extra in [
+            "",
+            "limiter_enabled = false",
+            "mic_gain = 2.0\nsidetone_gain = 3.0\nheadphone_gain = 0.5",
+        ] {
+            let config = config(extra);
+            let mut voice = Voice::new(&config);
+            let now = Instant::now();
+            let mut gate = ReturnGate::default();
+            for n in 0..8 {
+                gate.valid_packet(n, now).unwrap();
+            }
+            gate.payload(&MicAudio::new(&[0; 128]), now);
+
+            let mut limiter = config
+                .limiter_enabled
+                .then(|| PeakLimiter::new(config.limiter_threshold, 48_000));
+            let mut sidetone_buf = VecDeque::<i16>::with_capacity(1024);
+            for block in 0..60 {
+                let is_muted = (20..30).contains(&block);
+                let capture_buf: Vec<i16> = (0..BLOCK_FRAMES).map(|i| signal(block, i)).collect();
+                let returns: [i16; BLOCK_FRAMES * 2] =
+                    std::array::from_fn(|i| signal(block + 3, i) / 9);
+
+                if !is_muted {
+                    for &sample in &capture_buf {
+                        if sidetone_buf.len() < 512 {
+                            sidetone_buf.push_back(sample);
+                        }
+                    }
+                    const PRE_CLIP_THRESHOLD: i16 = 30000;
+                    let mut vban_samples: Vec<i16> = capture_buf
+                        .iter()
+                        .map(|&s| {
+                            let clipped = s.clamp(-PRE_CLIP_THRESHOLD, PRE_CLIP_THRESHOLD);
+                            (clipped as f32 * config.mic_gain).clamp(-32768.0, 32767.0) as i16
+                        })
+                        .collect();
+                    if let Some(ref mut lim) = limiter {
+                        lim.process_buffer(&mut vban_samples);
+                    }
+                    let packets = voice.mic(&capture_buf);
+                    assert_eq!(packets.len(), 2);
+                    assert_eq!(
+                        sent(&mut gate, &packets, now),
+                        vban_samples,
+                        "block {block}"
+                    );
+                }
+                let mut playback_buf = [0i16; BLOCK_FRAMES * 2];
+                for (i, sample) in playback_buf.iter_mut().enumerate() {
+                    let vban = (returns.get(i).copied().unwrap_or(0) as f32 * config.headphone_gain)
+                        as i32;
+                    let sidetone = if is_muted {
+                        0
+                    } else {
+                        let mono = if i % 2 == 0 {
+                            sidetone_buf.pop_front().unwrap_or(0)
+                        } else {
+                            sidetone_buf.front().copied().unwrap_or(0)
+                        };
+                        (mono as f32 * config.sidetone_gain) as i32
+                    };
+                    *sample = (vban + sidetone).clamp(-32768, 32767) as i16;
+                }
+                assert_eq!(
+                    voice.headset(&returns, is_muted),
+                    playback_buf,
+                    "block {block}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_largest_gains_never_overflow() {
+        let gains = "mic_gain = 1000.0\nsidetone_gain = 1000.0\nheadphone_gain = 1000.0";
+        let mut voice = Voice::new(&config(gains));
+        voice.mic(&[i16::MAX; BLOCK_FRAMES]);
+        let out = voice.headset(&[i16::MAX; BLOCK_FRAMES * 2], false);
+        assert_eq!(out[0], i16::MAX);
+    }
+}
