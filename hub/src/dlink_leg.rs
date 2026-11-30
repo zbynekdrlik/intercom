@@ -683,9 +683,10 @@ impl LatePasses {
     }
 }
 
-/// The `dlink-rx` check at the start of each pass: the warning, when [`LatePasses::observe`] has one.
-pub fn check_late_pass(late: &mut LatePasses, now: Instant, participant: &str) {
-    if let Some(r) = late.observe(now) {
+/// The `dlink-rx` check of the pass that started at `pass_start`: the warning, when
+/// [`LatePasses::observe`] has one.
+pub fn check_late_pass(late: &mut LatePasses, pass_start: Instant, participant: &str) {
+    if let Some(r) = late.observe(pass_start) {
         let max_gap_ms = r.max_gap.as_micros() as f64 / 1000.0;
         tracing::warn!(%participant, late_wakes = r.late_wakes, max_gap_ms, total = r.total, "dlink: dlink-rx passes were late");
     }
@@ -754,9 +755,11 @@ pub fn spawn_dlink(
                 let mut last_log: Option<Instant> = None;
                 let mut late = LatePasses::default();
                 while !stop.load(Ordering::Relaxed) {
-                    check_late_pass(&mut late, Instant::now(), &name);
+                    let pass_start = Instant::now();
                     let n = drain_blocks(&ring, block, &name, pid, &jitter);
                     stats.blocks.fetch_add(n, Ordering::Relaxed);
+                    // After the drain, so the line never holds back a late pass's blocks.
+                    check_late_pass(&mut late, pass_start, &name);
                     // A full ring (this thread fell behind the pump) drops frames: one warning at
                     // most every DROP_LOG_FLOOR, carrying the total.
                     let dropped = ring.dropped_frames();
