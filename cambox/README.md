@@ -18,11 +18,12 @@ GPL-3.0-or-later. Parts are ported from camera-box (MIT, same author); their fil
 
 ## PRIVACY: read this before you configure `hub`
 
-Real microphone audio goes to the hub ONLY while valid return packets with this camera's
-stream name arrive from exactly that address. The gate opens after 8 of them within 1 second and
-closes after 2 seconds without one, when the hub's address changes and when the audio starts. While
-the mic is unmuted and the gate is closed, the hub gets packets in the same format whose samples are all zero. They are never made from microphone audio. They let the
-hub learn this camera's address again after it changed. Muted, nothing is sent to anybody.
+Real microphone audio goes to the hub ONLY while valid return packets with this camera's stream name
+arrive from exactly that address. The gate opens after 8 of them within 1 second and closes after 2
+seconds without one, when the hub's address changes and when the audio starts. While the mic is
+unmuted and the gate is closed, the hub gets packets in the same format whose samples are all zero.
+They are never made from microphone audio. They let the hub learn this camera's address again after
+it changed. Muted, nothing is sent to anybody.
 
 **This is not authentication.** What remains:
 

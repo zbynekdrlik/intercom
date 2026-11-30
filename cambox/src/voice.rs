@@ -59,7 +59,7 @@ impl Voice {
             .collect()
     }
 
-    /// One block for the headset: the hubs' summed audio plus the sidetone. The right channel takes
+    /// One block for the headset: the hub's return audio plus the sidetone. The right channel takes
     /// the NEXT sidetone sample, as before.
     pub fn headset(
         &mut self,
@@ -68,7 +68,7 @@ impl Voice {
     ) -> [i16; BLOCK_FRAMES * 2] {
         let mut out = [0i16; BLOCK_FRAMES * 2];
         for (i, (out, &sample)) in out.iter_mut().zip(returns).enumerate() {
-            let hubs = (sample as f32 * self.headphone_gain) as i32;
+            let ret = (sample as f32 * self.headphone_gain) as i32;
             let sidetone = if muted {
                 0
             } else {
@@ -79,7 +79,7 @@ impl Voice {
                 };
                 (mono as f32 * self.sidetone_gain) as i32
             };
-            *out = hubs.saturating_add(sidetone).clamp(-32768, 32767) as i16;
+            *out = ret.saturating_add(sidetone).clamp(-32768, 32767) as i16;
         }
         out
     }

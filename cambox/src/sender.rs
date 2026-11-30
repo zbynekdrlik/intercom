@@ -118,7 +118,7 @@ mod tests {
         u32::from_le_bytes(packet[24..28].try_into().unwrap())
     }
 
-    /// Every error a hub's socket can give is counted and skipped, and the next block is sent.
+    /// Every error the hub's socket can give is counted and skipped, and the next block is sent.
     #[test]
     fn send_errors_are_counted_and_never_stop_the_next_block() {
         const ERRORS: [i32; 4] = [

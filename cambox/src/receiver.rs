@@ -46,7 +46,7 @@ impl ReturnSocket {
     }
 
     /// Discard what queued up while the card opened (it is old audio), then start receiving.
-    pub fn start(self, hubs: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
+    pub fn start(self, hub: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
         let discarded = discard_queued(&self.0, MAX_DISCARDED_PACKETS)?;
         if discarded > 0 {
             tracing::info!("discarded {discarded} return packets from before the start");
@@ -57,7 +57,7 @@ impl ReturnSocket {
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("vban-rx".to_string())
-            .spawn(move || receive_loop(&self.0, &hubs, &thread_stop))?;
+            .spawn(move || receive_loop(&self.0, &hub, &thread_stop))?;
         Ok(ReturnReceiver {
             stop,
             thread: Some(thread),
@@ -81,7 +81,7 @@ fn discard_queued(socket: &UdpSocket, limit: usize) -> io::Result<usize> {
     Ok(discarded)
 }
 
-/// The receiver of one audio run. Never drop it while holding the hub table's lock.
+/// The receiver of one audio run. Never drop it while holding the `HubLink`'s lock.
 pub struct ReturnReceiver {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -105,14 +105,14 @@ impl Drop for ReturnReceiver {
     }
 }
 
-fn receive_loop(socket: &UdpSocket, hubs: &Mutex<HubLink>, stop: &AtomicBool) {
+fn receive_loop(socket: &UdpSocket, hub: &Mutex<HubLink>, stop: &AtomicBool) {
     let mut buffer = [0u8; MAX_DATAGRAM];
     let mut failing = false;
     while !stop.load(Ordering::SeqCst) {
         match socket.recv_from(&mut buffer) {
             Ok((len, SocketAddr::V4(from))) => {
                 failing = false;
-                let event = lock(hubs).receive(*from.ip(), &buffer[..len], Instant::now());
+                let event = lock(hub).receive(*from.ip(), &buffer[..len], Instant::now());
                 log(event);
             }
             Ok((_, SocketAddr::V6(_))) => {} // never on an IPv4 socket
@@ -146,7 +146,7 @@ mod tests {
         )
     }
 
-    fn table(hub: Ipv4Addr) -> Arc<Mutex<HubLink>> {
+    fn link(hub: Ipv4Addr) -> Arc<Mutex<HubLink>> {
         Arc::new(Mutex::new(HubLink::literal("cam7", hub)))
     }
 
@@ -168,20 +168,20 @@ mod tests {
         let sender = UdpSocket::bind((hub, 0)).unwrap();
         let mut addr = SocketAddrV4::new(me, 0);
         for _ in 0..3 {
-            let hubs = table(hub);
+            let link = link(hub);
             let socket = ReturnSocket::bind(addr).unwrap();
             addr.set_port(port_of(&socket));
             assert!(ReturnSocket::bind(addr).is_err(), "the port is held");
-            let receiver = socket.start(Arc::clone(&hubs)).unwrap();
+            let receiver = socket.start(Arc::clone(&link)).unwrap();
             until("the run receives", || {
                 sender.send_to(&return_packet("cam7", 0, 1), addr).unwrap();
-                lock(&hubs).received_total() > 0
+                lock(&link).received_total() > 0
             });
             assert!(receiver.is_running());
             let start = Instant::now();
             drop(receiver);
             assert!(start.elapsed() < Duration::from_secs(1));
-            assert_eq!(Arc::strong_count(&hubs), 1, "the thread is gone");
+            assert_eq!(Arc::strong_count(&link), 1, "the thread is gone");
         }
         ReturnSocket::bind(addr).expect("the port is free");
     }
@@ -190,7 +190,7 @@ mod tests {
     fn packets_from_before_the_start_are_never_played_1539() {
         let (hub, me) = addresses(2);
         let sender = UdpSocket::bind((hub, 0)).unwrap();
-        let hubs = table(hub);
+        let link = link(hub);
         let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
         let to = socket.local_addr().unwrap();
         for n in 0..50 {
@@ -198,13 +198,13 @@ mod tests {
         }
         // The last of them is there, so all are (one sender keeps its order on loopback).
         std::thread::sleep(Duration::from_millis(50));
-        let _receiver = socket.start(Arc::clone(&hubs)).unwrap();
+        let _receiver = socket.start(Arc::clone(&link)).unwrap();
         until("new packets arrive", || {
             sender.send_to(&return_packet("cam7", 99, 7), to).unwrap();
-            lock(&hubs).received_total() >= 5
+            lock(&link).received_total() >= 5
         });
         for _ in 0..5 {
-            let block = lock(&hubs).play_block(Instant::now());
+            let block = lock(&link).play_block(Instant::now());
             assert!(block.iter().all(|&s| s == 0 || s == 7), "{:?}", &block[..4]);
         }
     }
@@ -234,7 +234,7 @@ mod tests {
     fn other_senders_of_the_stream_name_never_reach_the_headset() {
         let (hub_ip, me) = addresses(4);
         let others = [Ipv4Addr::new(127, 56, 4, 3), Ipv4Addr::new(127, 56, 4, 4)];
-        let hub = table(hub_ip);
+        let hub = link(hub_ip);
         let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
         let to = socket.local_addr().unwrap();
         let _receiver = socket.start(Arc::clone(&hub)).unwrap();

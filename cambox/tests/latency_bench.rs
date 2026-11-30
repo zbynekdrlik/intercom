@@ -66,7 +66,7 @@ trait Player {
     fn play(&mut self, now: Instant) -> Vec<i16>;
 }
 
-/// The service's own table: the real parsing, queue, clock and sum.
+/// The service's `HubLink`: the real parsing, queue and clock.
 struct New(HubLink);
 
 impl Player for New {

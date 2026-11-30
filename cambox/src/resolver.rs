@@ -89,6 +89,8 @@ mod tests {
             Ok(vec![B])
         }));
         until("the first address", || address(&hub) == Some(B));
+        // From here on every block goes out while the lookup hangs.
+        until("the second lookup hangs", || hanging.load(Ordering::SeqCst));
         let live = UdpSocket::bind((B, 0)).unwrap();
         live.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut sender = MicSender::new(live.local_addr().unwrap().port());
@@ -100,8 +102,6 @@ mod tests {
             assert_eq!(data[24..28], n.to_le_bytes());
         }
         assert!(start.elapsed() < Duration::from_secs(5));
-        // The mic did not wait for the lookup; now the second one hangs for good.
-        until("the second lookup hangs", || hanging.load(Ordering::SeqCst));
         let later = Instant::now() + Duration::from_millis(5100);
         assert!(
             lock(&hub).view(later).stale,

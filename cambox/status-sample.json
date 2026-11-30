@@ -5,7 +5,7 @@
  "commit": "<the git commit of the build>",
  "run_id": "3b5178c4-7dc9-47ed-a118-68970ce1d0d4",
  "started_unix_s": 1796069335,
- "uptime_s": 7,
+ "uptime_s": 48,
  "snapshot_age_ms": 555,
  "stream_name": "cam7",
  "healthy": true,
@@ -100,7 +100,7 @@
   {
    "ip": "10.77.9.50",
    "packets": 412,
-   "last_packet_age_ms": 25300,
+   "last_packet_age_ms": 31300,
    "active": false
   }
  ],

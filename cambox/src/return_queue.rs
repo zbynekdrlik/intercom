@@ -94,19 +94,20 @@ impl ReturnQueue {
         }
     }
 
-    /// Add one block to `sum` (interleaved stereo). A queue without a whole block adds nothing.
-    pub fn add_block(&mut self, sum: &mut [i32; BLOCK_FRAMES * 2]) {
+    /// The next block (interleaved stereo). Silence while the queue has no whole block.
+    pub fn render_block(&mut self) -> [i16; BLOCK_FRAMES * 2] {
+        let mut block = [0; BLOCK_FRAMES * 2];
         let Some((read, consume)) = self.plan_block() else {
-            return;
+            return block;
         };
         let inputs: [&[i16]; 2] = [self.left.make_contiguous(), self.right.make_contiguous()];
         asrc::render_planar(read, &inputs, &mut self.out);
         let frames = self.out[0].iter().zip(&self.out[1]);
-        for (pair, (left, right)) in sum.as_chunks_mut::<2>().0.iter_mut().zip(frames) {
-            pair[0] += i32::from(*left);
-            pair[1] += i32::from(*right);
+        for (pair, (left, right)) in block.as_chunks_mut::<2>().0.iter_mut().zip(frames) {
+            *pair = [*left, *right];
         }
         self.consume(consume);
+        block
     }
 
     /// The next block's read point and how many frames it uses up. `None` = silence.
@@ -187,10 +188,8 @@ mod tests {
 
     const BLOCK: Duration = Duration::from_nanos(5_333_333);
 
-    fn block(queue: &mut ReturnQueue) -> [i32; BLOCK_FRAMES * 2] {
-        let mut sum = [0; BLOCK_FRAMES * 2];
-        queue.add_block(&mut sum);
-        sum
+    fn block(queue: &mut ReturnQueue) -> [i16; BLOCK_FRAMES * 2] {
+        queue.render_block()
     }
 
     /// Run hub and card for `blocks` at their own rates (ppm off the system clock). Returns the

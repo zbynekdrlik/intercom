@@ -142,7 +142,7 @@ pub struct Status {
     pub mute: MuteStatus,
     pub button: ButtonView,
     pub card: CardView,
-    /// The fixed depth of every return queue. It never changes while the service runs.
+    /// The fixed depth of the return queue. It never changes while the service runs.
     pub return_target_frames: usize,
     pub return_target_ms: f64,
     pub hub: HubStatus,
@@ -355,7 +355,7 @@ impl StatusBuilder {
             .collect();
 
         let cause = shared.mute.cause();
-        let mut reasons = reasons(&card, &button, &hub, &unconfigured_sources);
+        let mut reasons = reasons(&card, &button, &hub, v.gate, &unconfigured_sources);
         if let (true, Cause::Fault(code)) = (muted, cause) {
             reasons.insert(0, format!("mute_fault:{code}"));
         }
@@ -392,6 +392,7 @@ fn reasons(
     card: &CardView,
     button: &ButtonView,
     hub: &HubStatus,
+    gate: GateState,
     unconfigured: &[UnconfiguredView],
 ) -> Vec<String> {
     let mut reasons = Vec::new();
@@ -406,7 +407,7 @@ fn reasons(
     if hub.address.value.is_none() {
         let error = hub.last_dns_error.as_deref().unwrap_or("not looked up yet");
         reasons.push(format!("hub:unresolved -- {}: {error}", hub.hub));
-    } else if hub.gate != "open" {
+    } else if gate != GateState::Open {
         reasons.push(format!(
             "hub:{} -- {}: the gate is closed",
             hub.gate, hub.hub

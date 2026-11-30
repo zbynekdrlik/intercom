@@ -301,9 +301,7 @@ impl HubLink {
         if self.clock.block(now) {
             self.queue.restart();
         }
-        let mut block = [0i32; BLOCK_FRAMES * 2];
-        self.queue.add_block(&mut block);
-        block.map(|s| s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16)
+        self.queue.render_block()
     }
 
     // --- status --------------------------------------------------------------------------------
@@ -359,7 +357,7 @@ pub fn active(source: &Unconfigured, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{return_packet, RETURN_SAMPLES};
+    use crate::wire::return_packet;
     use intercom_vban::VBAN_HEADER_SIZE;
 
     const A: Ipv4Addr = Ipv4Addr::new(127, 55, 0, 1);
@@ -611,39 +609,34 @@ mod tests {
         assert_eq!((tx.audio, tx.zeros, tx.errors, tx.error), (1, 1, 2, None));
     }
 
-    /// 30.11.2026: two senders used the same stream name. The in-program buffer took both, so their
-    /// blocks took turns at twice the rate. Here only the hub's own stream plays, sample for sample.
+    /// 30.11.2026: two senders used the same stream name, and the in-program buffer took both, so
+    /// their blocks took turns at twice the rate. Here only the hub's own stream plays, sample for
+    /// sample, whichever packet comes first.
     #[test]
     fn a_second_sender_of_the_stream_name_never_chops_the_hubs_audio() {
-        let t0 = Instant::now();
-        let mut hub = hub();
-        let mut shared = std::collections::VecDeque::new();
-        let mut shared_out = Vec::new();
-        for n in 0..1000u32 {
-            let now = t0 + BLOCK * n;
-            for (ip, value) in [(A, 1000i16), (B, 300)] {
-                hub.receive(ip, &return_packet("cam7", n, value), now);
-                // The in-program buffer: one second, the oldest samples drop out.
-                shared.extend([value; RETURN_SAMPLES]);
-                while shared.len() > 48_000 {
-                    shared.pop_front();
+        for second_first in [false, true] {
+            let t0 = Instant::now();
+            let mut hub = hub();
+            for n in 0..1000u32 {
+                let now = t0 + BLOCK * n;
+                let mut order = [(A, 1000i16), (B, 300)];
+                if second_first {
+                    order.reverse();
                 }
+                for (ip, value) in order {
+                    hub.receive(ip, &return_packet("cam7", n, value), now);
+                }
+                let played = hub.play_block(now);
+                let expected = if n < 3 { 0 } else { 1000 };
+                assert!(
+                    played.iter().all(|&s| s == expected),
+                    "block {n}: {:?}",
+                    &played[..4]
+                );
             }
-            let played = hub.play_block(now);
-            let expected = if n < 3 { 0 } else { 1000 };
-            assert!(
-                played.iter().all(|&s| s == expected),
-                "block {n}: {:?}",
-                &played[..4]
-            );
-            shared_out.extend(shared.drain(..RETURN_SAMPLES));
+            assert_eq!(hub.unconfigured()[0].packets, 1000);
+            assert_eq!(hub.view(t0 + BLOCK * 1000).rx.packets, 1000);
         }
-        assert!(
-            shared_out.windows(2).filter(|w| w[0] != w[1]).count() > 500,
-            "chopped"
-        );
-        assert!(shared.len() > 40_000, "and held almost a second late");
-        assert_eq!(hub.unconfigured()[0].packets, 1000);
     }
 
     #[test]
