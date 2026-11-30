@@ -12,15 +12,18 @@
 //!   `input_buffers` gives the leg (target 2048, cap 8192, resampler, `push_at` / `pop_block_at`).
 //!
 //! **Modelled** (dstack paths are `crates/dstack/src/...` at v0.6.215, commit 83b6766):
-//! - the pump thread's loop. Media now is read once a wake and every due block runs at that time
-//!   (`stream/thread.rs:89-107`, `stream.rs:696-731`), a restart sets the discontinuity that the
-//!   processor gets before its next block (`stream.rs:725-728`, `stream.rs:849-855`). On time, a
-//!   wake has no lateness at all. Each block costs [`Case::block_cost_ns`] and reaches the ring at
-//!   its end. A held thread does nothing until its hold ends;
-//! - the sockets, the drain and the RX rings: every sample that a block asks for is there
-//!   (`stream.rs:773-789`, no flow delay). The socket buffers never overflow, whatever the box
-//!   grants of the 4 MiB (`media/rx.rs:149`), and the 65536-slot rings (`media/ring.rs:69`) hold
-//!   far more than W. A delay inside the drain is not modelled;
+//! - the pump thread's loop. Media now is read once a wake (`stream/thread.rs:94-100`) and every
+//!   block due then runs at that one time, the wake loop of `stream.rs:718-745`; it sleeps to the
+//!   next due time (`stream/thread.rs:108`). A bootstrap and a restart set the discontinuity
+//!   (`stream.rs:709-711`, `:740-743`) that the processor gets before its next block
+//!   (`stream.rs:872-873`). On time, a wake has no lateness at all. Each block costs
+//!   [`Case::block_cost_ns`] and reaches the ring at its end. A held thread does nothing until its
+//!   hold ends;
+//! - the sockets, the drain and the RX rings: every sample that a block asks for is there. The
+//!   ring read at `stream.rs:792` is modelled with a flow delay of 0 (`self.rx.delay(rx)`). The
+//!   socket buffers never overflow, whatever the box grants of the 4 MiB (`media/rx.rs:149`), and
+//!   the 65536-slot rings (`media/ring.rs:69`) hold far more than W. A delay inside the drain is not
+//!   modelled;
 //! - the `dlink-rx` loop: a pass every [`RX_PASS_NS`] (the 1 ms sleep and 60 us) that takes no time,
 //!   the jitter lock always free;
 //! - hub-mix: one pop exactly every 256 / 48000 s, never late, never lost;
@@ -91,8 +94,6 @@ pub struct Case {
     pub tail_ns: u64,
     /// The late-pass check runs, as in the `dlink-rx` thread.
     pub detector: bool,
-    /// Keep the whole output.
-    pub keep_output: bool,
 }
 
 impl Default for Case {
@@ -105,7 +106,6 @@ impl Default for Case {
             block_cost_ns: 50_000,
             tail_ns: 5 * SECOND,
             detector: true,
-            keep_output: false,
         }
     }
 }
@@ -139,8 +139,6 @@ pub struct Outcome {
     pub latency_low: f64,
     pub latency_high: f64,
     pub latency_after: Vec<(u64, f64)>,
-    /// Every output frame (interleaved), if kept.
-    pub output: Vec<i16>,
 }
 
 /// The seconds after the holds at which the latency is read.
@@ -258,7 +256,9 @@ impl Reader {
         f
     }
 
-    /// The zeros before frame `at` end: a silence, or (a short run) disturbed frames.
+    /// The zeros before frame `at` end: a silence, or (a short run) disturbed frames. Either way
+    /// they carry no source audio, so they never count as sounding: zeros that only delay the
+    /// audio lose nothing, zeros in place of audio count that audio as never played.
     fn end_zeros(&mut self, at: u64) {
         let n = std::mem::take(&mut self.zeros);
         if n == 0 || self.clean.is_none() {
@@ -266,11 +266,10 @@ impl Reader {
         }
         if n >= SILENCE {
             self.out.silent += n;
-            self.fault(at);
         } else {
             self.out.disturbed += n;
-            self.fault(at).sounding += n;
         }
+        self.fault(at);
     }
 
     /// Output frame `at`; its place in the source (a fraction of a turn's frames) when it is clean.
@@ -292,6 +291,11 @@ impl Reader {
         let place = (y.atan2(x) / std::f64::consts::TAU * turn).rem_euclid(turn);
         if let Some((_, before)) = self.clean.replace((at, place)) {
             let step = (place - before + turn / 2.0).rem_euclid(turn) - turn / 2.0;
+            // A jump past half a turn would read as one the other way: no case comes near it.
+            assert!(
+                step.abs() < turn / 4.0,
+                "a jump of {step} frames: past the reader's range"
+            );
             if self.fault.is_some() || (step - 1.0).abs() > 1.5 {
                 if (step - 1.0).abs() > 1.5 {
                     self.fault(at);
@@ -312,13 +316,72 @@ impl Reader {
         if let Some(f) = self.fault.take() {
             self.out.discontinuities += 1;
             let net = (f.passed - f.sounding as f64).round();
-            // Two frames of reading error at most.
+            // Two frames of reading error at most: a fault that lost 2 frames or fewer counts
+            // none (the reader's tolerance per fault).
             if net > 2.0 {
                 self.out.never_played += net as u64;
             } else if net < -2.0 {
                 self.out.repeated += -net as u64;
             }
         }
+    }
+}
+
+/// The marked signal at a place in the source (frames, any real number): channel 1 / 2 as the
+/// hub outputs them.
+pub fn marked(place: f64) -> (i16, i16) {
+    let a = place / TURN as f64 * std::f64::consts::TAU;
+    (
+        (a.cos() * AMPLITUDE).round() as i16,
+        (a.sin() * AMPLITUDE).round() as i16,
+    )
+}
+
+/// What the reader measures in `frames` (channel 1 / 2 of the output): the fault counts only.
+pub fn read_back(frames: &[(i16, i16)]) -> Outcome {
+    let mut reader = Reader::default();
+    for (at, &(x, y)) in frames.iter().enumerate() {
+        reader.frame(at as u64, x, y);
+    }
+    reader.end_zeros(frames.len() as u64);
+    reader.close();
+    reader.out
+}
+
+/// The cases on up to 8 threads; the outcomes in the cases' order.
+pub fn run_all(cases: &[Case]) -> Vec<Outcome> {
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Outcome)>> = Mutex::new(Vec::new());
+    let threads = std::thread::available_parallelism().map_or(2, |n| n.get().min(8));
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(case) = cases.get(i) else { return };
+                let outcome = run(case);
+                done.lock().unwrap().push((i, outcome));
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap();
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, o)| o).collect()
+}
+
+/// W = 4096 samples at 96 kHz.
+pub const W_4096: Option<f64> = Some(42.67);
+/// The holds' timing offsets: eight different places in a device block and in a hub block.
+pub const OFFSETS: [u64; 8] = [0, 1, 2, 3, 4, 5, 6, 7];
+pub const OFFSET_STEP_NS: u64 = 733_000;
+
+/// A case: W, the pump held `pump_ms`, `dlink-rx` held `rx_ms` (0 = not held), offset number `offset`.
+pub fn case(w: Option<f64>, pump_ms: u64, rx_ms: u64, offset: u64) -> Case {
+    Case {
+        work_margin_ms: w,
+        pump_ns: pump_ms * MS,
+        rx_ns: rx_ms * MS,
+        offset_ns: offset * OFFSET_STEP_NS,
+        ..Case::default()
     }
 }
 
@@ -404,7 +467,6 @@ pub fn run(case: &Case) -> Outcome {
     let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
     let mut pushed = 0u64;
     let mut ring_max = 0usize;
-    let mut output = Vec::new();
 
     loop {
         // Each thread's next event; at one time the pump goes first, then dlink-rx, then hub-mix.
@@ -428,9 +490,6 @@ pub fn run(case: &Case) -> Outcome {
             let block = jitter.lock().unwrap()[0].pop_block_at(HUB_BLOCK, at(t));
             for k in 0..HUB_BLOCK {
                 let sample = |ch: usize| block.get(ch).map_or(0, |c| c[k]);
-                if case.keep_output {
-                    output.extend((0..CHANNELS).map(sample));
-                }
                 let n = pops * HUB_BLOCK as u64 + k as u64;
                 let Some(place) = reader.frame(n, sample(0), sample(1)) else {
                     continue;
@@ -480,7 +539,6 @@ pub fn run(case: &Case) -> Outcome {
             .filter(|(_, m)| m.1 > 0)
             .map(|(s, m)| (s, m.get()))
             .collect(),
-        output,
         ..reader.out
     }
 }

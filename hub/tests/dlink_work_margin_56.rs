@@ -132,7 +132,8 @@ fn dlink_s_rounding_decides_the_samples_around_4096_and_at_the_least_margin() {
         let s = m.dlink.unwrap().split(48_000).unwrap();
         assert_eq!(s.margin, samples, "{ms} ms");
     }
-    // One ns past each edge is dlink's refusal, in its own words.
+    // At each edge (a half sample rounds away from W's range: 4096.5 up, 191.49 down) dlink
+    // refuses, in its own words.
     for (ms, samples) in [("42.671875", 4097), ("1.994791", 191)] {
         let e = refusal(ms);
         assert!(
@@ -228,6 +229,7 @@ fn the_clock_back_limit_follows_w_in_dstack_s_own_schedule() {
         );
         // W + B in time: the largest wait a schedule may hold (a clock step back of W + 1 to W + B
         // samples restarts it, by where the step falls in the block).
-        assert_eq!((margin + 128) * 1_000_000 / 96_000, limit_us, "{w:?}");
+        let limit = dstack::media::tx::ns_of(due - wait, 96_000) / 1_000;
+        assert_eq!(limit, limit_us, "{w:?}");
     }
 }

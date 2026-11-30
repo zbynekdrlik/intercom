@@ -221,3 +221,18 @@ fn the_line_is_one_warning_with_the_counts_and_no_cause() {
         assert!(!lower.contains(cause), "the line names a cause: {text}");
     }
 }
+
+#[test]
+fn dlink_rx_takes_the_pass_start_before_its_drain_and_logs_after_it() {
+    // The thread is not unit-testable: pin the order in its loop, so the line never holds back a
+    // late pass's blocks and the gap is still measured from the pass's start.
+    let src = include_str!("../src/dlink_leg.rs");
+    let at = |needle: &str| {
+        assert_eq!(src.matches(needle).count(), 1, "{needle}");
+        src.find(needle).unwrap()
+    };
+    let start = at("let pass_start = Instant::now();");
+    let drain = at("let n = drain_blocks(&ring, block, &name, pid, &jitter);");
+    let check = at("check_late_pass(&mut late, pass_start, &name);");
+    assert!(start < drain && drain < check);
+}

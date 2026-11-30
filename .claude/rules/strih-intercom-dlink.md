@@ -11,6 +11,7 @@ paths:
   - "hub/tests/dante_guard_25.rs"
   - "hub/tests/dlink_*_56.rs"
   - "hub/tests/support/dlink_sim.rs"
+  - "hub/examples/dlink_56_*.rs"
 ---
 
 # The hub's own Dante device: dstack `dlink` in process (intercom#5)
@@ -245,16 +246,23 @@ and the box's nginx keeps `127.0.0.1:8790`.
 - **What the model says** (`hub/tests/dlink_late_burst_56.rs` + `support/dlink_sim.rs`, simulated
   time; real: dstack's pump schedule, dlink's `Rated`, the hub's processor, ring, drain and leg;
   modelled: the pump loop, sockets, Dante rings, the `dlink-rx` and hub-mix loops, one clock). The
-  matrix (672 runs of 120 s) is in `~/.claude/work-products/intercom-56/matrix.csv` (dev1), not here:
-  - W 1440: a pump 20-30 ms late skips 15-23 blocks, 20-30 ms are never played, no silence, and the
-    leg's latency drops by as much, then walks back over minutes (not back after 119 s). 40 ms: 42.7
-    ms of silence + 40 ms never played, latency +2.7 ms after.
-  - W 4096: up to 30 ms nothing is lost. 40 ms: no skip but the leg runs dry once (5-11 ms of
-    silence) and its latency stays +5.3 ms (inside the leg's dead band, so for good); with 400 /
-    800 us blocks up to +10.7 / +21.3 ms, the latter still +6.4 ms after 119 s. 46 ms: exactly W
-    1440's loss.
-  - `dlink-rx` held 20-60 ms longer than the pump: W 4096 gains less and less; at +60 ms it
-    overflows the 4096-frame ring (192-960 frames dropped), W 1440 never does.
+  matrix (672 runs of 120 s, `cargo run --release -p intercom-hub --example dlink_56_matrix --
+  <out.csv>`) is in `~/.claude/work-products/intercom-56/matrix.csv` on dev1, not in the repo.
+  50 us blocks unless named; "never played" counts source audio the hub skipped:
+  - W 1440, `dlink-rx` not held: 16 ms late skips 0-12 blocks (up to 16 ms never played, by the
+    offset). 20-30 ms skips 15-23 blocks, 20-31 ms never played, no silence; the leg's latency drops
+    by as much and walks back over minutes (still 2-9 ms short after 119 s). 40 ms: 37-43 ms of
+    silence + 40 ms never played, latency +2.7 ms after (at 400 / 800 us blocks 2.6 ms under its
+    own 57.9 ms before).
+  - W 4096, not held: up to 30 ms nothing is lost. 40 ms: no skip, but the leg runs dry once:
+    5-11 ms of silence and up to 5 ms never played (400 us blocks: 11-16 ms / up to 16 ms; 800 us:
+    21-27 ms / up to 5 ms), and its latency stays higher: +5.3 ms (inside the leg's dead band, so for
+    good), +10.7 ms at 400 us, +21.3 ms at 800 us (+6.4 ms after 119 s). 46 ms: exactly W 1440's loss.
+  - `dlink-rx` held as long as the pump: nearly as not held (W 4096 at 40 ms: up to 5 ms more
+    never played). 20 ms longer: W 4096 has less silence. 40 ms longer: about the same loss. 60 ms
+    longer: about the same loss, MORE at W 4096 with the pump 40 ms late (up to 65 more frames never
+    played), and W 4096 overflows the hub's 4096-frame ring (0-192 / 256-448 / 704-960 frames dropped
+    with the pump 25 / 30 / 40 ms late, none at 16, 20 or 46 ms); W 1440 never overflows it.
   - The clock-back restart (dstack `Blocks::next`) moves with W: a step back of W + 1 .. W + B
     samples, 15.0-16.3 ms at W 1440, 42.7-44.0 ms at W 4096 (dstack's schedule, pinned; the PTP
     re-anchor path around it not run).
@@ -266,9 +274,13 @@ and the box's nginx keeps `127.0.0.1:8790`.
   the longest gap. At most one WARN per `LATE_PASS_LOG_FLOOR` (10 s), written after the pass's drain:
   `dlink: dlink-rx passes were late participant=foh_dante late_wakes=N max_gap_ms=X total=T`. It
   says only that a pass was LATE, never why. Normal 1 ms passes log nothing.
-- Cost on dev1 (release, not strih-snv): 32 ns a pass (clock read + check, 13 ns the check), 2.2 us
-  for a pass that formats the WARN (into a sink, the journal not included). No allocation except the
-  line, no lock, thread or timer (pinned in `hub/tests/dlink_late_pass_56.rs`).
-- In the simulation, the same input and pass times with and without it give bit-identical output
-  and counters (`dlink_late_pass_audio_56.rs`). That does not cover the real pass's own extra clock
-  read.
+- Cost on dev1 (release, not strih-snv; `cargo run --release -p intercom-hub --example
+  dlink_56_cost`): 32-33 ns a pass (clock read + check, 13-15 ns the check), 2.2-2.3 us for a pass that
+  formats the WARN (into a sink, the journal's write not included). No allocation except the line,
+  no lock, thread or timer in the check (pinned in `hub/tests/dlink_late_pass_56.rs`).
+- What is shown about the audio: by its signature the check reaches only its own counters and the
+  log, never the ring, the drain or the leg; the real loop adds one clock read before the drain and
+  the check after it (order pinned). The line is written on the `dlink-rx` thread itself, at most
+  once per 10 s, so a stalled journal write would hold that thread, as the existing ring-drop
+  warning can. Nothing proves more than that (an earlier simulated "with vs without" test could not
+  fail by construction and was removed, review round 1).
