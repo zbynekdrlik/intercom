@@ -7,10 +7,22 @@ description = "The camera box intercom service: the cameraman's headset to and f
 # Links `intercom-audio` (GPL-3.0-or-later). The parts ported from camera-box are MIT, same author.
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zbynekdrlik/intercom"
+default-run = "intercom-cambox"
 
 [lib]
 name = "intercom_cambox"
 path = "src/lib.rs"
+
+[[bin]]
+name = "intercom-cambox"
+path = "src/main.rs"
+
+# The service on a fake card and a fake button, for the lifecycle tests and the CPU measurement.
+# Never shipped: CI builds and packages only `intercom-cambox`.
+[[bin]]
+name = "cambox-fake-card"
+path = "tests/support/fake_card.rs"
+test = false
 
 [dependencies]
 intercom-vban = { path = "../vban" }
@@ -18,11 +30,19 @@ intercom-audio = { path = "../audio" }
 # The same ALSA binding the in-program intercom uses. Only `src/alsa_card.rs` touches it.
 alsa = "0.9"
 libc = "0.2"
+# The read-only status page and the signals, on the main thread only.
+axum = "0.7"
+tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
 anyhow = "1"
+clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# Log lines go through a bounded, lossy queue to their own thread, so a blocked journal never
+# delays the audio thread.
+tracing-appender = "0.2"
 
 [dev-dependencies]
 tempfile = "3.9"
