@@ -14,12 +14,58 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use intercom_hub::webrtc_leg::PhoneFacet;
+use intercom_hub::webrtc_leg::{ice_grace_step, IceGraceStep, PhoneFacet, ICE_DISCONNECT_GRACE};
+use str0m::IceConnectionState::{Checking, Completed, Connected, Disconnected, New};
 
 /// str0m's ICE-lite pair timeout (`is` 0.12 `RECENT_BINDING_REQUEST`).
 const ICE_LITE_TIMEOUT: Duration = Duration::from_secs(15);
 /// The hub's grace after `Disconnected` (the design's 10 s).
 const GRACE: Duration = Duration::from_secs(10);
+
+#[test]
+fn the_grace_is_the_designs_ten_seconds() {
+    assert_eq!(ICE_DISCONNECT_GRACE, GRACE);
+}
+
+// A browser (libwebrtc nominates a lite peer again only once its pair is writable) comes back
+// through Checking: the grace keeps running there and only Connected / Completed cancel it. The
+// str0m test phone nominates on every check, so the live tests below never pass Checking.
+#[test]
+fn the_grace_runs_through_checking_and_ends_only_on_connected_or_completed() {
+    let t0 = Instant::now();
+    let at = |ms: u64| t0 + Duration::from_millis(ms);
+    // No grace running: nothing but Disconnected starts one.
+    for s in [New, Checking, Connected, Completed] {
+        assert_eq!(
+            ice_grace_step(None, s, t0),
+            (None, IceGraceStep::Unchanged),
+            "{s:?}"
+        );
+    }
+    let (since, step) = ice_grace_step(None, Disconnected, at(0));
+    assert_eq!((since, step), (Some(at(0)), IceGraceStep::Started));
+    // Checking on the way back, and a second Disconnected, keep the FIRST start.
+    assert_eq!(
+        ice_grace_step(since, Checking, at(2000)),
+        (since, IceGraceStep::Unchanged)
+    );
+    assert_eq!(
+        ice_grace_step(since, Disconnected, at(3000)),
+        (since, IceGraceStep::Unchanged)
+    );
+    assert_eq!(
+        ice_grace_step(since, New, at(3500)),
+        (since, IceGraceStep::Unchanged)
+    );
+    // Completed or Connected cancels it, with how long it ran.
+    for s in [Completed, Connected] {
+        assert_eq!(
+            ice_grace_step(since, s, at(4200)),
+            (None, IceGraceStep::Recovered(Duration::from_millis(4200))),
+            "{s:?}"
+        );
+    }
+}
 
 fn only_phone(hub: &Hub) -> Option<PhoneFacet> {
     let f = hub.shared.snapshot();
@@ -27,12 +73,14 @@ fn only_phone(hub: &Hub) -> Option<PhoneFacet> {
     f.phones.into_iter().next()
 }
 
-/// Start a phone that goes quiet `after` its connect, for `len`; the run lasts `run_for`.
+/// Start a phone that goes quiet `after` its connect, for `len` (only its sends lost with
+/// `uplink_only`, else both ways); the run lasts `run_for`.
 fn spawn_gapped_phone(
     hub: &Hub,
     display: &str,
     after: Duration,
     len: Duration,
+    uplink_only: bool,
     run_for: Duration,
 ) -> tokio::task::JoinHandle<(String, ClientRun)> {
     let opts = ClientOpts {
@@ -42,6 +90,7 @@ fn spawn_gapped_phone(
         stop: Arc::new(AtomicBool::new(false)),
         id_out: Arc::new(Mutex::new(None)),
         gap: Some((after, len)),
+        gap_uplink_only: uplink_only,
         ..Default::default()
     };
     tokio::task::spawn_blocking(move || run_client_with(opts))
@@ -69,13 +118,16 @@ async fn wait_disconnected(hub: &Hub, within: Duration) -> (PhoneFacet, Instant)
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slot() {
     let hub = start_hub(2).await;
-    // Quiet 1 s after the connect for 17 s: the hub's ICE goes Disconnected ~15 s after the
-    // phone's last check, the phone's checks resume ~2 s into the grace.
+    // Its sends lost 1 s after the connect for 17 s (the 29.11. shape: it kept hearing the room):
+    // the hub's ICE goes Disconnected ~15 s after the phone's last check, the phone's checks
+    // resume ~2 s into the grace.
+    let gap = ICE_LITE_TIMEOUT + Duration::from_secs(2);
     let client = spawn_gapped_phone(
         &hub,
         "Simon",
         Duration::from_secs(1),
-        ICE_LITE_TIMEOUT + Duration::from_secs(2),
+        gap,
+        true,
         Duration::from_secs(30),
     );
     wait_for("the phone to connect", 5, || {
@@ -84,7 +136,7 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
     .await;
     let before = only_phone(&hub).unwrap();
 
-    let (quiet, _) = wait_disconnected(&hub, ICE_LITE_TIMEOUT + Duration::from_secs(5)).await;
+    let (quiet, seen) = wait_disconnected(&hub, ICE_LITE_TIMEOUT + Duration::from_secs(5)).await;
     assert_eq!(quiet.id, before.id, "the same session, kept in its grace");
     assert_eq!(quiet.slot, before.slot);
     assert_eq!(hub.shared.snapshot().sessions_ended, 0);
@@ -94,6 +146,14 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
         only_phone(&hub).is_some_and(|p| matches!(p.ice_state, "connected" | "completed"))
     })
     .await;
+    // How far into the grace it came back: well inside it, so a slow runner fails here loudly
+    // rather than flaking on the grace's edge.
+    let into_grace = seen.elapsed();
+    println!("ICE recovered {into_grace:?} after the facet showed disconnected");
+    assert!(
+        into_grace < GRACE - Duration::from_secs(3),
+        "recovered {into_grace:?} into the grace: too close to its end"
+    );
     let back = only_phone(&hub).unwrap();
     assert_eq!(back.id, before.id, "recovered in place, no new session");
     assert_eq!(back.slot, before.slot, "the slot was kept");
@@ -117,6 +177,13 @@ async fn a_phone_whose_ice_comes_back_within_the_grace_keeps_its_session_and_slo
     assert_eq!(hub.shared.snapshot().sessions_ended, 0);
     let (_, run) = client.await.unwrap();
     assert!(run.connected);
+    // The hub kept sending the room to the phone through the whole gap, its grace included
+    // (str0m keeps the pair's destination while Disconnected).
+    let in_gap_s = run.received_in_gap as f64 / 48_000.0;
+    assert!(
+        in_gap_s > gap.as_secs_f64() - 1.0,
+        "the phone heard {in_gap_s:.1} s of the room in its {gap:?} gap"
+    );
 }
 
 // A phone that stays Disconnected past the 10 s grace is ended and its slot freed.
@@ -129,6 +196,7 @@ async fn a_phone_whose_ice_stays_quiet_past_the_grace_is_ended() {
         "Simon",
         Duration::from_secs(1),
         Duration::from_secs(120),
+        false,
         ICE_LITE_TIMEOUT + GRACE + Duration::from_secs(10),
     );
     wait_for("the phone to connect", 5, || {

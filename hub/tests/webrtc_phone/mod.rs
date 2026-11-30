@@ -131,6 +131,8 @@ pub async fn start_hub_rated(max_phones: usize, rate: Option<RateLimiter>) -> Hu
 pub struct ClientRun {
     pub connected: bool,
     pub received: Vec<i16>,
+    /// Of `received`, the samples that arrived inside the gap (an uplink-only gap).
+    pub received_in_gap: usize,
 }
 
 /// A str0m phone: offer (sendrecv audio), POST it, apply the answer, then send a tone and collect
@@ -177,6 +179,10 @@ pub struct ClientOpts {
     /// for the second duration, nothing it sends leaves and nothing sent to it arrives. Its ICE
     /// agent keeps running, so its checks resume after the gap.
     pub gap: Option<(Duration, Duration)>,
+    /// The gap loses only what the phone SENDS (its checks and its mic); what the hub sends still
+    /// arrives. The 29.11. shape: the page's 4 s media watchdog never fired, so the phones kept
+    /// hearing the room while their checks went missing.
+    pub gap_uplink_only: bool,
 }
 
 pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
@@ -192,6 +198,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         retry_for,
         pwa_backoff,
         gap,
+        gap_uplink_only,
     } = o;
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let local = socket.local_addr().unwrap();
@@ -247,6 +254,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
     let mut run = ClientRun {
         connected: false,
         received: Vec::new(),
+        received_in_gap: 0,
     };
     let mut buf = vec![0u8; 2048];
     let mut frame = vec![0i16; 5760];
@@ -293,6 +301,9 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
                 Output::Event(Event::MediaData(d)) => {
                     let n = dec.decode(&d.data, &mut frame, false).unwrap();
                     run.received.extend_from_slice(&frame[..n]);
+                    if in_gap(connected_at) {
+                        run.received_in_gap += n;
+                    }
                 }
                 Output::Event(_) => {}
             }
@@ -303,7 +314,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         socket.set_read_timeout(Some(wait)).unwrap();
         match socket.recv_from(&mut buf) {
             // Lost in the gap: the phone never sees it.
-            Ok(_) if in_gap(connected_at) => {
+            Ok(_) if !gap_uplink_only && in_gap(connected_at) => {
                 rtc.handle_input(Input::Timeout(Instant::now())).unwrap()
             }
             Ok((n, from)) => {

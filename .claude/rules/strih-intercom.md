@@ -1535,21 +1535,26 @@ the end).
   coturn's own IP to pin it).
 - **Slot deadlines.** A phone's slot is held 3 s (`STUN_DEADLINE`) for its first valid STUN
   binding request (`is_stun` + `Rtc::accepts`), then 10 s (`CONNECT_DEADLINE`) for ICE + DTLS. A
-  phone is also dropped on leave, ICE `Disconnected` past its grace, a dead `Rtc`, an rtc error or its replace;
-  its slot frees with a new generation, so a late packet never reaches the next phone. Each packet
+  phone is also dropped on leave, ICE `Disconnected` past its grace, a dead `Rtc`, an rtc error
+  or its replace; its slot frees with a new generation, so a late packet never reaches the next phone. Each packet
   carries its room tick and the RTP time is `(tick - first tick) x 960` (`rtp_time_for`), so a
   packet the full queue dropped still moves the phone's clock on.
 - **The ICE grace (intercom#42, the 29.11.2026 SNV drops; design issuecomment-7294358437).** One
   phone lost 7 of 10 sessions to `why="ICE disconnected"` 19-29 s after the start: a short gap in
   its STUN checks (Wi-Fi power save, a roam) made str0m say `Disconnected` 15 s later, and the hub
   ended the session at the first one. `Disconnected` is transient (str0m's own docs: it "may
-  resolve just as spontaneously"): when the checks resume, the agent goes back to `Completed`
-  (sometimes through `Checking`).
+  resolve just as spontaneously"): when the checks resume, the agent goes back to `Completed`.
+  Straight there only when the phone's check carries USE-CANDIDATE (a str0m peer, on every
+  check); a browser (libwebrtc nominates a lite peer again only once its pair is writable) goes
+  through `Checking` first.
   - On `Disconnected` the phone's `disconnected_since` is set and the journal says `webrtc: ICE
     disconnected, keeping the session for the grace` (`grace_ms`). The session, its slot and its
-    audio stay; `/api/state` shows `ice_state: disconnected` (`connected` stays true).
+    audio stay (str0m keeps the pair's destination, so the room still goes out to the phone);
+    `/api/state` shows `ice_state: disconnected`, `connected` stays true and the phone still
+    counts in `phones_connected`.
   - Back to `Connected` / `Completed` = cancelled, `webrtc: ICE recovered` (`after_ms`). `Checking`
-    on the way back keeps the grace running.
+    on the way back, or a second `Disconnected`, keeps the grace running from its first start
+    (the pure `ice_grace_step`, unit-tested for the browser's `Checking` path).
   - `ICE_DISCONNECT_GRACE` (10 s) runs out in `drive`'s timeout pass: the session ends as before,
     `why="ICE disconnected"`, plus `grace_ms` on the end line.
   - str0m 0.25 has no `Failed` / `Closed` ICE state; a dead `Rtc` (`why="closed"`), a leave, a
@@ -1561,8 +1566,11 @@ the end).
     the first `Disconnected`); a phone-side fast rejoin alone (an audible gap and a lost slot on
     every short gap).
   - Tests: `hub/tests/webrtc_ice_grace_42.rs` (a str0m phone with a radio gap, `ClientOpts::gap` in
-    the shared harness `hub/tests/webrtc_phone/`): quiet 17 s and back = the same session and slot,
-    ICE recovered, its audio in the slot again; quiet for good = kept for the grace, then ended.
+    the shared harness `hub/tests/webrtc_phone/`): its sends lost for 17 s (`gap_uplink_only`, the
+    29.11. shape) and back = the same session and slot, ICE recovered well inside the grace, the
+    room heard through the whole gap, its audio in the slot again; quiet both ways for good = kept
+    for the grace, then ended. `webrtc.spec.js` (a crashed page) checks the journal: the grace line,
+    then the end line with `grace_ms` >= 10000.
 - **phones-room thread** (`webrtc_room.rs`, "phones-room", `PaceSchedule` 20 ms): takes H from the
   phones bus ring the block loop feeds (the same `PacedRing` the Janus sender pops; the block loop
   now feeds `phones_ring = (pid, ring)` whichever leg runs), each phone's mic from its own

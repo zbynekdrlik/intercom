@@ -947,6 +947,37 @@ pub fn is_stun(data: &[u8]) -> bool {
     data.len() >= 20 && data[0] < 4 && data[4..8] == [0x21, 0x12, 0xA4, 0x42]
 }
 
+/// What an ICE state change did to a phone's [`ICE_DISCONNECT_GRACE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IceGraceStep {
+    /// It went `Disconnected`: the grace starts now.
+    Started,
+    /// `Connected` / `Completed` again, this long after the grace started: cancelled.
+    Recovered(Duration),
+    /// Nothing changed (a repeated `Disconnected` keeps the first time, `Checking` on the way
+    /// back keeps the grace running, a change with no grace running).
+    Unchanged,
+}
+
+/// A phone's grace across an ICE state change to `to`: `since` is when its grace started (none
+/// running = `None`). Returns the new start and what happened. A recovering browser (libwebrtc
+/// nominates a lite peer again only once its pair is writable) passes `Checking` before
+/// `Completed`; a str0m peer nominating on every check goes straight to `Completed`.
+pub fn ice_grace_step(
+    since: Option<Instant>,
+    to: IceConnectionState,
+    now: Instant,
+) -> (Option<Instant>, IceGraceStep) {
+    match (to, since) {
+        (IceConnectionState::Disconnected, None) => (Some(now), IceGraceStep::Started),
+        (IceConnectionState::Connected | IceConnectionState::Completed, Some(t)) => (
+            None,
+            IceGraceStep::Recovered(now.saturating_duration_since(t)),
+        ),
+        _ => (since, IceGraceStep::Unchanged),
+    }
+}
+
 impl NetTask {
     async fn run(
         mut self,
@@ -1462,31 +1493,23 @@ impl NetTask {
                         if why != REPLACED {
                             self.recent.push_back((phone.id, now));
                         }
-                        let grace = phone.disconnected_since.filter(|_| why == ICE_DISCONNECTED);
-                        if let Some(t) = grace {
-                            tracing::info!(
-                                phone = %phone.id.short(),
-                                display = %phone.display,
-                                why,
-                                grace_ms = now.saturating_duration_since(t).as_millis() as u64,
-                                age_s = phone.created.elapsed().as_secs(),
-                                rx_packets = phone.rx_packets,
-                                tx_packets = phone.tx_packets,
-                                rx_lost_frames = phone.rx_lost_frames,
-                                "webrtc: phone session ended"
-                            );
-                        } else {
-                            tracing::info!(
-                                phone = %phone.id.short(),
-                                display = %phone.display,
-                                why,
-                                age_s = phone.created.elapsed().as_secs(),
-                                rx_packets = phone.rx_packets,
-                                tx_packets = phone.tx_packets,
-                                rx_lost_frames = phone.rx_lost_frames,
-                                "webrtc: phone session ended"
-                            );
-                        }
+                        // `grace_ms` only on a phone whose grace ran out (an `Option` field is
+                        // recorded only when `Some`).
+                        let grace_ms = phone
+                            .disconnected_since
+                            .filter(|_| why == ICE_DISCONNECTED)
+                            .map(|t| now.saturating_duration_since(t).as_millis() as u64);
+                        tracing::info!(
+                            phone = %phone.id.short(),
+                            display = %phone.display,
+                            why,
+                            grace_ms,
+                            age_s = phone.created.elapsed().as_secs(),
+                            rx_packets = phone.rx_packets,
+                            tx_packets = phone.tx_packets,
+                            rx_lost_frames = phone.rx_lost_frames,
+                            "webrtc: phone session ended"
+                        );
                     } else {
                         // Its reconnect claim stays valid for the phone's next try.
                         self.give_back(phone.claim, now);
@@ -1730,32 +1753,22 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
             tracing::info!(phone = %phone.id.short(), display = %phone.display, from = ice_name(phone.ice), to = ice_name(s), "webrtc: ICE state");
             phone.ice = s;
             phone.changed = true;
-            // A Disconnected phone keeps its session and slot for the grace (the timeout pass in
-            // `drive` ends it once that runs out); a recovery to Connected / Completed cancels it.
-            // `Checking` on the way back keeps the grace running.
-            match s {
-                IceConnectionState::Disconnected => {
-                    if phone.disconnected_since.is_none() {
-                        phone.disconnected_since = Some(Instant::now());
-                        tracing::info!(
-                            phone = %phone.id.short(),
-                            display = %phone.display,
-                            grace_ms = ICE_DISCONNECT_GRACE.as_millis() as u64,
-                            "webrtc: ICE disconnected, keeping the session for the grace"
-                        );
-                    }
-                }
-                IceConnectionState::Connected | IceConnectionState::Completed => {
-                    if let Some(t) = phone.disconnected_since.take() {
-                        tracing::info!(
-                            phone = %phone.id.short(),
-                            display = %phone.display,
-                            after_ms = t.elapsed().as_millis() as u64,
-                            "webrtc: ICE recovered"
-                        );
-                    }
-                }
-                IceConnectionState::New | IceConnectionState::Checking => {}
+            let (since, step) = ice_grace_step(phone.disconnected_since, s, Instant::now());
+            phone.disconnected_since = since;
+            match step {
+                IceGraceStep::Started => tracing::info!(
+                    phone = %phone.id.short(),
+                    display = %phone.display,
+                    grace_ms = ICE_DISCONNECT_GRACE.as_millis() as u64,
+                    "webrtc: ICE disconnected, keeping the session for the grace"
+                ),
+                IceGraceStep::Recovered(after) => tracing::info!(
+                    phone = %phone.id.short(),
+                    display = %phone.display,
+                    after_ms = after.as_millis() as u64,
+                    "webrtc: ICE recovered"
+                ),
+                IceGraceStep::Unchanged => {}
             }
         }
         Event::Connected => {
