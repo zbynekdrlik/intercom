@@ -86,7 +86,9 @@ async function hubState() {
 }
 
 test("two phones: each hears the cutter's tone, and A's mic reaches B but never A itself", async ({ browser }) => {
-  test.setTimeout(90000); // the ICE-quiet drop alone takes ~15 s (str0m's ICE-lite pair timeout)
+  // The ICE-quiet drop alone takes ~25 s (str0m's 15 s ICE-lite pair timeout + the hub's 10 s ICE
+  // grace, polled for up to 40 s); the steps before it take ~30 s.
+  test.setTimeout(120000);
   const ctxA = await browser.newContext();
   const ctxB = await browser.newContext();
   const a = await ctxA.newPage();
@@ -164,20 +166,28 @@ test("two phones: each hears the cutter's tone, and A's mic reaches B but never 
   await b.close({ runBeforeUnload: true });
   await expect.poll(async () => (await hubState()).webrtc.phones.map((p) => p.display)).toEqual(["Kamera 7"]);
   await ctxB.close();
-  // ... and a phone that vanishes without a word is dropped by the hub once its ICE goes quiet.
+  // ... and a phone that vanishes without a word is dropped by the hub once its ICE stayed quiet
+  // past the grace (intercom#42: 15 s to Disconnected + the 10 s ICE grace = ~25 s).
   // The renderer is crashed, so no pagehide, no DELETE and no DTLS close reach the hub: only the
   // missing STUN checks do (closing the context would fire pagehide -> DELETE).
   const cdp = await ctxA.newCDPSession(a);
   // Page.crash never answers (its target is gone), so it is not awaited: the hub sees the
   // phone's checks stop.
   cdp.send("Page.crash").catch(() => {});
-  await expect.poll(async () => (await hubState()).webrtc.phones.length, { timeout: 30000 }).toBe(0);
-  const ended = fs
+  await expect.poll(async () => (await hubState()).webrtc.phones.length, { timeout: 40000 }).toBe(0);
+  // The hub logs with ANSI colours (field names styled): stripped before matching `grace_ms=`.
+  const hubLog = fs
     .readFileSync(path.join(hubCtl.RUN_DIR, "hub.log"), "utf8")
-    .split("\n")
-    .filter((l) => l.includes("phone session ended") && l.includes("Kamera 7"));
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n");
+  const ended = hubLog.filter((l) => l.includes("phone session ended") && l.includes("Kamera 7"));
   expect(ended.length, ended.join("\n")).toBe(1);
   expect(ended[0], "dropped by ICE, not by a leave").toContain('"ICE disconnected"');
+  // ... only after the ICE grace ran out (intercom#42): kept first, then ended with grace_ms.
+  const kept = hubLog.filter((l) => l.includes("keeping the session for the grace") && l.includes("Kamera 7"));
+  expect(kept.length, kept.join("\n")).toBe(1);
+  expect(ended[0], "ended once its grace ran out").toMatch(/grace_ms=(\d+)/);
+  expect(Number(ended[0].match(/grace_ms=(\d+)/)[1]), "the whole 10 s grace").toBeGreaterThanOrEqual(10000);
   await ctxA.close();
 });
 
