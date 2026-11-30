@@ -72,6 +72,12 @@ pub struct DlinkConfig {
     /// v0.6.105 latency.
     #[serde(default)]
     pub receive_buffer_ms: Option<f64>,
+    /// W, the pump's work margin in ms, decimals allowed (dlink `Config::work_margin_ns`; whole
+    /// samples at the device's rate): how late dlink's pump may run before it skips blocks. Absent
+    /// = dlink's default for an RX-only device (`dlink::RX_WORK_MARGIN_NS`). Only for the opt-in
+    /// experiment of intercom#56 (dstack#526), not a fix; dlink decides the limits.
+    #[serde(default)]
+    pub work_margin_ms: Option<f64>,
     /// Where dstack keeps the device state.
     #[serde(default = "default_state_file")]
     pub state_file: PathBuf,
@@ -161,6 +167,9 @@ impl DlinkConfig {
         if let Some(ns) = self.receive_buffer_ms.and_then(ms_to_ns) {
             c = c.receive_buffer_ns(ns);
         }
+        if let Some(ns) = self.work_margin_ms.and_then(ms_to_ns) {
+            c = c.work_margin_ns(ns);
+        }
         if let (Some(arc), Some(cmc), Some(flows)) = (self.arc_port, self.cmc_port, self.flows_port)
         {
             c = c.ports(dlink::Ports { arc, cmc, flows });
@@ -214,6 +223,7 @@ impl DlinkConfig {
         for (key, ms) in [
             ("network_latency_ms", self.network_latency_ms),
             ("receive_buffer_ms", self.receive_buffer_ms),
+            ("work_margin_ms", self.work_margin_ms),
         ] {
             if let Some(v) = ms {
                 if ms_to_ns(v).is_none() {
