@@ -1,16 +1,15 @@
 //! The phones' room (intercom#42, design comment 7041415746 "Per-phone mixing"): one OS thread,
-//! "phones-room", on its own 20 ms clock (the `janus_sender` [`PaceSchedule`] pattern), that mixes
+//! "phones-room", on its own 20 ms clock (a [`PaceSchedule`]), that mixes
 //! every phone's own N-1 and encodes it.
 //!
 //! Each tick:
 //!
 //! 1. take one 960-frame frame of the phones bus H from the ring the hub-mix thread feeds (the same
-//!    [`PacedRing`] the Janus sender pops; the hub-mix thread is unchanged);
+//!    [`PacedRing`]; the hub-mix thread only pushes it);
 //! 2. take one frame of every connected phone's mic mᵢ from its own resampler ring
 //!    ([`RoomSlots`], fed by the network task with the decoded Opus, the
-//!    `JitterBuffer::janus_capture` / `NetworkFill` pattern: a phone's clock is a foreign clock);
-//! 3. push Σmᵢ into the `phones` participant's input (the jitter buffer the engine pops), exactly
-//!    where the Janus room mix went;
+//!    `JitterBuffer::phone_capture` / `NetworkFill` pattern: a phone's clock is a foreign clock);
+//! 3. push Σmᵢ into the `phones` participant's input (the jitter buffer the engine pops);
 //! 4. build outᵢ = H + Σ_{j≠i} mⱼ with a skip-self loop ([`mix_minus`]), so a phone never hears
 //!    itself by construction;
 //! 5. encode each outᵢ (Opus 48 kHz mono, in-band FEC, no DTX: a packet every 20 ms keeps the
@@ -26,14 +25,14 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::janus_codec::{TxEncoder, OPUS_MAX_PACKET};
-use crate::janus_pacing::{IntervalStats, PaceSchedule, PacedRing, PoppedFrame, FRAME_48K};
-use crate::janus_rtp::JanusCodec;
-use crate::janus_sender::INTERVAL_WINDOW;
+use crate::phone_codec::{TxEncoder, OPUS_MAX_PACKET};
+use crate::phone_pacing::{
+    IntervalStats, PaceSchedule, PacedRing, PoppedFrame, FRAME_48K, INTERVAL_WINDOW,
+};
 use crate::vban_io::{DecodedAudio, JitterBuffer};
 use crate::webrtc_leg::WebrtcShared;
 
-/// A phone's mic ring target: two 20 ms packets plus a little margin (the Janus ingress default,
+/// A phone's mic ring target: two 20 ms packets plus a little margin (the phones ingress default,
 /// `LOCAL_CAPTURE_TARGET_FRAMES`), so one late packet on mobile data does not run it dry.
 pub const PHONE_MIC_TARGET_FRAMES: usize = 2048;
 /// Above this the mic ring resyncs back to the target (120 ms).
@@ -251,7 +250,7 @@ impl<S: PacketSink> PhonesRoom<S> {
         let n = io.slots.capacity();
         let mut encoders = Vec::with_capacity(n);
         for _ in 0..n {
-            encoders.push((0, TxEncoder::new(JanusCodec::Opus)?));
+            encoders.push((0, TxEncoder::new()?));
         }
         Ok(PhonesRoom {
             io,

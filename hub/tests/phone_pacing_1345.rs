@@ -1,8 +1,9 @@
-//! The Janus leg's own 20 ms clock (issue 1345, 25.9.2026: the phone voice sounds robotic).
+//! The phones' own 20 ms clock (issue 1345, 25.9.2026: the phone voice sounded robotic; built for
+//! the Janus leg, the in-hub WebRTC phones-room thread's clock since intercom#42).
 //!
-//! Measured on strih-snv: hub → Janus packets left on a 16/21 ms beat (sd 2.29 ms, min 15.3, max
+//! Measured on strih-snv: hub -> Janus packets left on a 16/21 ms beat (sd 2.29 ms, min 15.3, max
 //! 22.4 ms), because a packet went out whenever 960 frames had piled up from 256-frame (5.33 ms)
-//! mix blocks. The Janus audiobridge mixes every 20 ms from a small buffer, so that beat made it
+//! mix blocks, and the receiver mixed every 20 ms from a small buffer, so that beat made it
 //! conceal. The fix: the block loop only FEEDS a ring, and a sender on its own monotonic clock pops
 //! exactly one 20 ms frame per tick. These tests pin the pure pieces: the ring, the schedule, the
 //! interval statistics the `/api/state` facet reports, and the receive-side loss plan.
@@ -17,9 +18,9 @@ use std::time::{Duration, Instant};
 
 use intercom_hub::asrc::ASRC_HISTORY;
 
-use intercom_hub::janus_pacing::{
-    hub_block_period, rx_gap, IntervalStats, PaceSchedule, PacedRing, PopKind, RxGap, FRAME_48K,
-    MAX_CONCEAL_FRAMES, MAX_MISORDER, RING_CAP_FRAMES, RING_TARGET_FRAMES, TICK,
+use intercom_hub::phone_pacing::{
+    hub_block_period, rx_gap, stereo_to_mono, IntervalStats, PaceSchedule, PacedRing, PopKind,
+    RxGap, FRAME_48K, MAX_CONCEAL_FRAMES, MAX_MISORDER, RING_CAP_FRAMES, RING_TARGET_FRAMES, TICK,
 };
 
 const BLOCK: usize = 256;
@@ -210,7 +211,7 @@ fn at_us(t0: Instant, us: f64) -> Instant {
 // --- the block clock + the ring's rate following (review round 1, issue 1461) -----------------
 
 /// The block loop's period must be exact. `256 * 1_000_000 / 48_000` in whole µs is 5333 µs, not
-/// 5333.33: the loop then ran 62.5 ppm fast, so every egress (the Janus ring, VBAN to the camboxes,
+/// 5333.33: the loop then ran 62.5 ppm fast, so every egress (the phones' ring, VBAN to the camboxes,
 /// the PipeWire sinks) gained ~3 samples/s against a 48 kHz consumer.
 #[test]
 fn hub_block_period_is_exact_to_the_nanosecond() {
@@ -508,4 +509,15 @@ fn rx_gap_treats_a_big_backward_jump_as_a_restart() {
         RxGap::Resync
     );
     assert_eq!(rx_gap(Some(10), 10u16.wrapping_add(0x8000)), RxGap::Resync);
+}
+
+/// The block loop's down-mix of the phones' stereo bus (moved here from the PCMU module with the
+/// Janus leg, 1.9.43): each L/R pair averaged, a trailing odd sample dropped, never a panic.
+#[test]
+fn stereo_to_mono_averages_each_pair_and_drops_a_trailing_odd_sample() {
+    assert_eq!(stereo_to_mono(&[100, 300, -50, -150]), [200, -100]);
+    assert_eq!(stereo_to_mono(&[10, 20, 99]), [15]);
+    assert_eq!(stereo_to_mono(&[i16::MAX, i16::MAX]), [i16::MAX]);
+    assert_eq!(stereo_to_mono(&[i16::MIN, i16::MIN]), [i16::MIN]);
+    assert!(stereo_to_mono(&[]).is_empty());
 }

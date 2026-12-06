@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use coturn::Coturn;
 use intercom_hub::dante_guard::DanteGuard;
-use intercom_hub::janus_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
+use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::vban_io::JitterBuffer;
 use intercom_hub::webrtc_http::{phone_router, PhoneApi};
 use intercom_hub::webrtc_leg::{
@@ -75,7 +75,7 @@ async fn start_hub(opts: TurnOptions) -> Hub {
     )));
     let jitter = Arc::new(Mutex::new(vec![
         JitterBuffer::new(4096),
-        JitterBuffer::janus_capture(8192, 2048, 48_000).with_min_channels(2),
+        JitterBuffer::phone_capture(8192, 2048, 48_000).with_min_channels(2),
     ]));
     let (handle, packets) = start_webrtc_turn(
         WebrtcLegConfig {

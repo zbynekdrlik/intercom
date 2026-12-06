@@ -5,8 +5,9 @@ The strih-snv intercom hub serves an installable phone web app (PWA) at `/`. Own
 (the phone UX rework): opening the link CONNECTS immediately, receive-only, with the microphone OFF
 (no connect button). The page shows three live answers: the connection state, a live level meter of
 the incoming audio ("Strihač / réžia") and one huge mic toggle with a live meter of my own mic. The
-Interkom picture (MJPEG from the hub) fills the width and a tap makes it fullscreen. Audio is WebRTC
-via a vendored janus.js → Janus audiobridge.
+Interkom picture (MJPEG from the hub) fills the width and a tap makes it fullscreen. Audio is a
+native RTCPeerConnection to the hub's own WebRTC leg (intercom#42; the vendored janus.js and the
+Janus audiobridge path were removed in 1.9.43).
 
 These stdlib-only structural tests run in the `python-tests` CI job (no browser, no Rust toolchain).
 They pin the PWA CONTRACT so the embedded assets can't silently regress:
@@ -17,15 +18,15 @@ They pin the PWA CONTRACT so the embedded assets can't silently regress:
  - the page has NO connect button, an unmistakable connection state, both live meters, a mic
    <select> (in the settings sheet), a mic toggle that DEFAULTS TO MUTED, the one-time
    "Ťukni pre zvuk" layer (hidden by default) and the <img> that shows the /interkom.mjpeg picture;
- - app.js auto-joins the room RECEIVE-ONLY and MUTED (`muted: true`) at boot, asks for the mic only
-   on the first mic ON, reconnects with backoff, talks to Janus over a PATH-RELATIVE `/janus` WS URL
-   (derived from location.host, never a hard-coded host), and NEVER logs to the console on a handled
-   failure (browser-console-zero-errors — failures become visible page state);
- - the vendored janus.js keeps its MIT licence header and its pinned tag is recorded in VENDORED.md;
+ - app.js opens its session at boot with the mic OFF (a sendrecv transceiver with no track, no
+   getUserMedia), asks for the mic only on the first mic ON, reconnects with backoff, talks to the hub
+   over PATH-RELATIVE `/api/phone/...` URLs (never a hard-coded host), and NEVER logs to the console
+   on a handled failure (browser-console-zero-errors — failures become visible page state);
+ - nothing of the removed Janus path is left (no janus.js, no VENDORED.md, no `/janus` endpoint);
  - NO `localhost` / `127.0.0.1` appears anywhere in the served assets.
 
 A python static test CANNOT catch a JS/CSS runtime bug — the real browser check is the Playwright
-spec `tests/e2e/phone.spec.js` (stub hub + a fake Janus, Chromium fake media).
+specs `tests/e2e/phone.spec.js` / `webrtc.spec.js` (the REAL hub, Chromium fake media).
 Runnable directly (`python3 tests/python/test_intercom_webui_1345.py`) or under pytest.
 """
 import json
@@ -45,8 +46,8 @@ GEN_ICONS = os.path.join(WEB, "gen-icons.py")
 ICON_192 = os.path.join(WEB, "icon-192.png")
 ICON_512 = os.path.join(WEB, "icon-512.png")
 FAVICON = os.path.join(WEB, "favicon.svg")
-JANUS = os.path.join(WEB, "janus.js")
-VENDORED = os.path.join(WEB, "VENDORED.md")
+JANUS = os.path.join(WEB, "janus.js")  # removed in 1.9.43: must stay gone
+VENDORED = os.path.join(WEB, "VENDORED.md")  # it listed janus.js only
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
@@ -57,8 +58,7 @@ def _read(p):
 
 
 def test_all_assets_exist():
-    for p in (INDEX, APP_JS, STYLE, MANIFEST, SW, GEN_ICONS, ICON_192, ICON_512, FAVICON,
-              JANUS, VENDORED):
+    for p in (INDEX, APP_JS, STYLE, MANIFEST, SW, GEN_ICONS, ICON_192, ICON_512, FAVICON):
         assert os.path.isfile(p), "missing PWA asset: %s" % p
 
 
@@ -161,22 +161,23 @@ def test_index_has_interkom_mjpeg_picture():
     assert '<audio' in html and "playsinline" in html, "a playsinline autoplay <audio> sink"
 
 
-def test_app_js_joins_muted():
+def test_app_js_starts_with_the_mic_off():
     js = _read(APP_JS)
-    # The join/configure payload must carry muted:true so the phone joins SILENT.
-    assert re.search(r"muted:\s*true", js), "app.js must join/configure with muted: true"
-    assert re.search(r'request:\s*"join"', js), "app.js sends an audiobridge join"
-    assert "audiobridge" in js, "app.js attaches the audiobridge plugin"
+    # ONE sendrecv audio transceiver with an EMPTY sender: the phone sends nothing until mic ON.
+    assert re.search(r'addTransceiver\("audio",\s*\{\s*direction:\s*"sendrecv"\s*\}\)', js), (
+        "the session offers one sendrecv audio transceiver"
+    )
+    assert 'setMicUi("off")' in _boot_section(js), "the mic starts OFF"
+    assert "micTrack.enabled = false" in js, "mic OFF silences the track (no renegotiation)"
 
 
-def test_app_js_uses_path_relative_janus_ws():
+def test_app_js_talks_to_the_hub_path_relative():
     js = _read(APP_JS)
-    # PATH-RELATIVE: the /janus WS URL is derived from location.host, never a hard-coded host:port.
-    assert "location.host" in js, "the janus WS URL is built from location.host"
-    assert "/janus" in js, "the janus WS endpoint path is /janus"
-    assert re.search(r'wss?:', js), "the WS scheme is chosen from location.protocol"
-    # no hard-coded IP:port for janus.
-    assert not re.search(r"wss?://\d+\.\d+\.\d+\.\d+", js), "no hard-coded janus host in app.js"
+    # PATH-RELATIVE: the signalling goes to the page's own origin, never a hard-coded host.
+    assert '"/api/phone/offer"' in js, "the offer is POSTed to /api/phone/offer"
+    assert "`/api/phone/${" in js, "rename / leave use /api/phone/<id>"
+    assert '"/api/ice"' in js, "the TURN servers come from /api/ice"
+    assert not re.search(r"(https?|wss?)://\d+\.\d+\.\d+\.\d+", js), "no hard-coded hub host"
 
 
 def test_app_js_never_logs_console_error_on_failure():
@@ -194,16 +195,15 @@ def test_no_localhost_in_served_assets():
         assert "127.0.0.1" not in body, "%s must not reference 127.0.0.1" % p
 
 
-def test_vendored_janus_keeps_mit_header_and_pinned_tag():
-    janus = _read(JANUS)
-    assert "The MIT License" in janus, "the vendored janus.js MUST keep its MIT licence header"
-    assert "Meetecho" in janus, "the janus.js copyright header is intact"
-    vend = _read(VENDORED)
-    assert "janus.js" in vend
-    assert "MIT" in vend, "VENDORED.md records the MIT licence"
-    # The pinned tag must be recorded AND must match the Janus version the OS ships (1.1.2).
-    assert "v1.1.2" in vend, "VENDORED.md must record the pinned janus-gateway tag (v1.1.2)"
-    assert "meetecho/janus-gateway" in vend, "VENDORED.md names the upstream repo"
+def test_the_janus_path_is_gone():
+    # intercom#42: Janus was removed in 1.9.43; the page only talks to the hub's own WebRTC leg.
+    assert not os.path.exists(JANUS), "web/janus.js is removed"
+    assert not os.path.exists(VENDORED), "web/VENDORED.md (janus.js only) is removed"
+    assert "janus" not in _read(INDEX).lower(), "index.html loads nothing of Janus"
+    js = _read(APP_JS)
+    for gone in ("new Janus(", "Janus.init", "janus.plugin.audiobridge", '"/janus"', "/api/phone\""):
+        assert gone not in js, "app.js still has %r" % gone
+    assert "fetchTransport" not in js, "no transport switch: the page always uses the native path"
 
 
 # --- Phone UX rework (owner ruling 25.9.2026) ---------------------------------------------------
@@ -215,11 +215,9 @@ def _boot_section(js):
 
 def test_app_js_auto_joins_receive_only_at_boot():
     js = _read(APP_JS)
-    assert "startSession(" in _boot_section(js), "the page starts the Janus session at boot"
-    # The first offer is RECV-ONLY: a recv track with NO capture, so no getUserMedia at load.
-    assert re.search(r'tracks:\s*\[\{\s*type:\s*"audio",\s*recv:\s*true\s*\}\]', js), (
-        "the auto-join offer is receive-only"
-    )
+    assert "startSession(" in _boot_section(js), "the page starts its session at boot"
+    # The first offer carries no mic: the sender starts empty, so no getUserMedia at load.
+    assert "if (micTrack) {" in js, "only an already granted mic goes into the first offer"
 
 
 def test_app_js_asks_for_the_mic_only_in_the_mic_path():

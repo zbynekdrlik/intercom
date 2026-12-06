@@ -1,8 +1,8 @@
 // @ts-check
 // The in-hub WebRTC phone leg end to end (intercom#42): the REAL web client against the REAL
 // intercom-hub binary with `adapter = "webrtc"` (webrtc.toml, started and stopped here through
-// webrtc-hub.js). No Janus anywhere: the page reads `GET /api/phone` -> webrtc and talks to the
-// hub's own WebRTC endpoint with a native RTCPeerConnection. Two Chromium pages are two phones with
+// webrtc-hub.js). The page talks to the hub's own WebRTC endpoint with a native RTCPeerConnection
+// (the only transport since Janus was removed in 1.9.43). Two Chromium pages are two phones with
 // Chromium's fake microphone; a VBAN tone sent into the hub is the cutter's voice.
 const fs = require("fs");
 const path = require("path");
@@ -102,14 +102,13 @@ test("two phones: each hears the cutter's tone, and A's mic reaches B but never 
   await expectConnected(a);
   await expectConnected(b);
 
-  // The hub really carries two phones, by name, on its own WebRTC leg (not Janus).
+  // The hub really carries two phones, by name, on its own WebRTC leg.
   await expect
     .poll(async () => {
       const st = await hubState();
       return (st.webrtc && st.webrtc.phones.filter((p) => p.connected).map((p) => p.display).sort()) || [];
     })
     .toEqual(["Kamera A", "Kamera B"]);
-  expect(await a.evaluate(() => transport)).toBe("webrtc");
 
   // Quiet room: nobody talks, both incoming meters sit at silence.
   await expectQuiet(a, "meter-in", 1500, "A in a quiet room");
@@ -321,7 +320,7 @@ test("killing the hub and starting it again reconnects the page by itself", asyn
     .toEqual(["Kamera R"]);
 
   // While the hub was DOWN the browser itself logs its network line for each refused request
-  // (network class, never a JS error; the phone.spec.js Janus outage logs the same). Outside that
+  // (network class, never a JS error). Outside that
   // window nothing at all.
   const outside = [...seen.slice(0, outageFrom), ...seen.slice(outageTo)];
   expect(outside, "browser console must stay clean outside the outage").toEqual([]);

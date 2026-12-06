@@ -1,12 +1,13 @@
-//! The Janus leg's own 20 ms clock (issue 1345, 25.9.2026: the phone voice sounds robotic).
+//! The phones' own 20 ms clock (issue 1345, 25.9.2026: the phone voice sounded robotic; the
+//! in-hub WebRTC leg since intercom#42, the Janus leg it was built for is gone since 1.9.43).
 //!
-//! The hub mixes in 256-frame (5.33 ms) blocks. The old Janus sender emitted a 20 ms packet whenever
-//! 960 frames had piled up, i.e. every 3.75 blocks. Packets therefore left on a 16/21 ms beat
-//! (measured on strih-snv: sd 2.29 ms, min 15.3, max 22.4 ms). The Janus audiobridge mixes each
-//! participant every 20 ms from a small buffer, so that beat made it conceal.
+//! The hub mixes in 256-frame (5.33 ms) blocks. A sender that emits a 20 ms packet whenever 960
+//! frames have piled up (every 3.75 blocks) leaves on a 16/21 ms beat (measured on strih-snv with
+//! the old Janus sender: sd 2.29 ms, min 15.3, max 22.4 ms), and the receiver conceals.
 //!
-//! Now the block loop only feeds a [`PacedRing`], and a sender with its own monotonic
-//! [`PaceSchedule`] pops exactly one [`FRAME_48K`] frame per [`TICK`]:
+//! So the block loop only feeds a [`PacedRing`], and the phones-room thread
+//! (`crate::webrtc_room`) with its own monotonic [`PaceSchedule`] pops exactly one [`FRAME_48K`]
+//! frame per [`TICK`]:
 //!
 //! - the ring is a resampler leg (issue 1461 lane 2): the same frame-count controller as a VBAN
 //!   leg ([`crate::vban_jitter::NetworkFill`] over [`crate::asrc`]) with a fixed target, so a fill
@@ -19,9 +20,9 @@
 //!
 //! [`hub_block_period`] is the block loop's exact period, shared by `main.rs` and the tests.
 //!
-//! [`IntervalStats`] measures the real send spacing for the `/api/state` janus facet. [`rx_gap`] is
-//! the receive-side loss plan the Opus decoder uses (FEC for the frame right before a packet, PLC
-//! for earlier ones).
+//! [`IntervalStats`] measures the real send spacing for the `/api/state` `webrtc` facet. [`rx_gap`]
+//! is the receive-side loss plan the Opus decoder uses (FEC for the frame right before a packet,
+//! PLC for earlier ones).
 //!
 //! Pure and std-only, so it verifies with a rustc `--test` replica under Tier-0 (issue 557).
 
@@ -31,8 +32,11 @@ use std::time::{Duration, Instant};
 use crate::asrc::{self, ReadPoint};
 use crate::vban_jitter::{NetworkFill, NetworkFillStats, PopPlan};
 
-/// One 20 ms frame of 48 kHz mono audio: the unit every Janus packet carries.
+/// One 20 ms frame of 48 kHz mono audio: the unit every phone packet carries.
 pub const FRAME_48K: usize = 960;
+
+/// The send-spacing window behind `tx_interval_ms_sd` / `tx_interval_ms_max`: the last 5 s.
+pub const INTERVAL_WINDOW: usize = 250;
 
 /// The sender's tick: one packet per 20 ms.
 pub const TICK: Duration = Duration::from_millis(20);
@@ -397,6 +401,19 @@ impl IntervalStats {
     pub fn max_ms(&self) -> f64 {
         self.intervals_ms.iter().copied().fold(0.0, f64::max)
     }
+}
+
+/// Down-mix an interleaved stereo PCM16 block (L,R,L,R,…) to mono by averaging each L/R pair (the
+/// phones' bus is mono on the wire). A trailing odd sample (a malformed block) is DROPPED, so the
+/// function never panics.
+pub fn stereo_to_mono(interleaved: &[i16]) -> Vec<i16> {
+    let mut out = Vec::with_capacity(interleaved.len() / 2);
+    let mut i = 0;
+    while i + 1 < interleaved.len() {
+        out.push(((interleaved[i] as i32 + interleaved[i + 1] as i32) / 2) as i16);
+        i += 2;
+    }
+    out
 }
 
 /// How a received RTP sequence number relates to the previous one.

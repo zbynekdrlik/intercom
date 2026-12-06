@@ -77,7 +77,7 @@ pub fn run_batch(batch: TickBatch, mut cycle: impl FnMut(u64)) {
 
 /// The block loop's grid: tick `n` is due `n x block_frames / sample_rate` s after the loop's
 /// origin, computed exactly in nanoseconds (rounded down). That is
-/// [`crate::janus_pacing::hub_block_period`] per tick to within 1 ns, without the per-tick
+/// [`crate::phone_pacing::hub_block_period`] per tick to within 1 ns, without the per-tick
 /// truncation summing up (0.33 ns a tick at 256 frames / 48 kHz, 62.5 ppb), so the loop never
 /// drifts against its 48 kHz consumers. Each deadline depends only on `n`, never on when an earlier
 /// wake happened: a late wake never moves the grid.

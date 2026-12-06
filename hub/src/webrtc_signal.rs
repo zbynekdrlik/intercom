@@ -9,7 +9,7 @@
 //!   ICE gathering) and the hub's answer, which carries every hub candidate;
 //! - `POST /api/phone/<id>/display {display}`: the name the phone shows;
 //! - `DELETE /api/phone/<id>`: the phone leaves;
-//! - `GET /api/phone` -> `{"transport": "webrtc" | "janus"}`: which leg the page talks to.
+//! - `GET /api/phone` -> `{"transport": "webrtc"}`: the one leg the page talks to.
 
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -33,7 +33,6 @@ pub const DEFAULT_DISPLAY: &str = "Kameraman";
 
 /// The phones' transport as `GET /api/phone` names it.
 pub const TRANSPORT_WEBRTC: &str = "webrtc";
-pub const TRANSPORT_JANUS: &str = "janus";
 
 /// The optional `[webrtc]` table: the hub itself is the phones' WebRTC endpoint.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

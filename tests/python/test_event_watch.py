@@ -31,14 +31,15 @@ def test_a_few_underruns_are_not():
     assert ew.anomalies(snap(), cur) == []
 
 
-def test_the_janus_leg_and_the_webrtc_relay():
-    prev = snap(participants=[{"name": "phones", "janus": {"joined": True, "rejoin_count": 0}}],
+def test_the_webrtc_relay_and_a_phone_ice_failure():
+    # (The Janus leg's joined / rejoin_count checks went with Janus in 1.9.43.)
+    prev = snap(participants=[{"name": "phones"}],
                 webrtc={"turn": {"state": "allocated", "failures": 0}, "phones": []})
-    cur = snap(participants=[{"name": "phones", "janus": {"joined": False, "rejoin_count": 1}}],
+    cur = snap(participants=[{"name": "phones"}],
                webrtc={"turn": {"state": "backoff", "failures": 1, "last_error": "x"},
                        "phones": [{"display": "Kamera 2", "ice_state": "failed"}]})
     found = " | ".join(ew.anomalies(prev, cur))
-    for want in ("left the room", "rejoin 0 -> 1", "allocated -> backoff", "failures 0 -> 1", "Kamera 2 ice failed"):
+    for want in ("allocated -> backoff", "failures 0 -> 1", "Kamera 2 ice failed"):
         assert want in found
 
 

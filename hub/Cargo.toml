@@ -36,16 +36,16 @@ intercom-vban = { path = "../vban" }
 # The resampler and the fill controller, shared with the cambox service (intercom#55).
 intercom-audio = { path = "../audio" }
 # axum `ws` = the /ws live-state push; tokio `net`+`time`+`sync` = the UDP adapter + the output
-# re-resolve / Janus keepalive timers + the watch channel the http layer reads (the bkshading service
+# re-resolve / TURN refresh timers + the watch channel the http layer reads (the bkshading service
 # skeleton). The block loop itself runs on its own OS thread, not on tokio's timer (issue 1401).
 axum = { version = "0.7", features = ["ws"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive", "rc"] }   # rc: Serialize for Arc<HubState> (the /api/state Json body)
 serde_json = "1"
 toml = "0.8"
-# The Janus HTTP API client (issue 1345 M3a). rustls-tls ONLY (never native openssl); `json` for the
-# create/attach/join/keepalive request+response bodies. The api_url default is loopback HTTP, but the
-# rustls backend lets a deployment point it at an https front without an openssl build dep.
+# The HTTP client that mints the box's Cloudflare TURN credentials (issue 1453, `turn.rs`; it was
+# the Janus HTTP API client of issue 1345 M3a until Janus went in 1.9.43). rustls-tls ONLY (never
+# native openssl); `json` for the request/response bodies.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
@@ -68,11 +68,6 @@ libloading = { version = "0.8", optional = true }
 # is already in the dependency graph through tokio, so nothing new is downloaded (rustix was
 # rejected: a new crate for one call).
 libc = "0.2"
-# The phone's Janus WebSocket relay (issue 1453): the hub's own WebSocket CLIENT to Janus's loopback
-# WS. 0.24 is the version axum 0.7's `ws` feature already builds (the server side of the same relay),
-# and futures-util is already in the graph through axum: nothing new is downloaded.
-tokio-tungstenite = "0.24"
-futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }
 # The HTTP accept loop that refuses a connection arriving on the Dante leg (intercom#25,
 # src/http_serve.rs): axum 0.7's `serve` has no accept hook, so the hub accepts itself and serves
 # through the same hyper-util connection builder axum uses inside. Both are already in the graph
@@ -107,3 +102,8 @@ tempfile = "3.9"
 # intercom#5's one real device in a test: its saved subscription (DeviceState) is dstack's type.
 # The same tag as dlink, so the lockfile carries one dstack.
 dstack = { git = "https://github.com/zbynekdrlik/dstack", tag = "v0.6.215" }
+# A WebSocket CLIENT for the `/ws` tests (intercom#25: the guarded accept loop serves a WebSocket).
+# 0.24 is the version axum 0.7's `ws` feature already builds and futures-util is in the graph
+# through axum: nothing new is downloaded. (The hub's own use, the Janus relay, went in 1.9.43.)
+tokio-tungstenite = "0.24"
+futures-util = { version = "0.3", default-features = false, features = ["std", "sink"] }

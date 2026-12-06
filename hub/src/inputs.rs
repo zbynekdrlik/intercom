@@ -7,9 +7,7 @@
 use std::collections::HashSet;
 
 use crate::local_audio::{LOCAL_CAPTURE_CAP_BLOCKS, LOCAL_CAPTURE_TARGET_FRAMES};
-use crate::matrix::{
-    Matrix, Participant, ADAPTER_JANUS, ADAPTER_VBAN, ADAPTER_WEBRTC, CAMBOX_ROLE,
-};
+use crate::matrix::{Matrix, Participant, ADAPTER_VBAN, ADAPTER_WEBRTC, CAMBOX_ROLE};
 use crate::vban_io::JitterBuffer;
 use crate::vban_jitter::{
     target_frames_from_ms, vban_cap_blocks, CARD_CAPTURE_TARGET_FRAMES, VBAN_CAP_BLOCKS,
@@ -34,8 +32,8 @@ pub fn ingress_target_frames(matrix: &Matrix, p: &Participant, default_frames: u
 ///   capture) gets the same resampler leg ([`JitterBuffer::card_capture`]): the card crystal is a
 ///   foreign clock too. Its target is its `target_ms`, else [`CARD_CAPTURE_TARGET_FRAMES`] (two of
 ///   the card's 1024-frame bursts), its cap the issue-1345 ring's 32 blocks;
-/// - the Janus (phones) ingress gets the same resampler leg ([`JitterBuffer::janus_capture`],
-///   issue 1461 lane 2): Janus mixes on its own timer from the browsers' clocks. Its target is its
+/// - the phones' ingress gets the same resampler leg ([`JitterBuffer::phone_capture`], issue 1461
+///   lane 2): the phones-room thread mixes on its own 20 ms clock. Its target is its
 ///   `target_ms`, else [`LOCAL_CAPTURE_TARGET_FRAMES`] (2048 = two of its 960-frame packets plus
 ///   margin), its cap the issue-1345 ring's 32 blocks;
 /// - a participant with no ingress (`adapter = "none"`, the `program_out` sink) gets the plain
@@ -65,11 +63,11 @@ pub fn input_buffers(matrix: &Matrix) -> Vec<JitterBuffer> {
         .iter()
         .enumerate()
         .map(|(id, p)| {
-            // The phones' ingress, from Janus or from the in-hub WebRTC room (intercom#42).
-            let jb = if p.adapter == ADAPTER_JANUS || p.adapter == ADAPTER_WEBRTC {
+            // The phones' ingress, from the in-hub WebRTC room (intercom#42).
+            let jb = if p.adapter == ADAPTER_WEBRTC {
                 let target = ingress_target_frames(matrix, p, LOCAL_CAPTURE_TARGET_FRAMES);
                 let cap = (block_frames * LOCAL_CAPTURE_CAP_BLOCKS).max(target + block_frames);
-                JitterBuffer::janus_capture(cap, target, rate)
+                JitterBuffer::phone_capture(cap, target, rate)
             } else if capture_ids.contains(&id) {
                 let target = ingress_target_frames(matrix, p, CARD_CAPTURE_TARGET_FRAMES);
                 let cap = (block_frames * LOCAL_CAPTURE_CAP_BLOCKS).max(target + block_frames);

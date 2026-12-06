@@ -7,7 +7,6 @@ An anomaly, compared with the previous poll of the same box:
 - the box stops answering (two polls in a row) after it answered;
 - `lost_ticks` grows (a block lost on every output);
 - a participant's `underruns` or `overruns` grows by more than BURST in one poll;
-- the phones' Janus leg leaves `joined` or its `rejoin_count` grows;
 - the in-hub WebRTC relay is not `allocated` or its `failures` grow;
 - a WebRTC phone's ICE state turns `failed` / `disconnected`.
 A muted cambox sends nothing, so a stale cambox stream is NOT an anomaly.
@@ -52,12 +51,6 @@ def anomalies(prev: dict, cur: dict) -> list[str]:
             grew = (p.get(k) or 0) - (b.get(k) or 0)
             if grew > BURST:
                 out.append(f"{p['name']} {k} +{grew}")
-        j, bj = p.get("janus"), b.get("janus")
-        if j and bj:
-            if bj.get("joined") and not j.get("joined"):
-                out.append(f"{p['name']} janus leg left the room")
-            if (j.get("rejoin_count") or 0) > (bj.get("rejoin_count") or 0):
-                out.append(f"{p['name']} janus rejoin {bj.get('rejoin_count')} -> {j.get('rejoin_count')}")
     w, bw = cur.get("webrtc"), prev.get("webrtc")
     if w:
         t, bt = w.get("turn") or {}, (bw or {}).get("turn") or {}

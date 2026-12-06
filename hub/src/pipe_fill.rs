@@ -49,7 +49,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use crate::asrc::{self, RateControl, ReadPoint, ASRC_HISTORY, ASRC_LOOKAHEAD};
-use crate::janus_pacing::hub_block_period;
+use crate::phone_pacing::hub_block_period;
 
 /// The PipeWire graph quantum the MiniFuse drives on strih-snv (`clock.quantum 1024`, ALSA
 /// `period-size 1024`, live-read 24.9.2026): a `pw-cat --record` child hands the hub its capture in

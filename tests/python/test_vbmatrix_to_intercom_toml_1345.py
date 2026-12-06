@@ -106,8 +106,8 @@ def test_model_shape_and_roles():
 
 
 def test_phones_is_the_webrtc_participant():
-    # intercom#42 phase 4: strih-snv's phones are the hub's own WebRTC leg (adapter `webrtc`), no
-    # Janus; it is the ONLY webrtc participant, there is no janus participant, and it keeps the
+    # intercom#42 phase 4: strih-snv's phones are the hub's own WebRTC leg (adapter `webrtc`); it is
+    # the ONLY webrtc participant, there is no janus participant (removed in 1.9.43), and it keeps the
     # 2-in / 2-out shape (the leg up/down-mixes mono<->stereo).
     _hub, parts, _points = _model()
     by_name = {p["name"]: p for p in parts}
@@ -128,20 +128,13 @@ def test_webrtc_table_turns_the_cloudflare_relay_on_with_the_default_host_candid
     assert data["dlink"]["iface"] == "enp7s0.70"
 
 
-def test_janus_table_emitted_with_defaults_and_no_inlined_secret():
-    # issue 1345 M3a: the converter emits the [janus] table with defaults; the room SECRET is never
-    # inlined (the hub reads it from the 0600 room_secret_file at start).
-    # intercom#42 phase 4: kept while the phones are on webrtc, so the fallback is one word
-    # (`adapter = "janus"`) + a hub restart.
-    data = tomllib.loads(conv.convert(_xml()))
-    j = data["janus"]
-    assert j["api_url"] == "http://127.0.0.1:8088/janus"
-    assert j["room"] == 1000
-    assert j["room_secret_file"] == "/etc/intercom-hub/janus-room.secret"
-    assert j["rtp_bind"] == "0.0.0.0:6990"
-    # issue 1345 (25.9.2026): the phones leg is Opus 48 kHz with in-band FEC (PCMU stays selectable).
-    assert j["codec"] == "opus"
-    assert "secret" not in j, "the room secret must NEVER be inlined in the TOML"
+def test_no_janus_table_is_emitted():
+    # intercom#42: Janus was removed in 1.9.43 and the hub refuses a [janus] table at load, so the
+    # converter emits none (it emitted one with defaults from issue 1345 M3a to 1.9.42).
+    out = conv.convert(_xml())
+    data = tomllib.loads(out)
+    assert "janus" not in data
+    assert "janus" not in out.lower()
 
 
 def test_generated_toml_parses_into_the_matrix_shape():

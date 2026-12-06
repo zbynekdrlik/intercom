@@ -5,7 +5,7 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use intercom_hub::matrix::{Matrix, ADAPTER_WEBRTC};
+use intercom_hub::matrix::{Matrix, ADAPTER_WEBRTC, JANUS_REMOVED};
 use intercom_hub::webrtc_http::transport_json;
 use intercom_hub::webrtc_signal::{
     clean_display, client_key, filter_offer_candidates, is_json_content_type, is_lan_candidate,
@@ -67,7 +67,6 @@ fn the_webrtc_adapter_loads_on_the_phones_role_with_its_table() {
     let m = load(&hub_toml("phones", "webrtc", (2, 2), "[webrtc]\n")).expect("loads");
     let pid = m.webrtc_participant().expect("the webrtc participant");
     assert_eq!(m.participants[pid].adapter, ADAPTER_WEBRTC);
-    assert_eq!(m.janus_participant(), None);
     let w = m.webrtc.expect("the table");
     assert_eq!(w.udp_bind, DEFAULT_UDP_BIND);
     assert_eq!(w.udp_bind, "0.0.0.0:6992");
@@ -92,21 +91,40 @@ fn the_webrtc_adapter_needs_its_table_and_the_table_needs_the_adapter() {
     assert!(e.contains("no participant has adapter 'webrtc'"), "{e}");
 }
 
+/// Janus was removed in 1.9.43 (intercom#42): an old config naming it fails the load loudly with
+/// the reason and the way back, never a hub that silently ignores the phones' leg.
 #[test]
-fn the_phones_leg_is_janus_or_webrtc_never_both() {
-    let mut t = hub_toml("phones", "webrtc", (2, 2), "[webrtc]\n");
-    t.push_str(
-        r#"
-[[participant]]
-name = "phones2"
-role = "phones"
-adapter = "janus"
-in_channels = 2
-out_channels = 2
-"#,
+fn a_janus_adapter_or_table_is_refused_with_the_removal_named() {
+    let e = load(&hub_toml("phones", "janus", (2, 2), "")).unwrap_err();
+    assert!(
+        e.contains("participant 'phones': adapter 'janus' is no longer supported"),
+        "{e}"
     );
-    let e = load(&t).unwrap_err();
-    assert!(e.contains("either 'janus' or 'webrtc'"), "{e}");
+    assert!(e.contains("removed in intercom 1.9.43"), "{e}");
+    assert!(e.contains("pin intercom v1.9.42"), "{e}");
+    assert!(e.contains(JANUS_REMOVED), "{e}");
+
+    // The shape both strih TOMLs had up to 1.9.42: phones on webrtc, [janus] kept as the
+    // fallback. The table alone is refused too.
+    let old = "[janus]\napi_url = \"http://127.0.0.1:8088/janus\"\nroom = 1000\n\n[webrtc]\n";
+    let e = load(&hub_toml("phones", "webrtc", (2, 2), old)).unwrap_err();
+    assert!(e.contains("[janus] is no longer supported"), "{e}");
+    assert!(e.contains(JANUS_REMOVED), "{e}");
+    // An empty [janus] table is still a [janus] table.
+    let e = load(&hub_toml("phones", "webrtc", (2, 2), "[janus]\n[webrtc]\n")).unwrap_err();
+    assert!(e.contains("[janus] is no longer supported"), "{e}");
+    // The deployed strih-pp TOML with its 1.9.42 [janus] table put back is refused.
+    let pp = include_str!("../../intercom.strih-pp.toml").replace(
+        "[webrtc]\n",
+        "[janus]\nroom = 1000\ncodec = \"opus\"\n\n[webrtc]\n",
+    );
+    assert!(pp.contains("[janus]"));
+    let e = load(&pp).unwrap_err();
+    assert!(e.contains("[janus] is no longer supported"), "{e}");
+}
+
+#[test]
+fn at_most_one_webrtc_phones_leg() {
     let mut t = hub_toml("phones", "webrtc", (2, 2), "[webrtc]\n");
     t.push_str(
         r#"
@@ -182,9 +200,9 @@ fn the_turn_key_selects_the_hub_side_relay_and_defaults_to_off() {
 
 #[test]
 fn both_strih_hubs_are_on_webrtc_with_the_cloudflare_relay() {
-    // Phase 4 switched strih-snv; intercom#42 (owner 6.12.2026, no more double track) switches
-    // strih-pp too. Both keep their [janus] table until Janus is removed, so going back is
-    // `adapter = "janus"` + a restart (or the previous release).
+    // Phase 4 switched strih-snv; intercom#42 (owner 6.12.2026, no more double track) switched
+    // strih-pp too (v1.9.42), and 1.9.43 removed Janus with both TOMLs' [janus] tables: going back
+    // is the previous release (camera-box pins v1.9.42).
     for (box_name, toml) in [
         ("strih-snv", include_str!("../../intercom.strih-snv.toml")),
         ("strih-pp", include_str!("../../intercom.strih-pp.toml")),
@@ -194,13 +212,10 @@ fn both_strih_hubs_are_on_webrtc_with_the_cloudflare_relay() {
             m.webrtc_participant().is_some(),
             "{box_name}: phones on webrtc"
         );
-        assert_eq!(m.janus_participant(), None, "{box_name}");
         let w = m.webrtc.as_ref().expect("the [webrtc] table");
         assert_eq!(w.turn_mode(), TurnMode::Cloudflare, "{box_name}");
-        assert!(
-            m.janus.is_some(),
-            "{box_name} keeps [janus] for the fallback"
-        );
+        assert!(!toml.contains("\n[janus]"), "{box_name}: no [janus] table");
+        assert!(!toml.contains("\"janus\""), "{box_name}: no janus adapter");
     }
 }
 
@@ -338,15 +353,9 @@ fn slots_are_allocated_lowest_first_up_to_the_cap_and_freed_by_generation() {
 }
 
 #[test]
-fn the_page_reads_its_transport_from_api_phone() {
-    assert_eq!(
-        transport_json(true),
-        serde_json::json!({"transport": "webrtc"})
-    );
-    assert_eq!(
-        transport_json(false),
-        serde_json::json!({"transport": "janus"})
-    );
+fn api_phone_always_names_the_webrtc_transport() {
+    // The only transport since Janus was removed in 1.9.43 (a page from before still asks).
+    assert_eq!(transport_json(), serde_json::json!({"transport": "webrtc"}));
 }
 
 // intercom#42 review 🟡5: the answer goes to anonymous POSTers, so the default host candidates are

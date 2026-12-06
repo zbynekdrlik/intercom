@@ -9,13 +9,6 @@ vban_bind = "0.0.0.0:6980"
 sample_rate = 48000
 block_frames = 256
 
-[janus]
-api_url = "http://127.0.0.1:8088/janus"
-room = 1000
-room_secret_file = "/etc/intercom-hub/janus-room.secret"
-rtp_bind = "0.0.0.0:6990"
-codec = "opus"
-
 [webrtc]
 udp_bind = "0.0.0.0:6992"
 turn = "cloudflare"

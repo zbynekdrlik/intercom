@@ -10,7 +10,6 @@
 //! no matter what the TOML says.
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Result};
 use serde::Deserialize;
@@ -18,15 +17,18 @@ use serde::Deserialize;
 use crate::alsa_card::AlsaCardSpec;
 use crate::alsa_spec::check_alsa;
 use crate::dlink_leg::DlinkConfig;
-use crate::janus_rtp::JanusCodec;
 use crate::webrtc_signal::WebrtcConfig;
 
-/// Adapters a participant is reached through. `Vban` is live since M1; `Janus` (M3a) carries the
-/// `phones` participant over the Janus audiobridge plain-RTP leg; `None` marks a participant
-/// declared for routing fidelity whose real I/O (PipeWire) arrives in M2.
+/// Adapters a participant is reached through. `Vban` is live since M1; `None` marks a participant
+/// declared for routing fidelity whose audio the hub computes but does not deliver.
 pub const ADAPTER_VBAN: &str = "vban";
 pub const ADAPTER_NONE: &str = "none";
-pub const ADAPTER_JANUS: &str = "janus";
+/// The REMOVED Janus audiobridge adapter (M3a, removed in 1.9.43, intercom#42): a participant
+/// declaring it is refused at load with [`JANUS_REMOVED`], never ignored.
+const ADAPTER_JANUS_REMOVED: &str = "janus";
+/// Why an old config naming Janus no longer loads (a `[janus]` table or `adapter = "janus"`).
+pub const JANUS_REMOVED: &str = "Janus was removed in intercom 1.9.43 (intercom#42): the phones \
+run on adapter 'webrtc' with a [webrtc] table; pin intercom v1.9.42 to keep Janus";
 /// The local PipeWire adapter (issue 1344): the `program_out` sink (egress) + the talkback capture
 /// (ingress) that replace the last VB-Matrix function on the strih-snv notebook.
 pub const ADAPTER_PIPEWIRE: &str = "pipewire";
@@ -45,16 +47,16 @@ pub const ADAPTER_ALSA: &str = "alsa";
 /// only with a `[dlink]` table.
 pub const ADAPTER_DLINK: &str = "dlink";
 /// The in-hub WebRTC phone leg (intercom#42, owner decision B 20.11.2026): the hub itself is the
-/// phones' WebRTC endpoint (`crate::webrtc_leg`), no Janus. Only on role `phones`, at most one,
-/// exclusive with `janus`, and only with a `[webrtc]` table.
+/// phones' WebRTC endpoint (`crate::webrtc_leg`). Only on role `phones`, at most one, and only
+/// with a `[webrtc]` table.
 pub const ADAPTER_WEBRTC: &str = "webrtc";
 
 /// The largest `hdmi_delay_ms` (issue 1424): a second of program audio is the most a picture path
 /// could ever need; a bigger value is a typo.
 pub const HDMI_DELAY_MAX_MS: u32 = 1000;
 
-/// The one role the `janus` adapter is permitted on (the phone/VDO.Ninja replacement leg).
-pub const JANUS_ONLY_ROLE: &str = "phones";
+/// The one role the `webrtc` adapter is permitted on (the phone/VDO.Ninja replacement leg).
+pub const PHONES_ROLE: &str = "phones";
 
 /// The role of the local PipeWire program sink OBS captures (`ASIO zvuk`) — issue 1344.
 pub const PROGRAM_OUT_ROLE: &str = "program_out";
@@ -67,78 +69,12 @@ const KNOWN_ROLES: &[&str] = &[
     CAMBOX_ROLE,
     "program_ref",
     "cutters",
-    JANUS_ONLY_ROLE,
+    PHONES_ROLE,
     "speakers",
     "line34",
     "program_monitor",
     PROGRAM_OUT_ROLE,
 ];
-
-/// The Janus audiobridge edge config (the optional `[janus]` table, M3a). Absent → the hub runs the
-/// VBAN legs only; present → the single `phones` participant is carried over the audiobridge room.
-/// The room secret is NEVER inlined here — it is read from `room_secret_file` (0600) at start.
-#[derive(Debug, Clone, Deserialize)]
-pub struct JanusConfig {
-    /// The Janus HTTP API base URL (loopback: TLS terminates on the dev1 front, not here).
-    #[serde(default = "default_janus_api_url")]
-    pub api_url: String,
-    /// The audiobridge room id the hub joins as a plain-RTP participant.
-    #[serde(default = "default_janus_room")]
-    pub room: u64,
-    /// Path to the 0600 file holding the room secret (value NEVER logged / never in the TOML).
-    #[serde(default)]
-    pub room_secret_file: Option<String>,
-    /// The local UDP `host:port` the plain-RTP leg binds (our send + the room-mix receive).
-    #[serde(default = "default_janus_rtp_bind")]
-    pub rtp_bind: String,
-    /// The phones leg's codec: `"opus"` (default, 48 kHz mono with in-band FEC) or `"pcmu"`
-    /// (G.711 µ-law). An unknown value fails the load (issue 1345, 25.9.2026).
-    #[serde(default)]
-    pub codec: JanusCodec,
-    /// Janus's WebSocket API, which the hub's `/janus` relay connects to (issue 1453). Janus binds it
-    /// to loopback (setup-strih step 14), so phones reach it only through the relay's frame
-    /// allowlist. Must be a `ws://` URL.
-    #[serde(default = "default_janus_ws_url")]
-    pub ws_url: String,
-}
-
-fn default_janus_api_url() -> String {
-    "http://127.0.0.1:8088/janus".to_string()
-}
-fn default_janus_room() -> u64 {
-    1000
-}
-fn default_janus_rtp_bind() -> String {
-    "0.0.0.0:6990".to_string()
-}
-fn default_janus_ws_url() -> String {
-    "ws://127.0.0.1:8188/janus".to_string()
-}
-
-/// The systemd credential name the production `intercom-hub.service` exposes the room secret under
-/// (`LoadCredential=janus-room.secret:<file>`). When systemd runs the hub it sets
-/// `$CREDENTIALS_DIRECTORY` and drops each loaded credential there, readable by the (dynamic) user
-/// even under `DynamicUser=yes`.
-pub const JANUS_ROOM_SECRET_CRED: &str = "janus-room.secret";
-
-/// Resolve WHERE to read the Janus room secret from, preferring systemd's credential store over the
-/// configured file path. `credentials_dir` is `$CREDENTIALS_DIRECTORY` (`Some` when the unit sets
-/// `LoadCredential=`); `configured` is the `[janus].room_secret_file`. Returns the path to READ, or
-/// `None` when neither is available (the hub then joins without a secret). This NEVER returns or
-/// logs the secret VALUE — only the path. An empty/whitespace credentials dir is treated as unset so
-/// a stray env var can never resolve to a bare `/janus-room.secret`.
-pub fn resolve_secret_path(
-    credentials_dir: Option<&str>,
-    configured: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(dir) = credentials_dir {
-        let dir = dir.trim();
-        if !dir.is_empty() {
-            return Some(Path::new(dir).join(JANUS_ROOM_SECRET_CRED));
-        }
-    }
-    configured.map(Path::to_path_buf)
-}
 
 /// The Interkom picture (MJPEG) config (the optional `[video]` table, M3c). Absent → the hub serves no
 /// picture; present + `enabled` → the hub runs the NDI low-bandwidth receiver → decimate → JPEG →
@@ -283,7 +219,7 @@ pub struct Participant {
     #[serde(default)]
     pub alsa_in_channel_map: Option<String>,
     /// The fixed target depth of this participant's ingress resampler leg in ms (issue 1461): a
-    /// VBAN leg, the card / PipeWire capture or the phones' Janus room mix. Rounded up to whole hub
+    /// VBAN leg, the card / PipeWire capture or the phones' WebRTC mics. Rounded up to whole hub
     /// blocks, read at start only, never adapted. Absent = the kind's default (a cambox 16 ms, a
     /// program feed 37.3 ms, the card capture and the phones 42.7 ms; [`crate::vban_jitter`]).
     #[serde(default)]
@@ -332,8 +268,9 @@ pub struct Point {
 #[derive(Debug, Deserialize)]
 struct MatrixToml {
     hub: HubConfig,
+    /// Only to refuse it: a `[janus]` table fails the load ([`JANUS_REMOVED`]).
     #[serde(default)]
-    janus: Option<JanusConfig>,
+    janus: Option<toml::Value>,
     #[serde(default)]
     webrtc: Option<WebrtcConfig>,
     #[serde(default)]
@@ -348,12 +285,11 @@ struct MatrixToml {
     levels: Vec<crate::levels::LevelToml>,
 }
 
-/// The loaded routing matrix: hub config + the optional Janus edge config + participants + resolved
+/// The loaded routing matrix: hub config + the optional leg configs + participants + resolved
 /// points.
 #[derive(Debug, Clone)]
 pub struct Matrix {
     pub hub: HubConfig,
-    pub janus: Option<JanusConfig>,
     /// The in-hub WebRTC phone leg's config (intercom#42), present only with a `webrtc` participant.
     pub webrtc: Option<WebrtcConfig>,
     pub video: Option<VideoConfig>,
@@ -402,11 +338,10 @@ impl Matrix {
                 bail!("video.jpeg_quality {} out of range 30..=95", v.jpeg_quality);
             }
         }
-        // The phone relay's Janus WebSocket (issue 1453): plain ws:// to Janus's loopback bind.
-        if let Some(j) = &raw.janus {
-            if !j.ws_url.starts_with("ws://") {
-                bail!("janus.ws_url '{}' must be a ws:// URL", j.ws_url);
-            }
+        // An old config's Janus leg fails loud (intercom#42): never a hub that silently drops the
+        // phones.
+        if raw.janus.is_some() {
+            bail!("[janus] is no longer supported: {JANUS_REMOVED}");
         }
 
         // The hub's own Dante device (intercom#5): dstack's own device checks run here, so a bad
@@ -464,7 +399,6 @@ impl Matrix {
         }
 
         let mut index: HashMap<String, usize> = HashMap::new();
-        let mut janus_count = 0usize;
         let mut webrtc_count = 0usize;
         let mut hdmi_connectors: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let (mut alsa_pcms, mut alsa_specs) = (std::collections::HashSet::new(), Vec::new());
@@ -472,9 +406,14 @@ impl Matrix {
             if !KNOWN_ROLES.contains(&p.role.as_str()) {
                 bail!("participant '{}': unknown role '{}'", p.name, p.role);
             }
+            if p.adapter == ADAPTER_JANUS_REMOVED {
+                bail!(
+                    "participant '{}': adapter 'janus' is no longer supported: {JANUS_REMOVED}",
+                    p.name
+                );
+            }
             if p.adapter != ADAPTER_VBAN
                 && p.adapter != ADAPTER_NONE
-                && p.adapter != ADAPTER_JANUS
                 && p.adapter != ADAPTER_PIPEWIRE
                 && p.adapter != ADAPTER_ALSA_HDMI
                 && p.adapter != ADAPTER_ALSA
@@ -540,13 +479,12 @@ impl Matrix {
                 );
             }
             // The ingress resampler leg's fixed target (issue 1461): only where there is one (a
-            // VBAN leg, a card / PipeWire capture, the phones' Janus ingress), never on an
+            // VBAN leg, a card / PipeWire capture, the phones' WebRTC ingress), never on an
             // output-only participant.
             if let Some(ms) = p.target_ms {
                 let capture = (p.adapter == ADAPTER_ALSA
                     || p.adapter == ADAPTER_DLINK
                     || p.adapter == ADAPTER_PIPEWIRE
-                    || p.adapter == ADAPTER_JANUS
                     || p.adapter == ADAPTER_WEBRTC)
                     && p.in_channels > 0
                     && p.role != PROGRAM_OUT_ROLE;
@@ -579,16 +517,14 @@ impl Matrix {
                     p.name
                 );
             }
-            // The Janus audiobridge leg is ONLY for the phones participant, and there is at most one
-            // (a single audiobridge room / plain-RTP participant). Fail loud otherwise (M3a).
-            // The in-hub WebRTC leg (intercom#42): the same shape rules as the Janus leg (role
-            // `phones`, mono<->stereo 2 in / 2 out), and one phones leg at most: janus OR webrtc.
+            // The in-hub WebRTC leg (intercom#42): only on role `phones`, mono<->stereo 2 in / 2 out
+            // (the leg is mono; the engine's block is stereo), and one phones leg at most.
             if p.adapter == ADAPTER_WEBRTC {
-                if p.role != JANUS_ONLY_ROLE {
+                if p.role != PHONES_ROLE {
                     bail!(
                         "participant '{}': adapter 'webrtc' is only allowed on role '{}' (got '{}')",
                         p.name,
-                        JANUS_ONLY_ROLE,
+                        PHONES_ROLE,
                         p.role
                     );
                 }
@@ -605,40 +541,12 @@ impl Matrix {
                     bail!("at most one 'webrtc' participant is allowed (one phones leg)");
                 }
             }
-            if p.adapter == ADAPTER_JANUS {
-                if p.role != JANUS_ONLY_ROLE {
-                    bail!(
-                        "participant '{}': adapter 'janus' is only allowed on role '{}' (got '{}')",
-                        p.name,
-                        JANUS_ONLY_ROLE,
-                        p.role
-                    );
-                }
-                // The janus adapter's plain-RTP leg carries MONO PCMU, up/down-mixed to/from the
-                // engine's STEREO block — that mono<->stereo conversion assumes exactly 2 channels
-                // each way, so refuse any other channel count rather than silently mangle the mix.
-                if p.in_channels != 2 || p.out_channels != 2 {
-                    bail!(
-                        "participant '{}': adapter 'janus' requires 2 in / 2 out channels (mono<->stereo), got {} in / {} out",
-                        p.name,
-                        p.in_channels,
-                        p.out_channels
-                    );
-                }
-                janus_count += 1;
-                if janus_count > 1 {
-                    bail!("at most one 'janus' participant is allowed (one audiobridge room)");
-                }
-            }
             if index.insert(p.name.clone(), id).is_some() {
                 bail!("duplicate participant name '{}'", p.name);
             }
         }
 
-        // The phones leg is ONE of janus / webrtc (intercom#42), and the webrtc one needs its table.
-        if janus_count > 0 && webrtc_count > 0 {
-            bail!("the phones leg is either 'janus' or 'webrtc', not both (intercom#42)");
-        }
+        // The webrtc phones leg needs its table, and the table needs the leg (intercom#42).
         match (webrtc_count, &raw.webrtc) {
             (1, None) => bail!("a 'webrtc' participant needs a [webrtc] table (intercom#42)"),
             (0, Some(_)) => {
@@ -822,7 +730,6 @@ impl Matrix {
 
         Ok(Matrix {
             hub: raw.hub,
-            janus: raw.janus,
             webrtc: raw.webrtc,
             video: raw.video,
             dlink: raw.dlink,
@@ -837,13 +744,6 @@ impl Matrix {
     /// The participant id for a name, if any.
     pub fn id_of(&self, name: &str) -> Option<usize> {
         self.index.get(name).copied()
-    }
-
-    /// The id of the single `janus`-adapter participant (the phones leg), if one is declared.
-    pub fn janus_participant(&self) -> Option<usize> {
-        self.participants
-            .iter()
-            .position(|p| p.adapter == ADAPTER_JANUS)
     }
 
     /// The id of the single `webrtc`-adapter participant (the in-hub phones leg, intercom#42).

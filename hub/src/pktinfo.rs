@@ -1,5 +1,5 @@
 //! Receive a UDP datagram together with the interface it came in on and its destination address
-//! (`IP_PKTINFO`), so the VBAN and Janus RTP sockets can drop what arrived on the Dante leg
+//! (`IP_PKTINFO`), so the VBAN and WebRTC sockets can drop what arrived on the Dante leg
 //! (intercom#25, [`crate::dante_guard`]). Linux, IPv4 sockets.
 
 use std::io;

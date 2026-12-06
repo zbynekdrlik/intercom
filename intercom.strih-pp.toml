@@ -35,19 +35,15 @@
 # the SNV cameras too. A camera sits at the same 10.77.9.6N at both venues; that address is only the
 # start-up return address, the hub sends each camN its mix to wherever camN's own stream comes from.
 # Loaded through the daemon's own Matrix::from_toml by hub/tests/deployed_matrix_pp_1412.rs.
+# 6.12.2026 (intercom#42, owner: no more double track): the phones run on the hub's own WebRTC leg
+# ([webrtc], since v1.9.42); v1.9.43 removed Janus and this file's [janus] table (the hub refuses
+# one now). Rollback: camera-box pins v1.9.42.
 
 [hub]
 bind = "0.0.0.0:8790"
 vban_bind = "0.0.0.0:6980"
 sample_rate = 48000
 block_frames = 256
-
-[janus]
-api_url = "http://127.0.0.1:8088/janus"
-room = 1000
-room_secret_file = "/etc/intercom-hub/janus-room.secret"
-rtp_bind = "0.0.0.0:6990"
-codec = "opus"
 
 [webrtc]
 udp_bind = "0.0.0.0:6992"

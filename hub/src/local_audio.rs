@@ -27,7 +27,7 @@
 //! The children are SUPERVISED: a spawn/exit is logged, and a died child is respawned with an
 //! exponential [`restart_backoff`]. The audio never blocks the tokio runtime — each direction runs on
 //! its OWN OS thread (the `pw-cat` stdin write / stdout read are blocking I/O), fed/drained through a
-//! channel + the shared jitter Arc exactly like [`crate::janus_rtp`] and [`crate::ndi_video`].
+//! channel + the shared jitter Arc exactly like [`crate::ndi_video`].
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
@@ -650,7 +650,7 @@ pub fn spawn_program_sink(
 
 /// Spawn a supervised EGRESS thread that owns a [`PwCatSink`] and returns the [`SyncSender`] the
 /// block loop feeds one interleaved PCM16 block per tick. A full queue drops the block (best-effort
-/// `try_send`, like the Janus feed). The thread respawns a died `pw-cat` with [`restart_backoff`],
+/// `try_send`). The thread respawns a died `pw-cat` with [`restart_backoff`],
 /// forever, until the sender is dropped (hub shutdown). Serves the `program_out` sink and every
 /// local playback participant (the operator's MiniFuse headphones, issue 1345).
 pub fn spawn_local_sink(cfg: LocalSinkConfig, stats: Arc<LocalAudioStats>) -> SyncSender<Vec<i16>> {
@@ -749,7 +749,7 @@ pub struct LocalSourceConfig {
 
 /// Spawn the supervised INGRESS thread that owns the [`PwCatSource`], frames its stdout into
 /// `block_frames`-frame blocks, and pushes each into the participant's [`JitterBuffer`] the engine
-/// pops (exactly like the Janus adapter pushes the room mix into the phones buffer). Respawns a died
+/// pops (exactly like the phones-room thread pushes the phones' mics into theirs). Respawns a died
 /// `pw-cat` with [`restart_backoff`], forever.
 pub fn spawn_local_source(
     cfg: LocalSourceConfig,

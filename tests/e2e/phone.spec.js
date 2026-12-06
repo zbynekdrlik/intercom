@@ -1,54 +1,42 @@
 // @ts-check
 // Real-browser E2E for the interkom phone PWA (issue 1345, owner ruling 25.9.2026 — the phone UX
-// rework). The page is the REAL web client AND the real vendored janus.js, served by
-// stub_hub.py; only the external Janus SERVER is a test double (fake-janus-server.js: a WebSocket
-// double with a real in-page RTCPeerConnection), so SDP directions, renegotiation and audio really
-// flow through WebRTC. Chromium's fake media device gives both level meters a real signal. Every
-// test asserts a completely clean browser console.
+// rework), on the page's one transport since 1.9.43: a native RTCPeerConnection to the REAL
+// intercom-hub's own WebRTC leg (intercom#42; webrtc.toml, started and stopped here through
+// webrtc-hub.js, in the `webrtc` project). Until 1.9.43 these ran on the stub hub against a Janus
+// double; every behaviour that does not depend on the transport is pinned here again, now with the
+// hub's own view (`/api/state` `webrtc.phones`, `sessions_started`) as the backend effect. A VBAN
+// tone sent into the hub is the cutter's voice; Chromium's fake microphone is the cameraman. Every
+// test asserts a completely clean browser console (a hub outage allows only the browser's own
+// "connection refused" lines, the webrtc.spec.js rule).
 const fs = require("fs");
 const path = require("path");
 const { test, expect } = require("@playwright/test");
+const hubCtl = require("./webrtc-hub");
+const { startTone } = require("./vban-tone");
 
 const SCREENSHOT_DIR = process.env.INTERKOM_E2E_SCREENSHOT_DIR || "";
 
-// issue 1453: the hub relays the phone's Janus WebSocket through a frame allowlist
-// (hub/src/janus_ws_guard.rs). janus-ws-pwa-frames.json holds the raw text of one frame of
-// every shape the page sends (captured from this suite; keepalive / hangup / detach / info, which
-// these short tests never reach, built from janus.js 1.1.2's own request literals). The hub's test
-// (hub/tests/janus_relay_1453.rs) forwards each of them byte-identically through the real
-// relay, and every test here checks that the page sent no frame of another shape. A new frame shape
-// in app.js (or a janus.js update) fails here until a real sample is added, which then makes the
-// Rust test prove the allowlist forwards it.
-const PWA_FRAMES_FILE = path.join(__dirname, "..", "fixtures", "janus-ws-pwa-frames.json");
-const PWA_FRAMES = JSON.parse(fs.readFileSync(PWA_FRAMES_FILE, "utf8")).map((text) => JSON.parse(text));
+let hub = null;
 
-// What the allowlist decides on: the janus request, the plugin of an attach, and a plugin
-// message's request + its body keys.
-function frameShape(frame) {
-  const parts = [frame.janus];
-  if (frame.janus === "attach") parts.push(frame.plugin);
-  if (frame.janus === "message") {
-    const body = frame.body || {};
-    parts.push(body.request, Object.keys(body).sort().join(","));
-  }
-  return parts.join(" ");
-}
-const ALLOWED_SHAPES = new Set(PWA_FRAMES.map(frameShape));
-// Every frame the page sent in the current test (all page loads, reloads included).
-let sentFrames = [];
+test.beforeAll(async () => {
+  hubCtl.renderConfig();
+  hub = await hubCtl.startHub();
+});
+
+test.afterAll(async () => {
+  if (hub) await hub.stop();
+});
 
 // Before app.js runs in every test:
 // - neutralise the service-worker registration (a claimed page would route fetches through the
 //   SW; Playwright's own `serviceWorkers: "block"` logs a console warning, which the zero-console
-//   gate would catch) — the same pattern as the bkshading panel spec;
-// - count the page's own getUserMedia calls, keeping the unwrapped one for the fake Janus's
-//   "room audio" (so the fake's remote track is never counted as a mic permission request);
-// - install the fake Janus server.
+//   gate would catch);
+// - count the page's own getUserMedia calls (the microphone permission prompts);
+// - serve one still frame for the picture: this hub has no [video], and its 503 would be a console
+//   line (the moving picture and the service worker are picture-sw*.spec.js).
 test.beforeEach(async ({ page }) => {
-  sentFrames = [];
-  await page.exposeFunction("__janusFrameSent", (text) => {
-    sentFrames.push(text);
-  });
+  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
+  await page.route("**/interkom.mjpeg*", (route) => route.fulfill({ status: 200, contentType: "image/jpeg", body: still }));
   await page.addInitScript(() => {
     if (navigator.serviceWorker) {
       Object.defineProperty(navigator.serviceWorker, "register", {
@@ -60,23 +48,23 @@ test.beforeEach(async ({ page }) => {
     const md = navigator.mediaDevices;
     if (md && md.getUserMedia) {
       const real = md.getUserMedia.bind(md);
-      window.__realGUM = real;
       md.getUserMedia = (c) => {
         window.__gumCalls += 1;
         return real(c);
       };
     }
   });
-  await page.addInitScript({ path: path.join(__dirname, "fake-janus-server.js") });
 });
 
-test.afterEach(async () => {
-  const outside = sentFrames.filter((text) => !ALLOWED_SHAPES.has(frameShape(JSON.parse(text))));
-  expect(
-    outside,
-    `the page sent a frame the hub's /janus allowlist would refuse (shapes allowed: ${[...ALLOWED_SHAPES].join(" | ")}); ` +
-      "add a real sample to tests/fixtures/janus-ws-pwa-frames.json and let janus_ws_guard.rs allow it (issue 1453)"
-  ).toEqual([]);
+// Each test's phone LEAVES the hub before the next test: Playwright closes a page without its unload
+// handlers, so without `runBeforeUnload` no pagehide -> DELETE reaches the hub and the session would
+// hold its slot until its ICE goes quiet (~25 s), long enough to fill webrtc.toml's 4 slots and get
+// the next test's offers refused (503).
+test.afterEach(async ({ page }) => {
+  await page.close({ runBeforeUnload: true });
+  await expect
+    .poll(async () => (await hubState()).webrtc.phones.length, { message: "the phone left the hub", timeout: 10000 })
+    .toBe(0);
 });
 
 function watchConsole(page) {
@@ -84,6 +72,17 @@ function watchConsole(page) {
   page.on("console", (msg) => seen.push(`${msg.type()}: ${msg.text()}`));
   page.on("pageerror", (err) => seen.push(`pageerror: ${err.message}`));
   return seen;
+}
+
+// While the hub is DOWN the browser logs its own network line for each refused request (network
+// class, never a JS error); outside [from, to) nothing at all.
+function expectCleanOutsideOutage(seen, from, to) {
+  expect([...seen.slice(0, from), ...seen.slice(to)], "browser console must stay clean outside the outage").toEqual([]);
+  for (const line of seen.slice(from, to)) {
+    expect(line, "only the browser's own network lines while the hub is down").toMatch(
+      /^error: Failed to load resource: net::ERR_CONNECTION_REFUSED$/
+    );
+  }
 }
 
 async function presetName(page, name) {
@@ -96,17 +95,19 @@ async function presetName(page, name) {
   }, name);
 }
 
-async function fake(page) {
-  return page.evaluate(() => {
-    const f = window.__fakeJanus;
-    return {
-      sessions: f.sessions,
-      joins: f.joins,
-      offers: f.offers,
-      configures: f.configures,
-      gumCalls: window.__gumCalls,
-    };
-  });
+async function hubState() {
+  const r = await fetch(`${hubCtl.BASE_URL}/api/state`);
+  return r.json();
+}
+
+// The hub's view of one phone (by its display name), or undefined.
+async function hubPhone(display) {
+  const st = await hubState();
+  return st.webrtc.phones.find((p) => p.display === display);
+}
+
+async function sessionsStarted() {
+  return (await hubState()).webrtc.sessions_started;
 }
 
 // Sample a meter's live level (data-db, dBFS) every 100 ms.
@@ -128,9 +129,9 @@ function expectMoving(samples, label) {
   expect(max - min, `${label}: the meter must MOVE, not sit on one value (${min}..${max} dB)`).toBeGreaterThan(6);
 }
 
-async function expectConnected(page) {
+async function expectConnected(page, timeout = 15000) {
   const conn = page.locator('[data-role="conn"]');
-  await expect(conn).toHaveAttribute("data-state", "connected", { timeout: 15000 });
+  await expect(conn).toHaveAttribute("data-state", "connected", { timeout });
   await expect(conn).toContainText("Pripojené");
 }
 
@@ -143,7 +144,29 @@ async function shot(page, testInfo, name) {
   }
 }
 
-test("opening the link joins receive-only with the mic OFF, and the incoming meter moves", async ({ page }, testInfo) => {
+// The cutter talks while `fn` runs: a 997 Hz tone into the hub's program stream (it reaches the
+// phones bus). A pulsed tone (on 400 ms / off 400 ms) so a meter has something to MOVE with.
+async function withPulsedTone(fn) {
+  let stop = null;
+  let on = false;
+  const timer = setInterval(() => {
+    if (on) {
+      stop();
+      stop = null;
+    } else {
+      stop = startTone({ port: hubCtl.VBAN_PORT, stream: "prog", channels: 1, hz: 997 });
+    }
+    on = !on;
+  }, 400);
+  try {
+    return await fn();
+  } finally {
+    clearInterval(timer);
+    if (stop) stop();
+  }
+}
+
+test("opening the link connects with the mic OFF, and the incoming meter moves", async ({ page }, testInfo) => {
   const seen = watchConsole(page);
   await presetName(page, "Kamera 1");
   await page.goto("/");
@@ -157,17 +180,19 @@ test("opening the link joins receive-only with the mic OFF, and the incoming met
   await expect(mic).toContainText("Mikrofón vypnutý");
   await expect(page.locator('[data-role="tap-for-sound"]')).toBeHidden();
   await expect(page.locator('[data-role="name-sheet"]')).toBeHidden();
+  expect(await page.evaluate(() => window.__gumCalls), "no microphone permission is requested on load").toBe(0);
 
-  const f = await fake(page);
-  expect(f.joins.length).toBe(1);
-  expect(f.joins[0].muted).toBe(true);
-  expect(f.joins[0].display).toBe("Kamera 1");
-  expect(f.offers[0].direction, "the auto-join offer is receive-only").toBe("recvonly");
-  expect(f.gumCalls, "no microphone permission is requested on load").toBe(0);
+  // The hub carries the phone by name, connected, its mic silent (the sender starts empty).
+  await expect.poll(async () => (await hubPhone("Kamera 1") || {}).connected).toBe(true);
+  expect((await hubPhone("Kamera 1")).mic_active, "nothing is sent before the mic is ON").toBe(false);
+  expect(
+    await page.evaluate(() => currentPc().getTransceivers().map((t) => [t.direction, !!t.sender.track])),
+    "one sendrecv audio transceiver with an empty sender"
+  ).toEqual([["sendrecv", false]]);
 
-  // The incoming ("Strihač / réžia") meter shows the live room audio.
+  // The incoming ("Strihač / réžia") meter shows the cutter's live voice.
   await expect(page.locator('[data-role="meter-in"]')).toBeVisible();
-  expectMoving(await meterSamples(page, "meter-in", 3000), "incoming meter");
+  expectMoving(await withPulsedTone(() => meterSamples(page, "meter-in", 3000)), "incoming meter");
 
   // The picture is on the page, full width.
   const img = page.locator('[data-role="picture"]');
@@ -191,95 +216,52 @@ test("the mic toggle asks for permission once, sends my mic with a live meter, a
   await presetName(page, "Kamera 2");
   await page.goto("/");
   await expectConnected(page);
+  await expect.poll(async () => (await hubPhone("Kamera 2") || {}).connected).toBe(true);
+  const sessions = await sessionsStarted();
 
   const mic = page.locator('[data-role="mic-toggle"]');
   await mic.click();
   await expect(mic).toHaveAttribute("data-muted", "false");
   await expect(mic).toContainText("MIKROFÓN ZAPNUTÝ");
-
-  let f = await fake(page);
-  expect(f.gumCalls, "the first mic ON asks for the microphone").toBe(1);
-  await expect.poll(async () => (await fake(page)).offers.length).toBe(2);
-  f = await fake(page);
-  expect(f.offers[1].direction, "the first mic ON re-negotiates the same session with send").toBe("sendrecv");
-  expect(f.sessions, "the session is NOT rebuilt for the mic").toBe(1);
-  expect(f.joins.length).toBe(1);
-  const on = f.configures[f.configures.length - 1];
-  expect(on.message.muted).toBe(false);
-  expect(on.jsep).toBe(true);
-  await expect(page.locator('[data-role="conn"]')).toHaveAttribute("data-state", "connected");
-  // The mic audio really reaches the (fake) Janus over WebRTC.
-  const before = await page.evaluate(() => window.__fakeJanus.inboundAudioBytes());
-  await expect
-    .poll(async () => page.evaluate(() => window.__fakeJanus.inboundAudioBytes()), { timeout: 10000 })
-    .toBeGreaterThan(before + 1000);
+  await expect(page.locator('[data-role="mic-hint"]')).toContainText("Počujú ťa");
+  expect(await page.evaluate(() => window.__gumCalls), "the first mic ON asks for the microphone").toBe(1);
+  // The mic really reaches the hub, on the SAME session (a sender swap, never a rebuild).
+  await expect.poll(async () => (await hubPhone("Kamera 2")).mic_active, { timeout: 10000 }).toBe(true);
+  expect(await sessionsStarted(), "the session is NOT rebuilt for the mic").toBe(sessions);
 
   const micMeter = page.locator('[data-role="meter-mic"]');
   await expect(micMeter).toBeVisible();
   expectMoving(await meterSamples(page, "meter-mic", 3000), "own mic meter");
   await shot(page, testInfo, "phone-390x844-mic-on.png");
 
+  // OFF: the track is disabled (silence on the wire), the meter goes away.
   await mic.click();
   await expect(mic).toHaveAttribute("data-muted", "true");
   await expect(mic).toContainText("Mikrofón vypnutý");
   await expect(micMeter).toBeHidden();
-  f = await fake(page);
-  const off = f.configures[f.configures.length - 1];
-  expect(off.message.muted).toBe(true);
-  expect(off.jsep).toBe(false);
+  await expect.poll(async () => (await hubPhone("Kamera 2")).mic_active, { timeout: 10000 }).toBe(false);
 
-  // ON again: no second permission prompt and no re-negotiation, just unmute.
+  // ON again: no second permission prompt and no new session.
   await mic.click();
   await expect(mic).toHaveAttribute("data-muted", "false");
-  f = await fake(page);
-  expect(f.gumCalls).toBe(1);
-  expect(f.offers.length, "ON again does not re-negotiate").toBe(2);
-  const again = f.configures[f.configures.length - 1];
-  expect(again.message.muted).toBe(false);
-  expect(again.jsep).toBe(false);
+  await expect.poll(async () => (await hubPhone("Kamera 2")).mic_active, { timeout: 10000 }).toBe(true);
+  expect(await page.evaluate(() => window.__gumCalls)).toBe(1);
 
-  // Another mic from the settings sheet: a fresh getUserMedia, swapped in place — no new offer,
-  // no new session, the connection stays up.
+  // Another mic from the settings sheet: a fresh getUserMedia, swapped in place — no new session,
+  // the connection stays up.
   await page.locator('[data-role="settings-open"]').click();
   const select = page.locator('[data-role="mic-select"]');
   await expect.poll(async () => select.locator("option").count()).toBeGreaterThan(2);
   const other = await select.locator("option").nth(2).getAttribute("value");
   await select.selectOption(other);
   await page.locator('[data-role="settings-close"]').click();
-  await expect.poll(async () => (await fake(page)).gumCalls).toBe(2);
-  f = await fake(page);
-  expect(f.offers.length, "a device change is a plain track swap").toBe(2);
-  expect(f.sessions).toBe(1);
+  await expect.poll(() => page.evaluate(() => window.__gumCalls)).toBe(2);
   await expect(page.locator('[data-role="conn"]')).toHaveAttribute("data-state", "connected");
   await expect(mic).toHaveAttribute("data-muted", "false");
   expectMoving(await meterSamples(page, "meter-mic", 2500), "own mic meter after a device change");
+  expect(await sessionsStarted(), "a device change is a plain track swap").toBe(sessions);
+  expect((await hubPhone("Kamera 2")).mic_active).toBe(true);
 
-  expect(seen, "browser console must stay completely clean").toEqual([]);
-});
-
-test("a rejected mic renegotiation never leaves a false 'Počujú ťa': the session is rebuilt with the mic", async ({ page }) => {
-  const seen = watchConsole(page);
-  await presetName(page, "Kamera 7");
-  await page.goto("/");
-  await expectConnected(page);
-
-  // Janus rejects the first-ON renegotiation (an error event, no answer).
-  await page.evaluate(() => {
-    window.__fakeJanus.rejectNextConfigures = 1;
-  });
-  const mic = page.locator('[data-role="mic-toggle"]');
-  await mic.click();
-  await expect(mic).toHaveAttribute("data-muted", "false");
-
-  // The page must not sit on "Pripojené" + "Počujú ťa" with nobody hearing it: it rebuilds the
-  // session, which offers WITH the mic, and only then claims the mic is heard.
-  await expect.poll(async () => (await fake(page)).sessions, { timeout: 15000 }).toBe(2);
-  await expectConnected(page);
-  const f = await fake(page);
-  expect(f.offers[f.offers.length - 1].direction).toBe("sendrecv");
-  expect(f.configures[f.configures.length - 1].message.muted).toBe(false);
-  await expect(page.locator('[data-role="mic-hint"]')).toContainText("Počujú ťa");
-  expect(f.gumCalls, "no second permission prompt").toBe(1);
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
@@ -345,7 +327,8 @@ test("on iPhone Safari a tap on the picture opens the native video player (issue
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
-test("a dropped connection shows the reconnect state and reconnects with the mic state kept", async ({ page }, testInfo) => {
+test("a lost hub shows the reconnect state and the page reconnects with the mic state kept", async ({ page }, testInfo) => {
+  test.setTimeout(90000);
   const seen = watchConsole(page);
   await presetName(page, "Kamera 4");
   await page.goto("/");
@@ -354,14 +337,12 @@ test("a dropped connection shows the reconnect state and reconnects with the mic
   const mic = page.locator('[data-role="mic-toggle"]');
   await mic.click();
   await expect(mic).toHaveAttribute("data-muted", "false");
+  await expect.poll(async () => (await hubPhone("Kamera 4")).mic_active, { timeout: 10000 }).toBe(true);
 
-  // The server drops the session and the first retry also fails.
-  await page.evaluate(() => {
-    window.__fakeJanus.failConnects = 1;
-    window.__fakeJanus.dropConnection();
-  });
+  const outageFrom = seen.length;
+  await hub.stop("SIGKILL");
   const conn = page.locator('[data-role="conn"]');
-  await expect(conn).toHaveAttribute("data-state", "reconnecting");
+  await expect(conn).toHaveAttribute("data-state", "reconnecting", { timeout: 15000 });
   await expect(conn).toContainText("Odpojené – skúšam znova");
   // Red the instant the state changes (no colour transition that would show green for a moment).
   expect(await conn.evaluate((e) => getComputedStyle(e).backgroundColor)).toBe("rgb(74, 20, 20)");
@@ -370,57 +351,76 @@ test("a dropped connection shows the reconnect state and reconnects with the mic
   await expect(page.locator('[data-role="meter-in-state"]')).toHaveText("čakám…");
   await shot(page, testInfo, "phone-390x844-reconnecting.png");
 
-  await expectConnected(page);
-  const f = await fake(page);
-  expect(f.joins.length, "the page joined again on its own").toBe(2);
-  const offer = f.offers[f.offers.length - 1];
-  expect(offer.direction, "the rebuilt session sends the mic that was ON").toBe("sendrecv");
+  hub = await hubCtl.startHub();
+  await expectConnected(page, 20000);
+  const outageTo = seen.length;
   await expect(page.locator('[data-role="mic-hint"]')).toContainText("Počujú ťa");
-  const cfg = f.configures[f.configures.length - 1];
-  expect(cfg.message.muted).toBe(false);
-  expect(f.gumCalls, "no new permission prompt after a reconnect").toBe(1);
-  expect(seen, "browser console must stay completely clean").toEqual([]);
+  // The rebuilt session sends the mic that was ON, without a second permission prompt.
+  await expect.poll(async () => (await hubPhone("Kamera 4") || {}).mic_active, { timeout: 10000 }).toBe(true);
+  expect(await page.evaluate(() => window.__gumCalls), "no new permission prompt after a reconnect").toBe(1);
+  expectCleanOutsideOutage(seen, outageFrom, outageTo);
 });
 
-// issue 36 (19.11.2026): the tunnel stalled without closing the socket, the room audio stopped and
-// the page kept showing "Pripojené" until the cameraman reloaded it. The page must notice the dead
-// media by itself and rebuild the session.
-test("a silent media stall with the socket still open rebuilds the session on its own", async ({ page }) => {
+// issue 36 (19.11.2026): the tunnel stalled without closing anything, the room audio stopped and the
+// page kept showing "Pripojené" until the cameraman reloaded it. The page must notice the dead media
+// by itself (its getStats watchdog) and rebuild the session.
+test("a silent media stall with the session still up rebuilds the session on its own", async ({ page }) => {
   const seen = watchConsole(page);
   await presetName(page, "Kamera 2");
   await page.goto("/");
   await expectConnected(page);
-  await page.waitForTimeout(1500); // the room audio flows
-  const before = await fake(page);
-  expect(await page.evaluate(() => window.__fakeJanus.stallMedia())).toBe(true);
+  await page.waitForTimeout(1500); // the room audio flows (the hub sends every 20 ms, silence too)
+  const before = await sessionsStarted();
+  // The media stops arriving while every state still says "connected": the inbound packet count
+  // freezes where it is.
+  await page.evaluate(() => {
+    const pc = currentPc();
+    const real = pc.getStats.bind(pc);
+    let frozen = null;
+    pc.getStats = async () => {
+      const r = await real();
+      const out = new Map();
+      r.forEach((v, k) => {
+        if (v.type === "inbound-rtp") {
+          if (frozen === null) frozen = v.packetsReceived;
+          out.set(k, { ...v, packetsReceived: frozen });
+        } else {
+          out.set(k, v);
+        }
+      });
+      return out;
+    };
+  });
   const conn = page.locator('[data-role="conn"]');
   await expect(conn, "the dead media is noticed within seconds").not.toHaveAttribute("data-state", "connected", {
     timeout: 8000,
   });
   await expectConnected(page);
-  const after = await fake(page);
-  expect(after.joins.length, "the page joined again without a reload").toBe(before.joins.length + 1);
+  expect(await sessionsStarted(), "the page started a new session without a reload").toBeGreaterThan(before);
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
 // issue 36: the measured outages lasted 9-17 s; a backoff that grows to 15 s kept the phone silent
-// long after the network was back. Five failed attempts in a row must still reconnect within 20 s.
-test("a long outage reconnects within seconds of the network coming back (capped backoff)", async ({ page }) => {
-  test.setTimeout(60000);
+// long after the network was back. After many failed attempts the page must still come back within
+// the 4 s cap (plus the session's own start) once the hub is back.
+test("a long outage reconnects within seconds of the hub coming back (capped backoff)", async ({ page }) => {
+  test.setTimeout(90000);
   const seen = watchConsole(page);
   await presetName(page, "Kamera 3");
   await page.goto("/");
   await expectConnected(page);
-  await page.evaluate(() => {
-    window.__fakeJanus.failConnects = 5;
-    window.__fakeJanus.dropConnection();
-  });
+  const outageFrom = seen.length;
+  await hub.stop("SIGKILL");
   const conn = page.locator('[data-role="conn"]');
-  await expect(conn).toHaveAttribute("data-state", "reconnecting");
+  await expect(conn).toHaveAttribute("data-state", "reconnecting", { timeout: 15000 });
+  // 15 s down: 1 + 2 + 4 + 4 + 4 s of failed attempts, the backoff long at its cap.
+  await page.waitForTimeout(15000);
+  hub = await hubCtl.startHub();
   const t0 = Date.now();
-  await expect(conn).toHaveAttribute("data-state", "connected", { timeout: 20000 });
-  expect(Date.now() - t0, "back within 20 s after five failed attempts").toBeLessThan(20000);
-  expect(seen, "browser console must stay completely clean").toEqual([]);
+  await expectConnected(page, 20000);
+  const took = Date.now() - t0;
+  expect(took, `back ${took} ms after the hub (the 4 s cap + ICE + DTLS)`).toBeLessThan(10000);
+  expectCleanOutsideOutage(seen, outageFrom, seen.length);
 });
 
 test("the name is asked once and remembered", async ({ page }) => {
@@ -432,19 +432,20 @@ test("the name is asked once and remembered", async ({ page }) => {
   // The connection does not wait for the name.
   await expectConnected(page);
 
-  await page.locator('[data-role="name"]').fill("Kamera 5");
+  await page.locator('[data-role="name"]').fill("Kamera 9");
   await page.locator('[data-role="name-save"]').click();
   await expect(sheet).toBeHidden();
-  await expect(page.locator('[data-role="name-value"]')).toHaveText("Kamera 5");
-  const f = await fake(page);
-  expect(f.configures.some((c) => c.message.display === "Kamera 5"), "the new name is sent to the room").toBe(true);
+  await expect(page.locator('[data-role="name-value"]')).toHaveText("Kamera 9");
+  await expect.poll(async () => (await hubPhone("Kamera 9") || {}).connected, { message: "the new name reaches the hub" }).toBe(true);
 
   await page.reload();
   await expectConnected(page);
   await expect(sheet).toBeHidden();
-  await expect(page.locator('[data-role="name-value"]')).toHaveText("Kamera 5");
-  const f2 = await fake(page);
-  expect(f2.joins[0].display).toBe("Kamera 5");
+  await expect(page.locator('[data-role="name-value"]')).toHaveText("Kamera 9");
+  // The new session offers with the remembered name (the old one left on pagehide).
+  await expect
+    .poll(async () => (await hubState()).webrtc.phones.filter((p) => p.connected).map((p) => p.display))
+    .toEqual(["Kamera 9"]);
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
@@ -500,6 +501,6 @@ test("when autoplay is blocked, one tap on 'Ťukni pre zvuk' turns the sound on"
   await expect(layer).toBeHidden();
   const paused = await page.evaluate(() => document.querySelector('[data-role="remote-audio"]').paused);
   expect(paused, "the room audio plays after the tap").toBe(false);
-  expectMoving(await meterSamples(page, "meter-in", 3000), "incoming meter after the tap");
+  expectMoving(await withPulsedTone(() => meterSamples(page, "meter-in", 3000)), "incoming meter after the tap");
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });

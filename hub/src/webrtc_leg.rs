@@ -1,5 +1,5 @@
 //! The in-hub WebRTC phone leg's network task (intercom#42, owner decision B 20.11.2026; design
-//! comment 7041415746). The hub itself is the phones' WebRTC endpoint: no Janus, no audiobridge.
+//! comment 7041415746). The hub itself is the phones' WebRTC endpoint: no external media server.
 //!
 //! One tokio task owns ONE UDP socket and every phone's [`str0m::Rtc`] (sans-IO ICE + DTLS +
 //! SRTP). It:
@@ -8,7 +8,7 @@
 //!   the display name, leave);
 //! - demultiplexes each datagram to the phone whose ICE credentials or nominated address accept it
 //!   (`Rtc::accepts`), after the Dante guard (intercom#25) dropped what arrived on the Dante leg;
-//! - decodes each phone's Opus (`janus_codec::RxDecoder`: FEC for the frame right before a packet,
+//! - decodes each phone's Opus (`phone_codec::RxDecoder`: FEC for the frame right before a packet,
 //!   PLC for earlier ones) into that phone's mic ring ([`RoomSlots`]);
 //! - writes the packets the phones-room thread encoded ([`crate::webrtc_room`]) to their phone;
 //! - frees a phone's slot when its ICE disconnects, it never connects, its `Rtc` dies, or it
@@ -41,9 +41,8 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 use tokio::sync::{mpsc, oneshot};
 
 use crate::dante_guard::DanteGuard;
-use crate::janus_codec::RxDecoder;
-use crate::janus_pacing::{IntervalStats, FRAME_48K};
-use crate::janus_rtp::JanusCodec;
+use crate::phone_codec::RxDecoder;
+use crate::phone_pacing::{IntervalStats, FRAME_48K};
 use crate::turn::{refresh_wait_s, TurnMinter, TURN_REFRESH_RETRY_S, TURN_TTL_S};
 use crate::vban_jitter::NetworkFillStats;
 use crate::webrtc_room::{RoomSlots, TxPacket};
@@ -178,7 +177,7 @@ pub struct WebrtcFacet {
     pub room_packets: u64,
     pub room_dropped: u64,
     pub room_encode_errors: u64,
-    /// The phones bus ring the hub-mix thread feeds (the Janus sender's ring, same numbers).
+    /// The phones bus ring the hub-mix thread feeds (`phone_pacing` numbers).
     pub bus_underflows: u64,
     pub bus_overflow_trims: u64,
     pub bus_rate_ppm: f64,
@@ -1296,7 +1295,7 @@ impl NetTask {
                 return Err(SignalError::Unavailable);
             }
         };
-        let decoder = match RxDecoder::new(JanusCodec::Opus) {
+        let decoder = match RxDecoder::new() {
             Ok(d) => d,
             Err(e) => {
                 self.table.free(r.slot, r.generation);

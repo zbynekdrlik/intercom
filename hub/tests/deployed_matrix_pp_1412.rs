@@ -37,7 +37,7 @@ fn strih_pp_matrix_loads_as_the_camera_intercom_without_a_program_out() {
         sliders,
         ["program", "cam1", "cam2", "cam3", "cam4", "cam5", "cam6", "cam7", "telefony", "master"]
     );
-    assert!(m.janus.is_some(), "the phones leg");
+    assert!(m.webrtc_participant().is_some(), "the phones leg");
     assert_eq!(
         m.video.as_ref().map(|v| v.ndi_source_name.as_str()),
         Some("STRIH-PP (interkom)")
@@ -80,7 +80,7 @@ fn assert_program_only(toml: &str, stream: &str) {
         [(src_id, 1, out_id, 1, 0.0), (src_id, 2, out_id, 2, 0.0)],
         "exactly lv1 ch1 -> program_out ch1 and ch2 -> ch2 at unity, nothing else"
     );
-    assert!(m.janus.is_none(), "no Janus phones leg in PP yet");
+    assert!(m.webrtc_participant().is_none(), "no phones leg in PP yet");
     assert!(m.video.is_none(), "no Interkom picture in PP yet");
     assert!(
         m.vban_outputs().is_empty(),

@@ -1,8 +1,9 @@
 //! The phone signalling routes of the in-hub WebRTC leg (intercom#42), merged into the hub's
 //! router next to `crate::http::router`:
 //!
-//! - `GET /api/phone` -> `{"transport": "webrtc" | "janus"}`: the page's transport seam. A hub
-//!   without the webrtc leg says `janus` (the page then behaves exactly as before);
+//! - `GET /api/phone` -> `{"transport": "webrtc"}`, always: the only transport since Janus was
+//!   removed in 1.9.43 (the page no longer asks; kept for a page from before 1.9.43 still open on a
+//!   phone, and for the box checks). A hub without the webrtc leg answers an offer 503;
 //! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (415 not JSON, 429 rate
 //!   limited, 413 too large, 400 bad body / offer, 503 no slot or no webrtc leg);
 //! - `POST /api/phone/<id>/display {display}` -> 204 (415, 404 unknown id);
@@ -33,7 +34,7 @@ use axum::{
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{
     client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body, PhoneId,
-    RateLimiter, RefusalLog, SignalError, MAX_SIGNAL_BODY_BYTES, TRANSPORT_JANUS, TRANSPORT_WEBRTC,
+    RateLimiter, RefusalLog, SignalError, MAX_SIGNAL_BODY_BYTES, TRANSPORT_WEBRTC,
 };
 
 /// The offer route's guards: the per-client rate limit and the refusal log.
@@ -83,11 +84,9 @@ pub fn phone_router(api: PhoneApi) -> Router {
         .with_state(api)
 }
 
-/// The JSON `GET /api/phone` answers.
-pub fn transport_json(webrtc: bool) -> serde_json::Value {
-    serde_json::json!({
-        "transport": if webrtc { TRANSPORT_WEBRTC } else { TRANSPORT_JANUS }
-    })
+/// The JSON `GET /api/phone` answers: always the in-hub WebRTC leg.
+pub fn transport_json() -> serde_json::Value {
+    serde_json::json!({ "transport": TRANSPORT_WEBRTC })
 }
 
 fn refused(e: SignalError) -> Response {
@@ -100,10 +99,10 @@ fn refused(e: SignalError) -> Response {
         .into_response()
 }
 
-async fn transport(State(api): State<PhoneApi>) -> Response {
+async fn transport() -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(transport_json(api.leg.is_some())),
+        Json(transport_json()),
     )
         .into_response()
 }

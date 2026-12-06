@@ -1,7 +1,7 @@
 //! The hub's non-Dante services stay off the Dante leg (intercom#25, dstack two-networks.md §4).
 //!
 //! The hub is both a Dante device (dlink, bound to the Dante address by dstack) and a LAN service:
-//! the HTTP/PWA, the VBAN socket and the Janus RTP socket. dstack's ruling (intercom#25, option B):
+//! the HTTP/PWA, the VBAN socket and the WebRTC socket(s). dstack's ruling (intercom#25, option B):
 //! those keep listening on all addresses and drop at once whatever arrives on the Dante leg, so a
 //! LAN address that changes needs no rebind.
 //!
@@ -13,7 +13,7 @@
 //!   subnet is not in a public repo.
 //!
 //! [`DanteGuard`] is the one place that decides; the TCP accept loop ([`crate::http_serve`]), the
-//! VBAN and Janus RTP receive loops ([`crate::pktinfo`]) and the NDI discovery ask it. A refusal is
+//! VBAN and WebRTC receive loops ([`crate::pktinfo`]) and the NDI discovery ask it. A refusal is
 //! counted per port and warned once per port (§4: the PC's layout is only the second line of
 //! defence, so a refusal means that line was not there).
 
@@ -362,7 +362,7 @@ impl DanteGuard {
             ifindex = ?now.ifindex,
             addrs = ?now.iface_addrs,
             nets = %format_nets(&now.nets),
-            "dante-guard: the HTTP, VBAN and Janus RTP sockets refuse traffic on the Dante leg"
+            "dante-guard: the HTTP, VBAN and WebRTC sockets refuse traffic on the Dante leg"
         );
     }
 }
@@ -464,8 +464,8 @@ fn iface_ipv4s(name: &str) -> Vec<(Ipv4Addr, Ipv4Net)> {
     found
 }
 
-/// Refuse a configured listen address inside the Dante leg: whatever the hub binds (and tells
-/// Janus, for the RTP bind) must never be a Dante address (§4).
+/// Refuse a configured listen address inside the Dante leg: whatever the hub binds (and offers
+/// the phones, for the WebRTC bind) must never be a Dante address (§4).
 ///
 /// While the guard is active the bind must be IPv4: only an IPv4 socket's datagrams carry the
 /// ingress interface, and native IPv6 traffic on the Dante iface could not be told apart.

@@ -1,7 +1,7 @@
 //! The hub embeds + serves the Interkom phone PWA (issue 1345 M3b). The M1 `/` plain-text index is
 //! replaced by the installable PWA index; the hub gains the static asset routes
-//! (`/app.js`, `/style.css`, `/janus.js`, `/manifest.webmanifest`, `/sw.js`, the icons, the
-//! favicon) while keeping `/api/version` / `/api/state` / `/ws` byte-identical.
+//! (`/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, the icons, the favicon; the vendored
+//! `/janus.js` went with Janus in 1.9.43) while keeping `/api/version` / `/api/state` / `/ws` byte-identical.
 //!
 //! These unit tests pin the embedded asset payloads + their Content-Types WITHOUT standing up an
 //! HTTP server — the same pure-`*_asset()` model bkshading uses (`service/tests/service.rs`) — so a
@@ -92,28 +92,24 @@ fn index_is_the_pwa_and_injects_the_version() {
         "the Interkom picture <img> is present"
     );
     assert!(
-        html.contains("/janus.js"),
-        "the vendored janus.js is loaded"
+        !html.to_lowercase().contains("janus"),
+        "nothing of the removed Janus path is loaded"
     );
 }
 
 #[test]
-fn app_and_janus_assets_are_served_with_js_type() {
+fn app_asset_is_served_with_js_type_and_talks_to_the_hubs_own_leg() {
     let app = http::app_js_asset();
-    assert!(app.contains("audiobridge"), "app.js drives the audiobridge");
     assert!(
-        app.contains("/janus"),
-        "app.js uses the path-relative /janus WS endpoint"
+        app.contains("\"/api/phone/offer\""),
+        "app.js offers to the hub's own WebRTC leg"
     );
-    assert!(app.contains("muted: true"), "app.js joins muted");
-    // The vendored library keeps its MIT header.
     assert!(
-        http::janus_js_asset().contains("The MIT License"),
-        "vendored janus.js keeps its MIT licence header"
+        !app.contains("janus.plugin.audiobridge") && !app.contains("new Janus("),
+        "the Janus path is gone from app.js"
     );
     assert_eq!(http::APP_JS_CONTENT_TYPE, "text/javascript; charset=utf-8");
     assert_eq!(http::STYLE_CSS_CONTENT_TYPE, "text/css; charset=utf-8");
-    assert_eq!(http::JS_CONTENT_TYPE, "text/javascript; charset=utf-8");
 }
 
 #[test]
