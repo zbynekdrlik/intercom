@@ -393,9 +393,11 @@ test("a connected phone stays awake; a lost session turns the screen red and sou
   await expect(lost).toBeHidden();
   const outageFrom = seen.length;
   await hub.stop("SIGKILL");
-  await expect(lost, "the loss is shown full screen").toBeVisible({ timeout: 15000 });
+  await expect(lost, "the loss is shown full screen").toBeVisible({ timeout: 25000 });
   await expect(body, "and sounded").toHaveAttribute("data-lost-alarms", "1");
   await expect(body, "the OS is told nothing plays").toHaveAttribute("data-media-session", "paused");
+  await expect(body, "a lost session never keeps the phone awake").toHaveAttribute("data-wake-lock", "off");
+  expect(await page.evaluate(() => window.__wake.live.every((l) => l.released))).toBe(true);
   // A tap on the red layer tries at once (the hub is still down: it stays red, one alarm only).
   await lost.click();
   await page.waitForTimeout(2000);
@@ -407,6 +409,15 @@ test("a connected phone stays awake; a lost session turns the screen red and sou
   const outageTo = seen.length;
   await expect(lost, "back: the red layer goes away by itself").toBeHidden();
   await expect(body).toHaveAttribute("data-media-session", "playing");
+  await expect(body, "connected again: awake again").toHaveAttribute("data-wake-lock", "on");
+
+  // Review of PR #61: a loss the page heals by itself (here a rebuild against a live hub, like
+  // the ICE grace or a return to the page) never flashes red and never sounds.
+  await page.evaluate(() => scheduleReconnect());
+  await expectConnected(page);
+  await page.waitForTimeout(9000); // past LOST_LAYER_DELAY_MS
+  await expect(lost).toBeHidden();
+  await expect(body, "no second alarm").toHaveAttribute("data-lost-alarms", "1");
 
   const outside = [...seen.slice(0, outageFrom), ...seen.slice(outageTo)];
   expect(outside, "browser console must stay clean outside the outage").toEqual([]);

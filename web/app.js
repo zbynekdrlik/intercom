@@ -207,7 +207,10 @@ function setConn(state, detail) {
 let wakeLock = null;
 let wakeLockPending = false;
 let lostLayerTimer = null;
-const LOST_LAYER_DELAY_MS = 1500; // a quick rebuild (the ICE grace, a replace) never flashes red
+// Longer than the ICE grace (ICE_GRACE_MS, 5 s) plus a normal native rebuild (transport, ICE
+// gathering up to 3 s with the TURN servers, the offer, ICE + DTLS): a loss the page heals by itself
+// in that time never flashes red or sounds; only one that lasts does (review of PR #61).
+const LOST_LAYER_DELAY_MS = 8000;
 function wantWakeLock() {
   return connEl.dataset.state === "connected" && document.visibilityState === "visible";
 }
@@ -219,6 +222,11 @@ function acquireWakeLock() {
     .request("screen")
     .then((lock) => {
       wakeLockPending = false;
+      if (!wantWakeLock()) {
+        // the session dropped (or the page went away) while the request was out
+        lock.release().catch(() => {});
+        return;
+      }
       wakeLock = lock;
       document.body.dataset.wakeLock = "on";
       lock.addEventListener("release", () => {
@@ -233,12 +241,34 @@ function acquireWakeLock() {
       document.body.dataset.wakeLock = "refused";
     });
 }
+function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  if (lock) lock.release().catch(() => {});
+  document.body.dataset.wakeLock = "off";
+}
+let mediaSessionWired = false;
 function setMediaSession(playing) {
   const ms = navigator.mediaSession;
   if (!ms) return;
   try {
-    if (playing && typeof window.MediaMetadata === "function" && !ms.metadata) {
+    if (playing && typeof window.MediaMetadata === "function") {
+      // set on every connect, so a rename reaches the lock screen too
       ms.metadata = new window.MediaMetadata({ title: "Interkom", artist: displayName() || "Kameraman" });
+    }
+    if (!mediaSessionWired && typeof ms.setActionHandler === "function") {
+      mediaSessionWired = true;
+      // The lock screen's pause would silence the intercom while the session still looks fine:
+      // pause and stop just keep playing.
+      for (const action of ["pause", "stop"]) {
+        try {
+          ms.setActionHandler(action, () => {
+            if (remoteAudio.srcObject) playRemote();
+          });
+        } catch (e) {
+          // an action this browser does not know
+        }
+      }
     }
     ms.playbackState = playing ? "playing" : "paused";
   } catch (e) {
@@ -279,6 +309,7 @@ function onConnChange(was, state) {
     return;
   }
   setMediaSession(false);
+  releaseWakeLock(); // held only while connected: a dead page never keeps the phone awake
   if (was === "connected" && !lostLayerTimer) {
     lostLayerTimer = setTimeout(() => {
       lostLayerTimer = null;
