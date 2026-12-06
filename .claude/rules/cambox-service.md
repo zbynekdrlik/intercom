@@ -56,6 +56,12 @@ value with it first.
 - **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
   minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides
   about added latency before any install.
+- **Local tests build the hub** (`tests/hub_learning.rs` dev-depends on it), so `cargo test -p
+  intercom-cambox` in a fresh worktree needs `cd ui && trunk build --release` first.
+- **Reading a camera's card (read-only, fleet `linux-camN`, `Shell`):** `/proc/asound/card0/pcm0p/sub0/status`
+  (`delay`, `hw_ptr`, `appl_ptr`: delay minus the ring is what sits in USB URBs),
+  `.../hw_params`, `/proc/asound/card0/stream0` (playback ADAPTIVE, capture ASYNC on the CSCTEK
+  card). A 300-read loop with `sleep 0.0017` gives the lead's spread (cam7 7.12.2026: 256..768).
 - Not tested here: a real card, a headset, CPU use on a camera, lost picture frames, the unit on a
   read-only root, and a hub address that does not answer ARP (unprivileged network namespaces are
   blocked on dev1).
