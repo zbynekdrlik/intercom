@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 use crate::card::{Capture, Card, Playback};
 use crate::config::Config;
 use crate::hub::HubLink;
+use crate::lead::{self, LeadPlan, PlaybackLead, LEAD_MARGIN_FRAMES};
+use crate::levels::peak;
 use crate::mute::Mute;
 use crate::playback_stall::{
     PlaybackObservation, PlaybackStallDetector, PlaybackVerdict, ReopenBudget, StallReason,
@@ -60,6 +62,12 @@ pub struct AudioStats {
     pub playback_underruns: AtomicU64,
     pub reopens: AtomicU64,
     pub reopens_refused: AtomicU64,
+    /// Writes the card took only part of.
+    pub short_writes: AtomicU64,
+    /// What [`PlaybackLead`] did: silence in front of a block, one frame dropped, one repeated.
+    pub lead_primes: AtomicU64,
+    pub lead_trims: AtomicU64,
+    pub lead_pads: AtomicU64,
     /// The highest sample written since the status last took it.
     pub output_peak: AtomicU32,
     /// `snd_pcm_delay` at the last check, plus one. 0 = not measured.
@@ -173,6 +181,8 @@ fn run_once<C: Card>(
         stall: stall_detector(&playback),
         heal,
         window: Window::start(shared),
+        lead: PlaybackLead::default(),
+        frames: Vec::with_capacity((BLOCK_FRAMES + LEAD_MARGIN_FRAMES as usize + 1) * 2),
     };
     let result = run.play(capture, playback, || receiver.is_running());
     if let Err(error) = &result {
@@ -194,6 +204,9 @@ struct Run<'a, C: Card> {
     stall: PlaybackStallDetector,
     heal: &'a mut Heal,
     window: Window,
+    lead: PlaybackLead,
+    /// What one write hands the card: the block as [`PlaybackLead`] shaped it.
+    frames: Vec<i16>,
 }
 
 /// What one stall check compares.
@@ -285,12 +298,24 @@ impl<C: Card> Run<'_, C> {
         let audio = &self.shared.audio;
         let mut reopen = None;
         let mut write_failed = false;
-        match playback.write(block) {
-            Ok(frames) => {
-                self.window.written += frames as u64;
-                add(&audio.written_frames, frames as u64);
-                let peak = block.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-                audio.output_peak.fetch_max(peak.into(), Ordering::Relaxed);
+        let plan = self.lead.plan(playback.delay());
+        match plan {
+            LeadPlan::Keep => {}
+            LeadPlan::Prime(_) => add(&audio.lead_primes, 1),
+            LeadPlan::Trim => add(&audio.lead_trims, 1),
+            LeadPlan::Pad => add(&audio.lead_pads, 1),
+        }
+        let frames = lead::apply(plan, block, &mut self.frames);
+        match playback.write(frames) {
+            Ok(written) => {
+                self.window.written += written as u64;
+                add(&audio.written_frames, written as u64);
+                if written < frames.len() / 2 {
+                    add(&audio.short_writes, 1);
+                }
+                audio
+                    .output_peak
+                    .fetch_max(peak(block).into(), Ordering::Relaxed);
             }
             Err(e) => {
                 if e.errno == libc::EPIPE {
@@ -330,6 +355,7 @@ impl<C: Card> Run<'_, C> {
             .map_err(|e| format!("cannot open the playback again: {}", e.text))?;
         self.stall = stall_detector(&fresh);
         self.window = Window::start(self.shared);
+        self.lead.restart();
         Ok(fresh)
     }
 
@@ -433,6 +459,10 @@ mod tests {
         no_samples: bool,
         last_block: Vec<i16>,
         blocks: usize,
+        /// `snd_pcm_delay`; `None` = the lead's margin, so the blocks go as they are.
+        delay: Option<i64>,
+        /// Frames the card takes per write, when fewer than given.
+        takes: Option<usize>,
     }
 
     type State = Arc<Mutex<Fake>>;
@@ -505,7 +535,7 @@ mod tests {
             let mut fake = self.state.lock().unwrap();
             fake.last_block = samples.to_vec();
             fake.blocks += 1;
-            Ok(samples.len() / 2)
+            Ok(fake.takes.unwrap_or(samples.len() / 2))
         }
 
         fn recover(&mut self, _errno: i32) -> bool {
@@ -513,7 +543,8 @@ mod tests {
         }
 
         fn delay(&self) -> Option<i64> {
-            Some(512)
+            let delay = self.state.lock().unwrap().delay;
+            Some(delay.unwrap_or(LEAD_MARGIN_FRAMES))
         }
 
         fn identity(&self) -> Option<CardIdentity> {
@@ -876,7 +907,7 @@ mod tests {
                 .audio
                 .playback_queue_plus_one
                 .load(Ordering::Relaxed),
-            513
+            LEAD_MARGIN_FRAMES as u64 + 1
         );
         rig.unmute();
         rig.card.change(|fake| {
@@ -888,5 +919,44 @@ mod tests {
             error.is_some_and(|e| e.contains("playback again"))
         });
         assert!(rig.shared.mute.is_muted());
+    }
+
+    /// intercom#55: the playback is written just ahead of the card, whatever the start left.
+    #[test]
+    fn the_lead_primes_a_stopped_playback_and_trims_a_deep_one() {
+        let mut rig = Rig::new(12);
+        rig.card.change(|fake| fake.delay = Some(0));
+        rig.start();
+        rig.running();
+        let audio = &rig.shared.audio;
+        until("a stopped playback is primed", || {
+            audio.lead_primes.load(Ordering::Relaxed) > 0
+        });
+        let primed = (BLOCK_FRAMES + LEAD_MARGIN_FRAMES as usize) * 2;
+        until("with the margin of silence in front", || {
+            rig.card.0.lock().unwrap().last_block.len() == primed
+        });
+        rig.card.change(|fake| fake.delay = Some(576));
+        until("a deep lead loses one frame a block", || {
+            rig.card.0.lock().unwrap().last_block.len() == (BLOCK_FRAMES - 1) * 2
+        });
+        assert!(audio.lead_trims.load(Ordering::Relaxed) > 0);
+        rig.card.change(|fake| fake.delay = Some(40));
+        until("a shallow one gains one", || {
+            rig.card.0.lock().unwrap().last_block.len() == (BLOCK_FRAMES + 1) * 2
+        });
+        assert!(audio.lead_pads.load(Ordering::Relaxed) > 0);
+        rig.card.change(|fake| {
+            fake.delay = None;
+            fake.takes = Some(100);
+        });
+        until("a short write is counted", || {
+            audio.short_writes.load(Ordering::Relaxed) > 0
+        });
+        assert_eq!(
+            audio.reopens.load(Ordering::Relaxed),
+            0,
+            "none of it is a fault"
+        );
     }
 }

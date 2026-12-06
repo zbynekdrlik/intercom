@@ -35,6 +35,21 @@ value with it first.
   result from the rule, never from this code's output. Any loss re-opens ALL devices.
 - **Fake card:** `tests/support/fake_card.rs` runs the real service in a child process; locked files
   stand in for the PCMs. It is never packaged. Release times from it are not a real card's.
+- **Played levels and the headset path (intercom#59, #53, `levels.rs`).** The receiver keeps the
+  return audio's peak in `HubLink` (`take_received_peak`), the audio loop the written peak and the
+  counters (atomics, plain arithmetic). The monitor thread's `StatusBuilder` feeds one `Second` a
+  snapshot to `HeadsetWatch` and logs what `take_log` returns, off the audio thread. Thresholds are
+  constants there: fed > -50 dBFS (the hub's pip is -30 every 10 s), silent <= -90, more than 3 s,
+  no_feed after 12 s, starved < 99 %. `healthy` is NOT changed by them (camera-box's contract).
+- **The playback lead (intercom#55, `lead.rs`).** Sidetone latency = `snd_pcm_delay` after the
+  write + the 1 ms capture packet (the capture period cancels out). `PlaybackLead` holds the lowest
+  of 8 pre-write delays at 128 +- 32 frames, one frame dropped / repeated per block, and primes a
+  stopped stream with 128 frames of silence. The USB delay estimate reads up to 48 frames high
+  (`snd_usb_pcm_delay` counts played frames per 1 ms USB frame), so the true margin is ~80..128.
+  cam7's in-program intercom (same 256/1024 settings) read 256..768, median 576, and the slow
+  capture clock drains an unheld lead into underruns. `cargo test -p intercom-cambox --test
+  sidetone_bench -- --nocapture`: 9.0 ms after, 11.7..17 before, a late wake-up up to 2.1 ms
+  covered. Fake cards return the margin as their delay, so blocks pass unchanged.
 - **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
   minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides
   about added latency before any install.

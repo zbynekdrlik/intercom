@@ -14,6 +14,8 @@ use crate::button_reader::{ButtonShared, ButtonStatus};
 use crate::config::Config;
 use crate::gate::GateState;
 use crate::hub::{active, HubView};
+use crate::lead::LEAD_MARGIN_FRAMES;
+use crate::levels::{self, dbfs, HeadsetWatch, Second, Window};
 use crate::mute::Cause;
 use crate::return_queue::TARGET_FRAMES;
 use crate::sender::lock;
@@ -26,9 +28,6 @@ pub const COMMIT: &str = env!("INTERCOM_GIT_COMMIT");
 /// How often a snapshot is made, and when an old one means the status itself is broken.
 pub const SNAPSHOT_EVERY: Duration = Duration::from_secs(1);
 const SNAPSHOT_OLD: Duration = Duration::from_secs(5);
-
-/// The quietest level shown.
-const FLOOR_DBFS: f64 = -120.0;
 
 /// A measured value, or `null` and why there is none.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -75,6 +74,35 @@ pub struct CardView {
     pub playback_underruns: u64,
     pub playback_reopens: u64,
     pub playback_reopens_refused: u64,
+    /// Writes the card took only part of.
+    pub short_writes: u64,
+    /// The playback lead held just before each write (`snd_pcm_delay`, the ring and the USB
+    /// URBs). The sidetone plays this plus one block after it was captured.
+    pub playback_lead_target_frames: i64,
+    /// Silence put in front of a block because the playback was not playing (a start, an underrun).
+    pub playback_lead_primes: u64,
+    /// One frame dropped (the lead was too deep) or repeated (too shallow).
+    pub playback_lead_trims: u64,
+    pub playback_lead_pads: u64,
+}
+
+/// A line for the journal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogLine {
+    /// A warning (something went bad), else an info line.
+    pub warn: bool,
+    pub text: String,
+}
+
+/// What the headset path played (intercom#59). Levels only, never audio.
+#[derive(Debug, Clone, Serialize)]
+pub struct LevelsView {
+    /// The peak of the hub's return audio as it arrived in the last second, before the queue.
+    pub received_peak_dbfs: Measured<f64>,
+    /// The peak of what was written to the card in the last second (the mix).
+    pub written_peak_dbfs: Measured<f64>,
+    /// The last finished 10 s window; the journal has one line for each.
+    pub last_10s: Measured<Window>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -146,6 +174,12 @@ pub struct Status {
     pub return_target_frames: usize,
     pub return_target_ms: f64,
     pub hub: HubStatus,
+    /// `ok`, `silent_while_fed` (return audio arrives above -50 dBFS but the card was written
+    /// silence for more than 3 s) or `no_feed` (nothing above -50 dBFS for 12 s).
+    pub headset_path: &'static str,
+    /// The card took fewer than 99 % of a second's frames in its last measured second.
+    pub playback_starved: bool,
+    pub levels: LevelsView,
     /// Other senders of our stream name. They are never played and never get the mic.
     pub unconfigured_sources: Vec<UnconfiguredView>,
     pub unconfigured_packets: u64,
@@ -159,6 +193,8 @@ struct Previous {
     captured: u64,
     written: u64,
     played: (u64, u64),
+    underruns: u64,
+    short_writes: u64,
     /// Mic packets sent and return packets received.
     hub: (u64, u64),
 }
@@ -170,6 +206,10 @@ pub struct StatusBuilder {
     started: Instant,
     started_unix_s: u64,
     previous: Option<Previous>,
+    watch: HeadsetWatch,
+    last_window: Option<Window>,
+    /// What to log, taken by [`StatusBuilder::take_log`].
+    log: Vec<LogLine>,
 }
 
 fn run_id(started_unix_s: u64) -> String {
@@ -218,18 +258,22 @@ impl StatusBuilder {
             started: Instant::now(),
             started_unix_s,
             previous: None,
+            watch: HeadsetWatch::default(),
+            last_window: None,
+            log: Vec::new(),
         }
     }
 
     pub fn build(&mut self, shared: &Shared, button: &ButtonShared, now: Instant) -> Status {
         let (muted, reason) = shared.mute.status();
-        let (v, unconfigured, unconfigured_packets, foreign_packets) = {
+        let (v, unconfigured, unconfigured_packets, foreign_packets, received_peak) = {
             let mut hub = lock(&shared.hub);
             (
                 hub.view(now),
                 hub.unconfigured().to_vec(),
                 hub.unconfigured_packets(),
                 hub.foreign_packets(),
+                hub.take_received_peak(),
             )
         };
         let load = |counter: &std::sync::atomic::AtomicU64| counter.load(Ordering::Relaxed);
@@ -239,6 +283,8 @@ impl StatusBuilder {
             captured: load(&audio.captured_frames),
             written: load(&audio.written_frames),
             played: (load(&audio.played_frames), load(&audio.played_ns)),
+            underruns: load(&audio.playback_underruns),
+            short_writes: load(&audio.short_writes),
             hub: (v.tx.audio + v.tx.zeros, v.rx.packets),
         };
         let previous = self.previous.take();
@@ -314,7 +360,7 @@ impl StatusBuilder {
             .is_some_and(|p| current.written > p.written);
         // Always taken, so a later second never shows an older peak.
         let peak = audio.output_peak.swap(0, Ordering::Relaxed);
-        let level = (f64::from(peak) / 32_768.0).log10() * 20.0;
+        let written_dbfs = wrote.then(|| dbfs(peak));
         let played = previous.as_ref().and_then(|p| {
             let ns = current.played.1.saturating_sub(p.played.1);
             let frames = current.played.0.saturating_sub(p.played.0);
@@ -333,7 +379,7 @@ impl StatusBuilder {
             playback_rate_hz: Measured::new(played, "no whole check since the card was opened"),
             playback_queue_frames: Measured::new(queue.filter(|_| running), not_running),
             output_level_dbfs: Measured::new(
-                wrote.then(|| one_decimal(level.max(FLOOR_DBFS))),
+                written_dbfs,
                 "nothing was written to the card in the last second",
             ),
             output_level_note:
@@ -342,6 +388,48 @@ impl StatusBuilder {
             playback_underruns: load(&audio.playback_underruns),
             playback_reopens: load(&audio.reopens),
             playback_reopens_refused: load(&audio.reopens_refused),
+            short_writes: current.short_writes,
+            playback_lead_target_frames: LEAD_MARGIN_FRAMES,
+            playback_lead_primes: load(&audio.lead_primes),
+            playback_lead_trims: load(&audio.lead_trims),
+            playback_lead_pads: load(&audio.lead_pads),
+        };
+
+        let received_dbfs = received_peak.map(|p| dbfs(p.into()));
+        let delta = |count: fn(&Previous) -> u64| {
+            previous
+                .as_ref()
+                .map_or(0, |p| count(&current).saturating_sub(count(p)))
+        };
+        let second = Second {
+            received_dbfs,
+            written_dbfs,
+            consumed_per_s: played,
+            underruns: delta(|p| p.underruns),
+            short_writes: delta(|p| p.short_writes),
+        };
+        let (events, window) = self.watch.observe(&second);
+        self.log.extend(events.iter().map(|event| LogLine {
+            warn: event.is_warning(),
+            text: levels::event_line(event),
+        }));
+        if let Some(window) = window {
+            self.log.push(LogLine {
+                warn: false,
+                text: window.line(),
+            });
+            self.last_window = Some(window);
+        }
+        let levels = LevelsView {
+            received_peak_dbfs: Measured::new(
+                received_dbfs,
+                "no return packet from the hub in the last second",
+            ),
+            written_peak_dbfs: Measured::new(
+                written_dbfs,
+                "nothing was written to the card in the last second",
+            ),
+            last_10s: Measured::new(self.last_window, "no whole 10 s window yet"),
         };
 
         let unconfigured_sources: Vec<UnconfiguredView> = unconfigured
@@ -379,10 +467,19 @@ impl StatusBuilder {
             return_target_frames: TARGET_FRAMES,
             return_target_ms: TARGET_FRAMES as f64 * 1000.0 / f64::from(SAMPLE_RATE),
             hub,
+            headset_path: self.watch.path().code(),
+            playback_starved: self.watch.starved(),
+            levels,
             unconfigured_sources,
             unconfigured_packets,
             foreign_packets,
         }
+    }
+
+    /// The headset path's changes and the 10 s level lines since the last call. The monitor logs
+    /// them, off the audio thread.
+    pub fn take_log(&mut self) -> Vec<LogLine> {
+        std::mem::take(&mut self.log)
     }
 }
 
@@ -563,7 +660,10 @@ mod tests {
             .written_frames
             .fetch_add(1, Ordering::Relaxed);
         let t3 = t0 + Duration::from_secs(3);
-        assert_eq!(f.build(t3).card.output_level_dbfs.value, Some(FLOOR_DBFS));
+        assert_eq!(
+            f.build(t3).card.output_level_dbfs.value,
+            Some(levels::FLOOR_DBFS)
+        );
         let t4 = t0 + Duration::from_secs(4);
         assert_eq!(f.build(t4).card.output_level_dbfs.value, None);
     }
@@ -721,6 +821,10 @@ mod tests {
         f.receive(A, 0..8, now);
         f.receive(Ipv4Addr::new(127, 58, 0, 9), 0..1, now);
         lock(&f.shared.hub).receive(A, &[0; 3], now);
+        // A whole 10 s window, so `levels.last_10s` has its fields.
+        for _ in 1..levels::WINDOW_SECONDS {
+            f.build(now);
+        }
         let built = serde_json::to_value(f.build(now)).unwrap();
         let sample: serde_json::Value =
             serde_json::from_str(include_str!("../status-sample.json")).unwrap();
@@ -733,6 +837,75 @@ mod tests {
         let got: std::collections::BTreeSet<_> = got.into_iter().filter(fixed).collect();
         assert_eq!(want, got);
         assert_eq!(sample["schema_version"], SCHEMA_VERSION);
+    }
+
+    /// intercom#59 + #53 through the real builder: the levels, the path and the starved flag, with
+    /// one log line per change and one per 10 s.
+    #[test]
+    fn the_levels_the_headset_path_and_starved_come_from_each_second() {
+        let t0 = Instant::now();
+        let mut f = Fixture::new();
+        f.shared.set_running_for_tests();
+        let second = |f: &mut Fixture, n: u64, written_peak: u32, consumed: u64| {
+            let at = t0 + Duration::from_secs(n);
+            let first = (n * 200) as u32;
+            for n in first..first + 188 {
+                lock(&f.shared.hub).receive(A, &return_packet("cam7", n, 1000), at);
+            }
+            let audio = &f.shared.audio;
+            audio.written_frames.fetch_add(48_000, Ordering::Relaxed);
+            audio.output_peak.store(written_peak, Ordering::Relaxed);
+            audio.played_frames.fetch_add(consumed, Ordering::Relaxed);
+            audio.played_ns.fetch_add(1_000_000_000, Ordering::Relaxed);
+            f.build(at)
+        };
+        f.build(t0);
+        let status = second(&mut f, 1, 16_384, 48_000);
+        assert_eq!(status.levels.received_peak_dbfs.value, Some(-30.3));
+        assert_eq!(status.levels.written_peak_dbfs.value, Some(-6.0));
+        assert_eq!(
+            (status.headset_path, status.playback_starved),
+            ("ok", false)
+        );
+        assert!(status.levels.last_10s.value.is_none());
+        assert_eq!(f.builder.take_log(), []);
+        // The hub keeps sending, the card is written silence.
+        for n in 2..=4 {
+            assert_eq!(second(&mut f, n, 0, 48_000).headset_path, "ok");
+        }
+        let status = second(&mut f, 5, 0, 48_000);
+        assert_eq!(status.headset_path, "silent_while_fed");
+        let log = f.builder.take_log();
+        assert_eq!(log.len(), 1);
+        assert!(
+            log[0].warn && log[0].text.contains("silent while fed"),
+            "{log:?}"
+        );
+        let status = second(&mut f, 6, 16_384, 47_000);
+        assert_eq!((status.headset_path, status.playback_starved), ("ok", true));
+        let log = f.builder.take_log();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(!log[0].warn && log[0].text.contains("plays again"));
+        assert!(log[1].warn && log[1].text.contains("47000.0 of 48000"));
+        for n in 7..=9 {
+            second(&mut f, n, 16_384, 48_000);
+        }
+        // The tenth snapshot (the first one at t0 counts) ends the window.
+        let log = f.builder.take_log();
+        assert_eq!(log.len(), 2, "{log:?}");
+        assert!(!log[0].warn && log[0].text.contains("no longer starved"));
+        assert!(!log[1].warn && log[1].text.starts_with("levels 10 s: "));
+        let status = second(&mut f, 10, 16_384, 48_000);
+        let window = status.levels.last_10s.value.unwrap();
+        assert_eq!(window.seconds, 10);
+        assert_eq!(window.silent_while_fed_seconds, 1);
+        assert_eq!(window.starved_seconds, 1);
+        assert_eq!(window.consumed_frames_per_s.min, Some(47_000.0));
+        assert_eq!(f.builder.take_log(), []);
+        // No packet in a second: the received level is not measured.
+        let status = f.build(t0 + Duration::from_secs(11));
+        assert_eq!(status.levels.received_peak_dbfs.value, None);
+        assert!(status.levels.received_peak_dbfs.reason.is_some());
     }
 
     #[test]

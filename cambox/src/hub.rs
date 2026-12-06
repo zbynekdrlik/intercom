@@ -15,6 +15,7 @@ use intercom_audio::vban_jitter::NetworkFillStats;
 
 use crate::config::{usable_hub_address, HubTarget};
 use crate::gate::{GateState, MicAudio, PayloadKind, ReturnGate};
+use crate::levels::peak;
 use crate::return_queue::{CardClock, ReturnQueue, BLOCK_FRAMES};
 use crate::wire::{has_name, mic_packet, name_field, parse_return, NameField, Reject};
 
@@ -111,6 +112,10 @@ pub struct HubLink {
     unconfigured_packets: u64,
     foreign_packets: u64,
     clock: CardClock,
+    /// The highest sample of the hub's return audio as it arrived, since the status took it.
+    received_peak: u16,
+    /// Return packets since the status took the peak.
+    received_since_peak: u64,
 }
 
 impl HubLink {
@@ -136,6 +141,8 @@ impl HubLink {
             unconfigured_packets: 0,
             foreign_packets: 0,
             clock: CardClock::default(),
+            received_peak: 0,
+            received_since_peak: 0,
         }
     }
 
@@ -211,6 +218,9 @@ impl HubLink {
         // The counter only matters to the gate: a restarted hub is heard at once, as before.
         self.rx.packets += 1;
         self.rx.last = Some(now);
+        // Before the queue: what the hub sent, whatever the queue makes of it (intercom#59).
+        self.received_peak = self.received_peak.max(peak(&packet.samples));
+        self.received_since_peak += 1;
         let card_s = self.clock.seconds(now);
         self.queue.push(&packet.samples, card_s, now);
         None
@@ -306,6 +316,12 @@ impl HubLink {
 
     // --- status --------------------------------------------------------------------------------
 
+    /// The peak of the return audio that arrived since the last call; `None` = no packet came.
+    pub fn take_received_peak(&mut self) -> Option<u16> {
+        let peak = std::mem::take(&mut self.received_peak);
+        (std::mem::take(&mut self.received_since_peak) > 0).then_some(peak)
+    }
+
     /// Return packets in the right format since the start.
     pub fn received_total(&self) -> u64 {
         self.rx.packets
@@ -390,6 +406,29 @@ mod tests {
         for n in first..first + 8 {
             hub.receive(ip, &return_packet("cam7", n, 100), now);
         }
+    }
+
+    /// intercom#59: the return audio's peak as it arrives, only from the hub, taken once.
+    #[test]
+    fn the_received_peak_is_the_hubs_return_audio_before_the_queue() {
+        let now = Instant::now();
+        let mut hub = hub();
+        assert_eq!(hub.take_received_peak(), None, "no packet: not measured");
+        let mut samples = [-20i16; crate::wire::RETURN_SAMPLES];
+        samples[7] = -9000;
+        hub.receive(A, &crate::wire::return_packet_of("cam7", 0, &samples), now);
+        hub.receive(A, &return_packet("cam7", 1, 300), now);
+        // Neither another sender nor a wrong packet counts.
+        hub.receive(B, &return_packet("cam7", 0, i16::MAX), now);
+        hub.receive(A, &return_packet("cam8", 2, i16::MAX), now);
+        assert_eq!(hub.take_received_peak(), Some(9000));
+        assert_eq!(hub.take_received_peak(), None, "taken");
+        hub.receive(A, &return_packet("cam7", 3, 0), now);
+        assert_eq!(
+            hub.take_received_peak(),
+            Some(0),
+            "silence arrived: measured"
+        );
     }
 
     #[test]
