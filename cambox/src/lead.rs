@@ -49,8 +49,11 @@ pub const LEAD_P_PPM_PER_FRAME: f64 = 4.0;
 /// The integral part, in ppm per frame and second: it takes up a clock offset, so the lead keeps
 /// no lasting error (about 40 s).
 pub const LEAD_I_PPM_PER_FRAME_S: f64 = 0.1;
-/// The ratio's limit.
-pub const LEAD_MAX_PPM: f64 = 500.0;
+/// The ratio's limit: the resampler's own (cam1's headset ADC ran +540 ppm against the hub).
+pub const LEAD_MAX_PPM: f64 = asrc::ASRC_MAX_PPM;
+/// The integral only learns while the 1 s mean is this close to its goal: a stalled card (the ring
+/// full until the stall detector opens it again) or a deep start must not wind it up.
+pub const LEAD_I_WINDOW_FRAMES: f64 = 300.0;
 
 /// What goes in front of the next write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,7 +108,10 @@ impl PlaybackLead {
             let err = self.sum / f64::from(self.count) - goal;
             self.restart();
             let lim = LEAD_MAX_PPM;
-            self.integral_ppm = (self.integral_ppm + err * LEAD_I_PPM_PER_FRAME_S).clamp(-lim, lim);
+            if err.abs() <= LEAD_I_WINDOW_FRAMES {
+                self.integral_ppm =
+                    (self.integral_ppm + err * LEAD_I_PPM_PER_FRAME_S).clamp(-lim, lim);
+            }
             self.ppm = (self.integral_ppm + err * LEAD_P_PPM_PER_FRAME).clamp(-lim, lim);
         }
         LeadPlan::Keep
@@ -244,14 +250,31 @@ mod tests {
             "{}",
             lead.rate_ppm()
         );
-        // Too shallow, far: the limit.
+        // Too shallow, far: P alone moves it hard the other way.
         steer(&mut lead, 1, STEER_WRITES);
-        assert_eq!(lead.rate_ppm(), -LEAD_MAX_PPM);
+        assert!(lead.rate_ppm() < -600.0, "{}", lead.rate_ppm());
         // The mean, not the lowest: one low reading in a second moves it by little.
         let mut lead = PlaybackLead::default();
         steer(&mut lead, 152, STEER_WRITES - 1);
         steer(&mut lead, 1, 1);
         assert!(lead.rate_ppm().abs() < 3.0, "{}", lead.rate_ppm());
+    }
+
+    /// Review finding: 3 s of a stalled card (the ring full) before its re-open must not leave
+    /// the integral wound up for the fresh stream.
+    #[test]
+    fn a_full_ring_does_not_wind_up_the_integral() {
+        let mut lead = PlaybackLead::default();
+        steer(&mut lead, 900, STEER_WRITES * 3);
+        assert_eq!(lead.rate_ppm(), LEAD_MAX_PPM, "P alone, at the limit");
+        lead.restart();
+        assert_eq!(lead.plan(Some(0)), LeadPlan::Prime(128));
+        steer(&mut lead, 151, STEER_WRITES);
+        assert!(
+            lead.rate_ppm().abs() < 3.0,
+            "only this second: {}",
+            lead.rate_ppm()
+        );
     }
 
     #[test]

@@ -82,8 +82,10 @@ configured one is therefore silent in the headset and gets no microphone audio.
   the in-program intercom, whose lead was whatever its start left (cam7: 11.7 to 17 ms) and moved
   with the clocks. The return path's queue is unchanged; the lead after it is now held too. The
   margin covers the audio thread waking up to 2.2 ms late (simulated); a later wake loses one block
-  (counted in `playback_underruns` and `playback_lead_primes`). These are no measurements on a
-  camera: `card.playback_queue_frames` shows the real lead.
+  (counted in `playback_underruns` and `playback_lead_primes`). A card whose capture runs 540 ppm
+  off its playback (cam1's ADC was that far off the hub) is held too; after a start its lead rides
+  up to 1.7 ms deeper for about a minute. These are no measurements on a camera:
+  `card.playback_queue_frames` shows the real lead.
 - **It never resets a USB device, a controller or the card.** It only opens the playback again, at
   most 3 times a minute.
 
@@ -133,7 +135,8 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   384). `card.playback_lead_target_frames` (128) is the lead held before each write;
   `playback_lead_primes` counts silence put in front of a block (a start, an underrun);
   `playback_lead_rate_ppm` is the resampler's ratio that holds the lead (positive: the card plays
-  slower than the mic is captured). `card.short_writes` counts writes the card took only part of;
+  slower than the mic is captured; it wanders by a few ppm on the 1 ms steps of the delay reading,
+  so it is no clock measurement). `card.short_writes` counts writes the card took only part of;
   the rest is written right after.
 - `levels` (levels only, never audio): `received_peak_dbfs` is the peak of the hub's return audio
   as it arrived in the last second, before the queue; `written_peak_dbfs` the peak written to the

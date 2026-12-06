@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::card::{Capture, Card, Playback};
+use crate::card::{self, Capture, Card, Playback};
 use crate::config::Config;
 use crate::hub::HubLink;
 use crate::lead::{LeadPlan, OutputResampler, PlaybackLead};
@@ -308,7 +308,7 @@ impl<C: Card> Run<'_, C> {
         audio
             .output_peak
             .fetch_max(peak(block).into(), Ordering::Relaxed);
-        let (written, result) = write_all(&mut playback, frames);
+        let (written, result) = card::write_all(&mut playback, frames);
         self.window.written += written;
         add(&audio.written_frames, written);
         add(&audio.short_writes, u64::from(result.short_writes));
@@ -383,42 +383,6 @@ impl<C: Card> Run<'_, C> {
             PlaybackVerdict::Reopen(reason) => Some(reason_text(&reason)),
         }
     }
-}
-
-/// What [`write_all`] met on the way.
-struct WriteResult {
-    /// Writes the card took only part of.
-    short_writes: u32,
-    error: Option<crate::card::CardError>,
-}
-
-/// Write every frame: a write the card takes only part of is followed by one for the rest. A write
-/// that takes nothing, or fails, ends it. Returns the frames written.
-fn write_all(playback: &mut impl Playback, frames: &[i16]) -> (u64, WriteResult) {
-    let mut done = 0;
-    let mut result = WriteResult {
-        short_writes: 0,
-        error: None,
-    };
-    while done < frames.len() {
-        match playback.write(&frames[done..]) {
-            Ok(written) => {
-                let samples = (written * 2).min(frames.len() - done);
-                done += samples;
-                if done < frames.len() {
-                    result.short_writes += 1;
-                }
-                if samples == 0 {
-                    break;
-                }
-            }
-            Err(e) => {
-                result.error = Some(e);
-                break;
-            }
-        }
-    }
-    ((done / 2) as u64, result)
 }
 
 fn reason_text(reason: &StallReason) -> String {

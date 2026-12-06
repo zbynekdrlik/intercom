@@ -231,7 +231,7 @@ const STEADY: Scenario = Scenario {
 };
 
 #[test]
-fn the_lead_holds_the_sidetone_under_10_ms_where_the_start_left_it_at_12_to_17() {
+fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_where_the_start_left_12_to_17() {
     // cam7's median, and the two ends of its 300 reads.
     let mut before = Vec::new();
     for start_lead in [576.0, 256.0 + P, 768.0] {
@@ -260,6 +260,9 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
     for (capture_ppm, name) in [
         (30.0, "capture 30 ppm fast"),
         (-30.0, "capture 30 ppm slow"),
+        // cam1's headset ADC against the hub, as the far end of what a card does.
+        (540.0, "capture 540 ppm fast"),
+        (-540.0, "capture 540 ppm slow"),
     ] {
         let s = Scenario {
             name,
@@ -272,15 +275,24 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
         report(name, "before", &before);
         report(name, "after", &after);
         assert_eq!(after.underruns, 0, "{name}");
-        assert!(ms(after.max) < 10.0, "{name}: {after:?}");
+        assert!(ms(after.end) < 10.0, "{name}: {after:?}");
+        // At 540 ppm the integral takes the offset up within about a minute of the start, and the
+        // lead rides up to 1.7 ms deeper meanwhile (only the first 30 s are not measured).
+        let settling = if capture_ppm.abs() > 100.0 { 1.8 } else { 0.3 };
+        assert!(
+            ms(after.max) < ms(after.end) + settling,
+            "{name}: {after:?}"
+        );
+        assert!(
+            (after.rate_ppm - capture_ppm).abs() < capture_ppm.abs() / 2.0,
+            "{after:?}"
+        );
         if capture_ppm > 0.0 {
             // 30 ppm for 10 min is 864 frames more lead, 18 ms.
             assert!(ms(before.end) > ms(before.min) + 10.0);
-            assert!(after.rate_ppm > 10.0, "{after:?}");
         } else {
             // The lead runs out: the old loop drops out again and again.
             assert!(before.underruns > 0);
-            assert!(after.rate_ppm < -10.0, "{after:?}");
         }
     }
 }

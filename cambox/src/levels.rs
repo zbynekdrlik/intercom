@@ -279,9 +279,9 @@ pub fn event_line(event: &Event) -> String {
             "headset path silent while fed: return audio arrives (up to {received_dbfs:.1} dBFS) but the card was written silence for {seconds} s"
         ),
         Event::PathBack { now } => match now {
-            HeadsetPath::NoFeed => {
-                "headset path no longer silent while fed: no return audio above -50 dBFS for 12 s (now no_feed)".to_string()
-            }
+            HeadsetPath::NoFeed => format!(
+                "headset path no longer silent while fed: no return audio above {FED_DBFS} dBFS for {NO_FEED_SECONDS} s (now no_feed)"
+            ),
             _ => format!("headset path plays again (now {})", now.code()),
         },
         Event::Starved {
