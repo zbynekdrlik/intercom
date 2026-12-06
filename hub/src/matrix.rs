@@ -796,12 +796,19 @@ impl Matrix {
 
         // The cutters' sliders (intercom#34) claim their points; the control listener they are
         // reached through is loopback only.
-        let levels = crate::levels::resolve(
+        let mut levels = crate::levels::resolve(
             std::mem::take(&mut raw.levels),
             &raw.participants,
             &index,
             &mut points,
         )?;
+        // The alive pip (intercom#36): how many listener legs get it.
+        levels.set_pip_legs(
+            raw.participants
+                .iter()
+                .filter(|p| crate::pip::is_listener(p))
+                .count(),
+        );
         crate::levels::check_control_bind(&raw.hub.control_bind)?;
 
         Ok(Matrix {

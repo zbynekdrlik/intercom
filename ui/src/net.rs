@@ -40,8 +40,17 @@ pub async fn get_fresh(url: &str) -> Result<Answer, ()> {
 
 /// `PUT` a JSON body.
 pub async fn put_json(url: &str, body: &str) -> Result<Answer, ()> {
+    send_json("PUT", url, body).await
+}
+
+/// `POST` a JSON body.
+pub async fn post_json(url: &str, body: &str) -> Result<Answer, ()> {
+    send_json("POST", url, body).await
+}
+
+async fn send_json(method: &str, url: &str, body: &str) -> Result<Answer, ()> {
     let init = RequestInit::new();
-    init.set_method("PUT");
+    init.set_method(method);
     let headers = Headers::new().map_err(|_| ())?;
     headers
         .set("Content-Type", "application/json")

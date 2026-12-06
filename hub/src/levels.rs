@@ -25,6 +25,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::matrix::{gain_linear, Participant, Point};
+use crate::pip::PipSwitch;
 
 /// The state file the unit's `StateDirectory=intercom-hub` holds, beside dlink's `dlink.toml`.
 pub const DEFAULT_LEVELS_FILE: &str = "/var/lib/intercom-hub/levels.toml";
@@ -128,6 +129,9 @@ pub struct Levels {
     values: Arc<[LevelValue]>,
     /// Orders the changes and their file writes. Never taken on the hub-mix thread.
     writer: Arc<Mutex<()>>,
+    /// The alive pip's live switch (intercom#36): stored in the same state file, changed through
+    /// the same control listener, ON when nothing is stored.
+    pip: PipSwitch,
 }
 
 /// Serialized as its sliders' [`LevelState`]s, read when serde runs: a snapshot built on the
@@ -262,6 +266,7 @@ pub fn resolve(
         specs: specs.into(),
         values: values.into(),
         writer: Arc::new(Mutex::new(())),
+        pip: PipSwitch::default(),
     })
 }
 
@@ -355,6 +360,23 @@ impl Levels {
 
     pub fn is_empty(&self) -> bool {
         self.specs.is_empty()
+    }
+
+    /// The alive pip's switch (intercom#36).
+    pub fn pip(&self) -> &PipSwitch {
+        &self.pip
+    }
+
+    /// Record how many listener legs get the pip (`Matrix::from_toml`, before the matrix is
+    /// shared).
+    pub fn set_pip_legs(&mut self, legs: usize) {
+        self.pip.set_legs(legs);
+    }
+
+    /// Turn the pip on or off; returns the value before. The caller holds [`Levels::writer`] when
+    /// it also saves the file.
+    pub fn set_pip(&self, on: bool) -> bool {
+        self.pip.set(on)
     }
 
     pub fn len(&self) -> usize {
@@ -458,6 +480,10 @@ impl Levels {
     pub fn apply_stored(&self, text: &str) -> Result<StoredReport> {
         let stored: StoredFile = toml::from_str(text).context("parse the levels state file")?;
         let mut report = StoredReport::default();
+        if let Some(pip) = &stored.pip {
+            self.pip.set(pip.enabled);
+            report.pip = Some(pip.enabled);
+        }
         let take = |i: usize, v: &StoredLevel, report: &mut StoredReport| {
             let spec = &self.specs[i];
             let raw = v.db as f32;
@@ -535,6 +561,12 @@ impl Levels {
                 for (name, from) in &r.migrated {
                     tracing::info!(level = %name, from = %from, "levels: no stored value of its own, started at its old slider's value (intercom#38)");
                 }
+                if let Some(on) = r.pip {
+                    tracing::info!(
+                        enabled = on,
+                        "levels: stored alive pip switch taken (intercom#36)"
+                    );
+                }
                 if !r.unknown.is_empty() {
                     tracing::warn!(names = ?r.unknown, path = %path.display(), "levels: the state file names sliders this config has not (and no slider takes over), ignored");
                 }
@@ -555,9 +587,13 @@ impl Levels {
             let db: f64 = format!("{db}").parse().unwrap_or(0.0);
             levels.insert(s.name.clone(), StoredLevel { db, muted });
         }
-        let body = toml::to_string(&StoredFile { levels }).context("render the levels state")?;
+        let pip = Some(StoredPip {
+            enabled: self.pip.is_on(),
+        });
+        let body =
+            toml::to_string(&StoredFile { levels, pip }).context("render the levels state")?;
         Ok(format!(
-            "# intercom-hub level sliders (intercom#34); written by the hub on every change.\n{body}"
+            "# intercom-hub level sliders (intercom#34) and the alive pip (intercom#36); written by the hub on every change.\n{body}"
         ))
     }
 
@@ -579,6 +615,14 @@ pub struct StoredReport {
     pub unknown: Vec<String>,
     /// (slider, the old name it took its value from) — intercom#38.
     pub migrated: Vec<(String, String)>,
+    /// The stored alive pip switch, when the file has one (intercom#36).
+    pub pip: Option<bool>,
+}
+
+/// `[pip] enabled = ..` (intercom#36). An older hub ignores the table.
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredPip {
+    enabled: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -592,6 +636,8 @@ struct StoredLevel {
 struct StoredFile {
     #[serde(default)]
     levels: BTreeMap<String, StoredLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pip: Option<StoredPip>,
 }
 
 /// Write `text` to `path` so a reader sees the old file or the new one, never half of one.

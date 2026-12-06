@@ -128,6 +128,17 @@ async fn main() -> Result<()> {
         matrix.levels.log_resolved();
         matrix.levels.load_file(&levels_file);
     }
+    // The alive pip (intercom#36): which legs get it, and whether it starts on.
+    let pip = matrix.levels.pip();
+    tracing::info!(
+        legs = pip.legs(),
+        enabled = pip.is_on(),
+        interval_s = intercom_hub::pip::PIP_INTERVAL_S,
+        length_ms = intercom_hub::pip::PIP_LENGTH_MS,
+        level_dbfs = intercom_hub::pip::PIP_LEVEL_DBFS,
+        freq_hz = intercom_hub::pip::PIP_FREQ_HZ,
+        "alive pip: into every cambox return and the phones"
+    );
 
     let http_bind = args.bind.clone().unwrap_or_else(|| matrix.hub.bind.clone());
     let http_addr: SocketAddr = http_bind
@@ -832,6 +843,9 @@ fn run_block_loop(bl: BlockLoop) {
     // Each participant's output peak over the status second (intercom#34, `out_level_dbfs`).
     let mut out_peak = vec![0i16; n];
     let mut cycle: u64 = 0;
+    // The hub block clock the alive pip runs on (intercom#36): one tick per cycle plus every lost
+    // one, so the pip keeps the grid's 10 s even across a late wake.
+    let mut pip_tick: u64 = 0;
     let mut caught_up_total: u64 = 0;
     let mut lost_total: u64 = 0;
     let mut last_lost_warn: Option<u64> = None;
@@ -889,7 +903,9 @@ fn run_block_loop(bl: BlockLoop) {
                 }
             }
 
-            let output = engine.mix_block(&input, block_frames);
+            pip_tick = pip_tick.wrapping_add(lost);
+            let output = engine.mix_tick(&input, block_frames, pip_tick);
+            pip_tick = pip_tick.wrapping_add(1);
             for (id, peak) in out_peak.iter_mut().enumerate() {
                 *peak = (*peak).max(output.peak_abs(id));
             }

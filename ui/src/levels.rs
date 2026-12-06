@@ -17,9 +17,9 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::logic::{
-    js_num, level_path, meter_view, mute_text, parse_levels, parse_put_answer, put_body,
-    status_after_poll, strip_db_text, Level, LevelsBody, MeterView, SendOutcome, Status,
-    StripState, POLL_MS, SEND_THROTTLE_MS,
+    js_num, level_path, meter_view, mute_text, parse_levels, parse_pip, parse_put_answer, pip_body,
+    pip_label, pip_state_text, put_body, status_after_poll, strip_db_text, Level, LevelsBody,
+    MeterView, Pip, SendOutcome, Status, StripState, PIP_PATH, POLL_MS, SEND_THROTTLE_MS,
 };
 use crate::net;
 
@@ -134,6 +134,10 @@ pub struct Mixer {
     /// `data-hot` of the meter (kept when a reading is missing, like the old page).
     pub hot: RwSignal<Option<bool>>,
     pub strips: RwSignal<Vec<(Level, StripHandle)>>,
+    /// The alive pip's switch (intercom#36), `None` until the hub names one.
+    pub pip: RwSignal<Option<Pip>>,
+    /// A switch change is in flight: a poll never overwrites it meanwhile.
+    pub pip_busy: RwSignal<bool>,
 }
 
 impl Mixer {
@@ -143,7 +147,42 @@ impl Mixer {
             meter: RwSignal::new(meter_view(&[])),
             hot: RwSignal::new(None),
             strips: RwSignal::new(Vec::new()),
+            pip: RwSignal::new(None),
+            pip_busy: RwSignal::new(false),
         }
+    }
+
+    /// The hub's pip switch from `/api/levels`, unless a change of it is in flight.
+    pub fn show_pip(self, body: &LevelsBody) {
+        if !self.pip_busy.get_untracked() {
+            self.pip.set(body.pip);
+        }
+    }
+
+    /// Flip the alive pip for every listener (`POST /api/pip`); the switch shows the hub's answer.
+    pub fn toggle_pip(self) {
+        let Some(current) = self.pip.get_untracked() else {
+            return;
+        };
+        if self.pip_busy.get_untracked() {
+            return;
+        }
+        self.pip_busy.set(true);
+        let want = !current.enabled;
+        spawn_local(async move {
+            match net::post_json(PIP_PATH, &pip_body(want)).await {
+                Ok(a) if a.ok => match parse_pip(&a.text) {
+                    Ok(pip) => {
+                        self.pip.set(Some(pip));
+                        self.status.set(Status::saved(pip.saved.unwrap_or(false)));
+                    }
+                    Err(_) => self.status.set(Status::send_failed()),
+                },
+                Ok(a) => self.status.set(Status::refused(&a.text)),
+                Err(()) => self.status.set(Status::send_failed()),
+            }
+            self.pip_busy.set(false);
+        });
     }
 
     fn show_meter(self, body: &LevelsBody) {
@@ -230,6 +269,7 @@ impl Mixer {
                         .collect();
                     self.strips.set(strips);
                     self.show_meter(&body);
+                    self.show_pip(&body);
                     self.status.set(Status::connected());
                     self.schedule_poll();
                 }
@@ -264,6 +304,7 @@ impl Mixer {
                     }
                 }
                 self.show_meter(&body);
+                self.show_pip(&body);
                 if let Some(s) = status_after_poll(self.status.get_untracked().state) {
                     self.status.set(s);
                 }
@@ -373,6 +414,33 @@ pub fn Meter(meter: RwSignal<MeterView>, hot: RwSignal<Option<bool>>) -> impl In
     }
 }
 
+/// The alive pip's switch (intercom#36): one button in the header, shown once the hub names the
+/// pip. `data-enabled` / `aria-pressed` = the hub's state, `data-busy` while a change is out.
+#[component]
+pub fn PipToggle(mixer: Mixer) -> impl IntoView {
+    move || {
+        mixer.pip.get().map(|pip| {
+            view! {
+                <button
+                    class="pip"
+                    class:is-off=!pip.enabled
+                    data-role="pip"
+                    data-enabled=pip.enabled.to_string()
+                    data-busy=move || mixer.pip_busy.get().to_string()
+                    type="button"
+                    aria-pressed=pip.enabled.to_string()
+                    on:click=move |_| mixer.toggle_pip()
+                >
+                    <span class="pip-label">{pip_label(pip.interval_s)}</span>
+                    <span class="pip-state" data-role="pip-state">
+                        {pip_state_text(pip.enabled)}
+                    </span>
+                </button>
+            }
+        })
+    }
+}
+
 /// The mixer page: the header with the hub's version, the status line, the strips, the meter.
 #[component]
 pub fn LevelsPage(version: String) -> impl IntoView {
@@ -388,6 +456,7 @@ pub fn LevelsBoard(mixer: Mixer, version: String) -> impl IntoView {
     view! {
         <header class="top">
             <h1>"Hlasitosti v slúchadlách"</h1>
+            <PipToggle mixer=mixer />
             <span class="version" data-role="version">
                 {format!("v{version}")}
             </span>
