@@ -115,6 +115,12 @@
 
   <!-- Shown ONCE, only when the browser blocks sound until the first touch. The connection is
        already up underneath; one tap anywhere turns the sound on. -->
+  <div class="lost-layer" data-role="conn-lost" hidden role="alert">
+    <button type="button" class="lost-btn">
+      <span class="lost-text">ODPOJENÉ</span>
+      <span class="lost-sub">Interkom nehrá. Pripájam znova — ťukni pre pokus hneď.</span>
+    </button>
+  </div>
   <div class="tap-layer" data-role="tap-for-sound" hidden>
     <button type="button" class="tap-btn">
       <svg viewBox="0 0 24 24" width="64" height="64" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4zM16 8.5a4.5 4.5 0 010 7M18.5 6a8 8 0 010 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
