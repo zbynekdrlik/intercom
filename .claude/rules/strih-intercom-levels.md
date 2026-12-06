@@ -194,7 +194,7 @@ headphone outputs going silent on cam5/cam6, intercom#59). The hub mixes a short
 every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is dead.
 
 - **What gets it** (`pip::is_listener`): each cambox VBAN return (role `cambox`, adapter `vban`,
-  out_channels > 0) and the phones participant (adapter `janus` or `webrtc`): 8 legs on strih-snv
+  out_channels > 0) and the phones participant (adapter `webrtc`; `janus` until 1.9.43): 8 legs on strih-snv
   and strih-pp, none on the stream boxes. NEVER the cutters, the program, the HDMI leg, the Dante
   device or the speakers (pinned on both deployed TOMLs in `hub/tests/pip_36.rs`). The phones get
   it on both channels, so the mono phones bus carries it at full level.

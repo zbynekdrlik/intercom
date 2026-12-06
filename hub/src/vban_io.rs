@@ -205,7 +205,7 @@ pub const STALE_STREAM_MS: u64 = 500;
 ///
 /// * [`JitterBuffer::vban_leg`] — the VBAN network legs (the FOH program feed, the camboxes'
 ///   talkback, issue 1401) and, through [`JitterBuffer::card_capture`] and
-///   [`JitterBuffer::janus_capture`], the cutters' card capture and the phones' Janus room mix:
+///   [`JitterBuffer::phone_capture`], the cutters' card capture and the phones' mics:
 ///   every input that crosses a foreign clock. A FIXED target fill with prefill, one whole silent
 ///   block per underrun, and the crossing done by the resampler (issue 1461, [`crate::asrc`]):
 ///   each pop renders one block from a fractional read point, never a frame inserted or dropped.
@@ -245,8 +245,8 @@ pub enum BufferKind {
     VbanLeg,
     /// [`JitterBuffer::card_capture`]: the same resampler leg, fed by the cutters' card.
     CardCapture,
-    /// [`JitterBuffer::janus_capture`]: the same resampler leg, fed by the phones' Janus room mix.
-    JanusCapture,
+    /// [`JitterBuffer::phone_capture`]: the same resampler leg, fed by the phones' mics.
+    PhoneCapture,
 }
 
 /// The fill policy a [`JitterBuffer`] runs, with its state (see the type doc).
@@ -299,11 +299,11 @@ impl JitterBuffer {
         Self::resampler_leg(cap_frames, target_frames, rate, BufferKind::CardCapture)
     }
 
-    /// The phones' JANUS ingress (issue 1461 lane 2): the same resampler leg again, fed by the
-    /// decoded room mix (960-frame packets on Janus's / the browsers' clock). It replaced the
+    /// The phones' ingress (issue 1461 lane 2): the same resampler leg again, fed by the phones-room
+    /// thread's sum of the decoded mics (960-frame frames on its own 20 ms clock). It replaced the
     /// trim-only local-capture ring.
-    pub fn janus_capture(cap_frames: usize, target_frames: usize, rate: u32) -> Self {
-        Self::resampler_leg(cap_frames, target_frames, rate, BufferKind::JanusCapture)
+    pub fn phone_capture(cap_frames: usize, target_frames: usize, rate: u32) -> Self {
+        Self::resampler_leg(cap_frames, target_frames, rate, BufferKind::PhoneCapture)
     }
 
     fn resampler_leg(cap_frames: usize, target_frames: usize, rate: u32, kind: BufferKind) -> Self {

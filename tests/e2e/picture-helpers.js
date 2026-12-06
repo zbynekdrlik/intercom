@@ -4,11 +4,11 @@
 const path = require("path");
 const { expect } = require("@playwright/test");
 
-// Before app.js runs: the fake Janus server (keeps the page's audio side quiet; these specs do not
-// test audio) and a remembered name (so the name sheet stays closed). Unlike phone.spec.js, the
-// service-worker registration is NOT neutralised.
+// Before app.js runs: quiet-phone.js (keeps the page's audio side quiet; these specs do not test
+// audio, and the stub hub has no WebRTC leg) and a remembered name (so the name sheet stays closed).
+// Unlike phone.spec.js, the service-worker registration is NOT neutralised.
 async function preparePicturePage(page) {
-  await page.addInitScript({ path: path.join(__dirname, "fake-janus-server.js") });
+  await page.addInitScript({ path: path.join(__dirname, "quiet-phone.js") });
   await page.addInitScript(() => {
     try {
       localStorage.setItem("interkom.display", "Kamera 8");

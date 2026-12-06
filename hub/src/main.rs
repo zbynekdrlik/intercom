@@ -1,8 +1,8 @@
 //! `intercom-hub` — the strih-snv intercom mix-minus hub daemon (issue 1345 M1).
 //!
 //! Loads the declarative matrix, binds ONE VBAN receive socket, runs the N-1 mixer on a fixed
-//! block cadence, sends each cambox's mix back over VBAN, and serves `/api/state` + `/ws`. M1 is
-//! the VBAN leg only (the MiniFuse/PipeWire, Janus phones and Interkom video are M2/M3). Fails loud
+//! block cadence, sends each cambox's mix back over VBAN, runs the local, Dante and phone (in-hub
+//! WebRTC) legs, and serves `/api/state` + `/ws` and the phone PWA. Fails loud
 //! on a malformed TOML or a socket bind failure — it never starts a half-configured intercom.
 //!
 //! NOTE: launching this against the live rig SENDS VBAN to the real camboxes. That is the M1b/M4
@@ -29,8 +29,6 @@ use intercom_hub::hdmi_audio::HdmiLegStats;
 use intercom_hub::hdmi_leg::{spawn_alsa_hdmi_sink, AlsaHdmiSinkConfig};
 use intercom_hub::http::{router, AppState};
 use intercom_hub::inputs::input_buffers;
-use intercom_hub::janus_pacing::{PacedRing, RING_CAP_FRAMES, RING_TARGET_FRAMES};
-use intercom_hub::janus_relay::JanusWsRelay;
 use intercom_hub::levels_http::start_level_controls;
 use intercom_hub::local_audio::{
     spawn_local_sink, spawn_local_source, spawn_program_sink, LocalAudioStats, LocalSinkConfig,
@@ -41,7 +39,7 @@ use intercom_hub::mix_thread::{
     apply_memory_lock, current_sched_class, lock_all_memory, spawn_mix_thread, MonoClock,
     MIX_THREAD_NAME,
 };
-use intercom_hub::mulaw::stereo_to_mono;
+use intercom_hub::phone_pacing::{stereo_to_mono, PacedRing, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::return_addr::{LearnFilter, ReturnAddrs};
 use intercom_hub::state::{HubState, RuntimeStats};
 use intercom_hub::turn::{TurnMinter, CLOUDFLARE_TURN_API, TURN_CONFIG_DEFAULT};
@@ -57,8 +55,6 @@ const DEFAULT_CONFIG: &str = "/etc/intercom-hub/intercom.toml";
 
 /// How often the output hosts are re-resolved off the hot path (DHCP lease moves).
 const OUTPUT_RESOLVE_REFRESH_S: u64 = 60;
-/// The fixed RTP SSRC of the hub's Janus plain-RTP leg ("STRL"), stable for a run (M3a).
-const JANUS_SSRC: u32 = 0x5354_524C;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -76,7 +72,8 @@ struct Args {
     bind: Option<String>,
 
     /// The Cloudflare TURN key file (issue 1453). The unit's `turn.toml` credential wins when loaded;
-    /// absent = TURN off (`/api/ice` answers turn=off, `/api/turn-rest` 404), the hub otherwise unchanged.
+    /// absent = TURN off (`/api/ice` answers turn=off, the WebRTC leg has no relay), the hub otherwise
+    /// unchanged.
     #[arg(long, default_value = TURN_CONFIG_DEFAULT)]
     turn_config: PathBuf,
 
@@ -138,7 +135,7 @@ async fn main() -> Result<()> {
     let n = matrix.participants.len();
 
     // The Dante leg (intercom#25, two-networks §4): the dlink iface + DANTE_SUBNET. The HTTP, VBAN
-    // and Janus RTP sockets listen on all addresses and drop whatever arrives on that leg; nothing
+    // and WebRTC sockets listen on all addresses and drop whatever arrives on that leg; nothing
     // the hub binds may be a Dante address.
     let dante_guard = DanteGuard::from_env(matrix.dlink.as_ref().map(|d| d.iface.clone()))?;
     dante_guard.log_start();
@@ -188,84 +185,11 @@ async fn main() -> Result<()> {
     let engine = Arc::new(Engine::new(matrix.clone()));
     let jitter: Arc<Mutex<Vec<JitterBuffer>>> = Arc::new(Mutex::new(input_buffers(&matrix)));
 
-    // --- Janus audiobridge edge (issue 1345 M3a): the phones participant's plain-RTP leg ---------
-    // When the matrix declares a `janus` participant AND a `[janus]` table, spawn the adapter task:
-    // it establishes the HTTP session and pushes the received room mix into the phones jitter
-    // buffer the engine already pops. The SEND side is paced (issue 1345, 25.9.2026: the phone voice
-    // sounded robotic): the block loop only pushes the phones' N-1 mix into a ring, and a sender
-    // thread on its own 20 ms clock pops exactly one frame per tick — never on the 5.33 ms block
-    // beat. Never started from a dev lane (the live Janus is the M4/supervisor step); absent config
-    // = the VBAN-only hub.
-    let mut phones_ring: Option<(usize, Arc<Mutex<PacedRing>>)> = None;
-    let janus_report: Option<(usize, Arc<intercom_hub::janus_rtp::JanusSharedStats>)> = match (
-        matrix.janus_participant(),
-        matrix.janus.clone(),
-    ) {
-        (Some(pid), Some(jcfg)) => {
-            // The room secret is read from its 0600 file and NEVER logged. Prefer systemd's
-            // credential store ($CREDENTIALS_DIRECTORY, set by LoadCredential=) so the production
-            // unit can read it under DynamicUser=yes; fall back to the configured room_secret_file.
-            let cred_dir = std::env::var("CREDENTIALS_DIRECTORY").ok();
-            let configured = jcfg.room_secret_file.as_deref().map(std::path::Path::new);
-            let secret = match intercom_hub::matrix::resolve_secret_path(
-                cred_dir.as_deref(),
-                configured,
-            ) {
-                Some(path) => match std::fs::read_to_string(&path) {
-                    Ok(s) => Some(s.trim().to_string()),
-                    Err(e) => {
-                        tracing::warn!(error = %e, "janus: room secret unreadable — joining without a secret");
-                        None
-                    }
-                },
-                None => None,
-            };
-            let rtp_bind: SocketAddr = jcfg
-                .rtp_bind
-                .parse()
-                .with_context(|| format!("invalid janus rtp_bind '{}'", jcfg.rtp_bind))?;
-            // rtp_bind's IP is what the hub tells Janus to send to (intercom#25).
-            check_bind(&dante_guard, "janus rtp_bind", rtp_bind)?;
-            let rt = intercom_hub::janus_rtp::JanusRuntimeConfig {
-                api_url: jcfg.api_url.clone(),
-                room: jcfg.room,
-                secret,
-                rtp_bind,
-                // The name the phones see in the room: this box's own hostname, so a second strih
-                // hub (Poprad) is not also called "strih-snv-hub".
-                display: janus_display_name(),
-                codec: jcfg.codec,
-            };
-            let stats = Arc::new(intercom_hub::janus_rtp::JanusSharedStats::new(jcfg.codec));
-            let ring = Arc::new(Mutex::new(PacedRing::new(
-                RING_TARGET_FRAMES,
-                RING_CAP_FRAMES,
-            )));
-            phones_ring = Some((pid, ring.clone()));
-            tokio::spawn(intercom_hub::janus_rtp::run_janus_participant(
-                rt,
-                JANUS_SSRC,
-                intercom_hub::janus_rtp::JanusAdapterIo {
-                    ring,
-                    jitter: jitter.clone(),
-                    phones_id: pid,
-                    stats: stats.clone(),
-                    dante_guard: dante_guard.clone(),
-                },
-            ));
-            tracing::info!(
-                room = jcfg.room,
-                participant = pid,
-                codec = jcfg.codec.as_str(),
-                "janus: audiobridge adapter enabled for the phones participant"
-            );
-            Some((pid, stats))
-        }
-        _ => None,
-    };
-
     // --- The in-hub WebRTC phone leg (intercom#42): the hub itself is the phones' WebRTC
-    // endpoint. Exclusive with Janus (the matrix refuses both); see `start_webrtc_leg`.
+    // endpoint; see `start_webrtc_leg`. The block loop pushes the phones' N-1 mix into its ring
+    // (issue 1345, 25.9.2026: never on the 5.33 ms block beat), the phones-room thread pops it on
+    // its own 20 ms clock.
+    let mut phones_ring: Option<(usize, Arc<Mutex<PacedRing>>)> = None;
     // The box's TURN credentials (issue 1453): `/api/ice` for the pages and, with
     // `[webrtc].turn = "cloudflare"`, the hub's own relay (intercom#42 phase 3).
     let turn = Arc::new(TurnMinter::load(
@@ -405,7 +329,7 @@ async fn main() -> Result<()> {
         .context("bind the VBAN send sockets")?;
     // The block loop runs on its own real-time OS thread, "hub-mix" (issue 1401, design
     // 5980775411): SCHED_FIFO 10 + absolute-deadline sleeps, so contention on the box no longer
-    // makes it miss ticks; tokio keeps HTTP, the Janus session and the VBAN receive.
+    // makes it miss ticks; tokio keeps HTTP, the WebRTC network task and the VBAN receive.
     let block_loop = BlockLoop {
         matrix: matrix.clone(),
         engine,
@@ -416,7 +340,6 @@ async fn main() -> Result<()> {
         return_addrs,
         phones_ring,
         webrtc_state,
-        janus_report,
         local_audio,
         video_for_loop: video_state.clone(),
         live_tx,
@@ -463,7 +386,6 @@ async fn main() -> Result<()> {
         live: live_rx,
         video: video_state,
         turn,
-        janus_ws: janus_ws_relay(&matrix),
     };
     let listener = tokio::net::TcpListener::bind(http_addr)
         .await
@@ -704,21 +626,6 @@ fn start_webrtc_leg(
     }))
 }
 
-/// The phones' Janus WebSocket relay (issue 1453): `/janus` goes through the hub's frame allowlist.
-/// Only a hub with a Janus room (a `janus` participant + a `[janus]` table) relays it.
-fn janus_ws_relay(matrix: &Matrix) -> Option<Arc<JanusWsRelay>> {
-    let (Some(_), Some(jcfg)) = (matrix.janus_participant(), matrix.janus.as_ref()) else {
-        return None;
-    };
-    tracing::info!(
-        ws_url = %jcfg.ws_url,
-        room = jcfg.room,
-        max_relays = intercom_hub::janus_relay::MAX_CONCURRENT_RELAYS,
-        "janus relay: /janus relays the phones' WebSocket through the frame allowlist"
-    );
-    Some(Arc::new(JanusWsRelay::new(&jcfg.ws_url, jcfg.room)))
-}
-
 /// Re-resolve the VBAN output hosts every `OUTPUT_RESOLVE_REFRESH_S` off the hot path (a cambox on a
 /// new DHCP lease is picked up within a minute). A failed lookup keeps the last-known-good address.
 /// It moves only a leg's START-UP address: a leg that has learned its address from its own stream
@@ -768,11 +675,10 @@ struct BlockLoop {
     /// Each output slot's return address: learned from the leg's own stream, else its resolved
     /// start-up address (issue 1431).
     return_addrs: Arc<Mutex<ReturnAddrs>>,
-    /// The phones participant's mono bus ring (the Janus sender or the WebRTC phones-room pops it).
+    /// The phones participant's mono bus ring (the WebRTC phones-room thread pops it).
     phones_ring: Option<(usize, Arc<Mutex<PacedRing>>)>,
     /// The in-hub WebRTC leg's `/api/state` facet (intercom#42): only its `Arc` is cloned here.
     webrtc_state: Option<intercom_hub::webrtc_leg::WebrtcStateRef>,
-    janus_report: Option<(usize, Arc<intercom_hub::janus_rtp::JanusSharedStats>)>,
     local_audio: LocalAudioWiring,
     video_for_loop: Option<Arc<intercom_hub::ndi_video::VideoState>>,
     live_tx: tokio::sync::watch::Sender<Arc<HubState>>,
@@ -783,9 +689,9 @@ struct BlockLoop {
 }
 
 /// The block/mix loop, on the "hub-mix" thread: every hub tick, pop one block from every buffer,
-/// mix N-1, feed the Janus ring and the local PipeWire sinks, send each cambox its stream, and once
-/// a second publish the `/api/state` snapshot on the watch channel (a tokio task logs its status
-/// line). `phones_ring` + `janus_report` are fed and read only here.
+/// mix N-1, feed the phones' ring and the local PipeWire sinks, send each cambox its stream, and
+/// once a second publish the `/api/state` snapshot on the watch channel (a tokio task logs its
+/// status line). `phones_ring` is fed only here.
 ///
 /// It sleeps to the absolute deadline of the next tick on the exact block grid. A wake that finds
 /// missed ticks runs up to four of them at once, in order, before the current one; only the part
@@ -802,7 +708,6 @@ fn run_block_loop(bl: BlockLoop) {
         return_addrs,
         phones_ring,
         webrtc_state,
-        janus_report,
         local_audio,
         video_for_loop,
         live_tx,
@@ -901,7 +806,7 @@ fn run_block_loop(bl: BlockLoop) {
             }
 
             // Feed the phones participant's mixed output (down-mixed to mono) into the phones
-            // ring. The Janus paced sender or the WebRTC phones-room thread (intercom#42) pops it
+            // ring. The WebRTC phones-room thread (intercom#42) pops it
             // on its own 20 ms clock (issue 1345); the lock is held only for the append, never
             // across a send.
             if let Some((pid, ring)) = &phones_ring {
@@ -979,12 +884,6 @@ fn run_block_loop(bl: BlockLoop) {
                     s.tx_dropped = tx_dropped[id];
                     s.out_level_dbfs = Some(peak_dbfs(out_peak[id]));
                     out_peak[id] = 0;
-                }
-                // Attach the Janus facet to the phones participant's stats (M3a).
-                if let Some((pid, jstats)) = &janus_report {
-                    if let Some(s) = rx_stats.get_mut(*pid) {
-                        s.janus = Some(jstats.snapshot());
-                    }
                 }
                 // Attach the local-audio facet to the program_out + talkback capture stats (1344).
                 if let Some((pid, lstats)) = &program_out_report {
@@ -1244,15 +1143,6 @@ fn wire_local_audio(matrix: &Matrix, jitter: &Arc<Mutex<Vec<JitterBuffer>>>) -> 
         alsa_reports,
         dlink_report: None,
     }
-}
-
-/// `<hostname>-hub` (e.g. `strih-snv-hub`), or `intercom-hub` when the hostname is unreadable.
-fn janus_display_name() -> String {
-    std::fs::read_to_string("/proc/sys/kernel/hostname")
-        .ok()
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty())
-        .map_or_else(|| "intercom-hub".to_string(), |h| format!("{h}-hub"))
 }
 
 async fn shutdown_signal() {

@@ -1,12 +1,12 @@
-//! The Janus leg's codecs (issue 1345, 25.9.2026): Opus 48 kHz mono 20 ms with in-band FEC by
-//! default, PCMU still selectable. The encoder takes exactly one 20 ms frame from the paced ring;
+//! The phones' codec (issue 1345, 25.9.2026; the in-hub WebRTC leg since intercom#42): Opus 48 kHz
+//! mono 20 ms with in-band FEC (PCMU went with the Janus leg in 1.9.43). The encoder takes exactly
+//! one 20 ms frame from the paced ring;
 //! the decoder turns each received packet back into 48 kHz mono and conceals a short loss (FEC for
 //! the frame right before a packet, PLC for earlier ones). libopus is built from the bundled source
 //! (`opusic-sys`), so these first run at CI (Tier-0, issue 557).
 
-use intercom_hub::janus_codec::{RxDecoder, TxEncoder};
-use intercom_hub::janus_pacing::FRAME_48K;
-use intercom_hub::janus_rtp::JanusCodec;
+use intercom_hub::phone_codec::{RxDecoder, TxEncoder};
+use intercom_hub::phone_pacing::FRAME_48K;
 
 /// A 1 kHz tone at 48 kHz, `frames` 20 ms frames long, amplitude 8000.
 fn tone(frames: usize) -> Vec<i16> {
@@ -25,8 +25,8 @@ fn rms(x: &[i16]) -> f64 {
 #[test]
 fn opus_roundtrip_keeps_a_tone_at_its_level() {
     let input = tone(25);
-    let mut enc = TxEncoder::new(JanusCodec::Opus).expect("opus encoder");
-    let mut dec = RxDecoder::new(JanusCodec::Opus).expect("opus decoder");
+    let mut enc = TxEncoder::new().expect("opus encoder");
+    let mut dec = RxDecoder::new().expect("opus decoder");
     let mut out = Vec::new();
     for (seq, frame) in input.chunks(FRAME_48K).enumerate() {
         let pkt = enc.encode(frame).expect("encode one 20 ms frame");
@@ -54,12 +54,12 @@ fn opus_roundtrip_keeps_a_tone_at_its_level() {
 #[test]
 fn opus_conceals_a_lost_packet_so_the_timeline_stays_whole() {
     let input = tone(10);
-    let mut enc = TxEncoder::new(JanusCodec::Opus).unwrap();
+    let mut enc = TxEncoder::new().unwrap();
     let pkts: Vec<Vec<u8>> = input
         .chunks(FRAME_48K)
         .map(|f| enc.encode(f).unwrap())
         .collect();
-    let mut dec = RxDecoder::new(JanusCodec::Opus).unwrap();
+    let mut dec = RxDecoder::new().unwrap();
     let mut total = 0;
     let mut concealed = 0;
     for (seq, pkt) in pkts.iter().enumerate() {
@@ -77,12 +77,12 @@ fn opus_conceals_a_lost_packet_so_the_timeline_stays_whole() {
 #[test]
 fn opus_decoder_drops_duplicates_and_resyncs_after_a_long_gap() {
     let input = tone(3);
-    let mut enc = TxEncoder::new(JanusCodec::Opus).unwrap();
+    let mut enc = TxEncoder::new().unwrap();
     let pkts: Vec<Vec<u8>> = input
         .chunks(FRAME_48K)
         .map(|f| enc.encode(f).unwrap())
         .collect();
-    let mut dec = RxDecoder::new(JanusCodec::Opus).unwrap();
+    let mut dec = RxDecoder::new().unwrap();
     assert_eq!(dec.decode(100, &pkts[0]).unwrap().samples.len(), FRAME_48K);
     let dup = dec.decode(100, &pkts[0]).unwrap();
     assert!(dup.samples.is_empty(), "a duplicate is dropped");
@@ -97,12 +97,12 @@ fn opus_decoder_drops_duplicates_and_resyncs_after_a_long_gap() {
 #[test]
 fn a_new_ssrc_restarts_the_sequence_plan() {
     let input = tone(2);
-    let mut enc = TxEncoder::new(JanusCodec::Opus).unwrap();
+    let mut enc = TxEncoder::new().unwrap();
     let pkts: Vec<Vec<u8>> = input
         .chunks(FRAME_48K)
         .map(|f| enc.encode(f).unwrap())
         .collect();
-    let mut dec = RxDecoder::new(JanusCodec::Opus).unwrap();
+    let mut dec = RxDecoder::new().unwrap();
     dec.observe_ssrc(0xAAAA);
     assert_eq!(
         dec.decode(40_000, &pkts[0]).unwrap().samples.len(),
@@ -126,24 +126,20 @@ fn a_new_ssrc_restarts_the_sequence_plan() {
 
 #[test]
 fn encoder_takes_exactly_one_20ms_frame() {
-    let mut enc = TxEncoder::new(JanusCodec::Opus).unwrap();
+    let mut enc = TxEncoder::new().unwrap();
     assert!(
         enc.encode(&[0i16; 100]).is_err(),
         "a short frame is refused"
     );
-    let mut pcmu = TxEncoder::new(JanusCodec::Pcmu).unwrap();
-    assert!(pcmu.encode(&[0i16; FRAME_48K + 1]).is_err());
-}
-
-#[test]
-fn pcmu_stays_selectable_160_bytes_per_frame() {
-    let input = tone(4);
-    let mut enc = TxEncoder::new(JanusCodec::Pcmu).unwrap();
-    let mut dec = RxDecoder::new(JanusCodec::Pcmu).unwrap();
-    for (seq, frame) in input.chunks(FRAME_48K).enumerate() {
-        let pkt = enc.encode(frame).unwrap();
-        assert_eq!(pkt.len(), 160, "20 ms of 8 kHz mu-law");
-        let d = dec.decode(seq as u16, &pkt).unwrap();
-        assert_eq!(d.samples.len(), FRAME_48K, "upsampled back to 48 kHz");
-    }
+    assert!(
+        enc.encode(&[0i16; FRAME_48K + 1]).is_err(),
+        "a long frame is refused"
+    );
+    let mut buf = [0u8; 1275];
+    assert!(enc.encode_into(&[0i16; FRAME_48K - 1], &mut buf).is_err());
+    let n = enc.encode_into(&[0i16; FRAME_48K], &mut buf).unwrap();
+    assert!(
+        n > 0 && n <= 1275,
+        "one Opus packet into the fixed buffer: {n}"
+    );
 }

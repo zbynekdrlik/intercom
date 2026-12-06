@@ -1,11 +1,12 @@
 //! Issue 1461 lane 2 (design comment 6376769274): the hub's EGRESS crossings -- the cutters' card
 //! and the vestibule HDMI through aplay, the strih-pp program sink through pw-cat -- and the phones'
-//! Janus ring cross the reader's clock with the resampler, never by writing a block one frame
-//! short or long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the Janus ring).
+//! ring cross the reader's clock with the resampler, never by writing a block one frame short or
+//! long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the old ring's servo).
 //!
 //! Graded black-box through the real pieces: [`PipeFillControl`] plans every write and
 //! [`EgressQueue`] turns it into the samples it puts into the pipe; [`PacedRing`] is pushed by the
-//! hub's block loop and popped by the paced Janus sender. The hub writes a 997 Hz sine (-6 dBFS,
+//! hub's block loop and popped by the paced phones-room sender (the Janus sender until 1.9.43). The
+//! hub writes a 997 Hz sine (-6 dBFS,
 //! stereo with the right channel the negated left) on its exact 5.33 ms grid; the reader takes the
 //! pipe on its own clock `ppm` off the hub's. What the card plays is exactly the sequence written,
 //! as long as the reader never starves and nothing is trimmed or refilled (all asserted), so every
@@ -14,7 +15,7 @@
 
 use std::time::{Duration, Instant};
 
-use intercom_hub::janus_pacing::{
+use intercom_hub::phone_pacing::{
     PacedRing, PopKind, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES,
 };
 use intercom_hub::pipe_fill::{
@@ -28,7 +29,7 @@ use thd_n::{grade_windows, THD_N_MAX_DB, WINDOW};
 const RATE: f64 = 48_000.0;
 const RATE_HZ: u32 = 48_000;
 const BLOCK: usize = 256;
-/// 997 Hz, never 1 kHz: a 1 kHz tone repeats exactly every 1 ms (48 samples), so the Janus ring's
+/// 997 Hz, never 1 kHz: a 1 kHz tone repeats exactly every 1 ms (48 samples), so the old Janus ring's
 /// 1 ms splice would be invisible in it.
 const TONE_HZ: f64 = 997.0;
 const AMP: f64 = 16_384.0;
@@ -291,7 +292,7 @@ fn an_aplay_card_whose_clock_steps_100ppm_is_followed_without_a_click() {
     });
 }
 
-// --- the phones: the Janus ring --------------------------------------------------------------
+// --- the phones: their ring -------------------------------------------------------------------
 
 #[derive(Debug, Default)]
 struct RingRun {
@@ -347,7 +348,7 @@ fn run_ring(ppm: f64, settle_s: f64, measure_s: f64, seed: u64) -> RingRun {
 }
 
 #[test]
-fn the_janus_ring_crosses_a_drifting_feed_with_the_resampler_never_a_splice() {
+fn the_phones_ring_crosses_a_drifting_feed_with_the_resampler_never_a_splice() {
     for (ppm, seed) in [(62.5, 61), (-62.5, 62), (500.0, 63), (-500.0, 64)] {
         let r = run_ring(ppm, 30.0, 30.0, seed);
         assert_eq!(

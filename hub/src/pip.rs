@@ -24,7 +24,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::matrix::{Participant, ADAPTER_JANUS, ADAPTER_VBAN, ADAPTER_WEBRTC};
+use crate::matrix::{Participant, ADAPTER_VBAN, ADAPTER_WEBRTC};
 
 /// One pip every this many seconds.
 pub const PIP_INTERVAL_S: u32 = 10;
@@ -85,15 +85,13 @@ pub fn log_start(pip: &PipSwitch, has_controls: bool) {
 }
 
 /// Whether a participant is a listener leg that gets the pip: a cambox's VBAN return (role
-/// `cambox`, adapter `vban`, with output channels) or the phones participant (adapter `janus` or
-/// `webrtc`). Never the cutters, the program, the HDMI leg, the Dante device or the speakers.
+/// `cambox`, adapter `vban`, with output channels) or the phones participant (adapter `webrtc`).
+/// Never the cutters, the program, the HDMI leg, the Dante device or the speakers.
 pub fn is_listener(p: &Participant) -> bool {
     if p.out_channels == 0 {
         return false;
     }
-    (p.role == "cambox" && p.adapter == ADAPTER_VBAN)
-        || p.adapter == ADAPTER_JANUS
-        || p.adapter == ADAPTER_WEBRTC
+    (p.role == "cambox" && p.adapter == ADAPTER_VBAN) || p.adapter == ADAPTER_WEBRTC
 }
 
 /// The pip's samples and its period on the block clock.

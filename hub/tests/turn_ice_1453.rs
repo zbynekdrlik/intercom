@@ -1,6 +1,7 @@
-//! TURN credentials for the phone page and Janus (issue 1453): the key file, the Cloudflare
-//! `generate-ice-servers` answer, the cache, and `/api/ice` + `/api/turn-rest` served by the REAL hub
-//! router against a FAKE Cloudflare (a tokio + axum stand-in, the `janus_session.rs` pattern). The
+//! TURN credentials for the phone page (issue 1453): the key file, the Cloudflare
+//! `generate-ice-servers` answer, the cache, and `/api/ice` served by the REAL hub router against a
+//! FAKE Cloudflare (a tokio + axum stand-in). (`/api/turn-rest`, Janus's TURN REST endpoint, went
+//! with Janus in 1.9.43: pinned gone below.) The
 //! fake answers 403 to a request without a User-Agent, exactly like the real API (the supervisor's
 //! live finding of 18.10.2026), so the minter's explicit User-Agent is pinned. CI is the first
 //! compile (Tier-0 #557).
@@ -24,8 +25,8 @@ use intercom_hub::state::{HubState, RuntimeStats};
 use intercom_hub::turn::{
     backoff_active, cache_fresh, expiry_margin_s, ice_servers_json, is_port_53, load_turn_key,
     load_turn_key_at, parse_generate_ice_servers, parse_turn_key, refresh_wait_s,
-    resolve_turn_path, ttl_left_s, turn_rest_json, TurnError, TurnKey, TurnMinter,
-    TURN_CONFIG_CRED, TURN_EXPIRY_MARGIN_S, TURN_REFRESH_RETRY_S, TURN_USER_AGENT,
+    resolve_turn_path, ttl_left_s, TurnError, TurnKey, TurnMinter, TURN_CONFIG_CRED,
+    TURN_EXPIRY_MARGIN_S, TURN_REFRESH_RETRY_S, TURN_USER_AGENT,
 };
 
 const KEY_ID: &str = "fake-key-id-1453";
@@ -162,7 +163,7 @@ fn the_systemd_credential_copy_wins_only_when_it_exists() {
     assert_eq!(
         resolve_turn_path(Some(creds.to_str().unwrap()), &configured),
         configured,
-        "a credentials dir without turn.toml (the Janus secret only) falls back"
+        "a credentials dir without turn.toml (another credential only) falls back"
     );
     std::fs::write(creds.join(TURN_CONFIG_CRED), "x").unwrap();
     assert_eq!(
@@ -174,7 +175,7 @@ fn the_systemd_credential_copy_wins_only_when_it_exists() {
 // ---- the Cloudflare answer -----------------------------------------------------------------
 
 #[test]
-fn the_live_answer_shape_parses_and_janus_gets_only_the_turn_urls() {
+fn the_live_answer_shape_parses_into_the_pages_ice_servers() {
     let c = parse_generate_ice_servers(&live_answer()).expect("the live shape");
     assert_eq!(c.username, "u-minted");
     assert_eq!(c.credential, "c-minted");
@@ -185,21 +186,6 @@ fn the_live_answer_shape_parses_and_janus_gets_only_the_turn_urls() {
     assert_eq!(ice["iceServers"][0]["urls"].as_array().unwrap().len(), 7);
     assert_eq!(ice["iceServers"][0]["username"], "u-minted");
     assert_eq!(ice["iceServers"][0]["credential"], "c-minted");
-
-    let rest = turn_rest_json(&c, 1234);
-    assert_eq!(rest["username"], "u-minted");
-    assert_eq!(rest["password"], "c-minted");
-    assert_eq!(rest["ttl"], 1234);
-    let uris: Vec<&str> = rest["uris"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|u| u.as_str().unwrap())
-        .collect();
-    assert_eq!(uris.len(), 6, "the stun url is not a TURN uri: {uris:?}");
-    assert!(uris
-        .iter()
-        .all(|u| u.starts_with("turn:") || u.starts_with("turns:")));
 }
 
 #[test]
@@ -373,7 +359,6 @@ async fn spawn_hub(turn: TurnMinter) -> String {
         live: rx,
         video: None,
         turn: Arc::new(turn),
-        janus_ws: None,
     }))
     .await
 }
@@ -399,7 +384,7 @@ async fn the_fake_refuses_a_request_without_a_user_agent_like_cloudflare() {
 }
 
 #[tokio::test]
-async fn api_ice_and_turn_rest_mint_once_and_share_the_cached_set() {
+async fn api_ice_mints_once_and_shares_the_cached_set() {
     let (base, fake) = fake_cloudflare(StatusCode::CREATED).await;
     let hub = spawn_hub(TurnMinter::new(key(), &base, 86_400).unwrap()).await;
     let c = reqwest::Client::new();
@@ -413,21 +398,20 @@ async fn api_ice_and_turn_rest_mint_once_and_share_the_cached_set() {
     assert_eq!(ice["iceServers"][0]["credential"], "c-minted");
     assert_eq!(ice["iceServers"][0]["urls"].as_array().unwrap().len(), 7);
 
-    // Janus calls with its own query parameters.
+    // Janus's TURN REST route went with Janus (1.9.43): gone, and it mints nothing.
     let r = c
         .get(format!("{hub}/api/turn-rest?service=turn&username=janus-1"))
         .send()
         .await
         .unwrap();
-    assert_eq!(r.status(), 200);
-    let rest: Value = r.json().await.unwrap();
-    assert_eq!(rest["username"], "u-minted");
-    assert_eq!(rest["password"], "c-minted");
-    assert_eq!(rest["uris"].as_array().unwrap().len(), 6);
-    let ttl = rest["ttl"].as_u64().unwrap();
-    assert!(ttl > 86_000 && ttl <= 86_400, "ttl {ttl}");
+    assert_eq!(r.status(), 404, "the Janus TURN REST route is gone");
+    // So are the Janus WebSocket relay and the vendored janus.js the page loaded (1.9.43).
+    for gone in ["/janus", "/janus.js"] {
+        let r = c.get(format!("{hub}{gone}")).send().await.unwrap();
+        assert_eq!(r.status(), 404, "{gone} is gone with Janus");
+    }
 
-    assert_eq!(hits(&fake), 1, "one mint serves both");
+    assert_eq!(hits(&fake), 1, "one mint");
     assert_eq!(
         fake.ttl.load(Ordering::SeqCst),
         86_400,
@@ -441,7 +425,7 @@ async fn api_ice_and_turn_rest_mint_once_and_share_the_cached_set() {
 }
 
 #[tokio::test]
-async fn without_a_key_api_ice_is_a_200_turn_off_and_turn_rest_is_a_named_404() {
+async fn without_a_key_api_ice_is_a_200_turn_off() {
     let tmp = scratch();
     let d = tmp.path();
     let path = d.join("turn.toml");
@@ -454,18 +438,10 @@ async fn without_a_key_api_ice_is_a_200_turn_off_and_turn_rest_is_a_named_404() 
     assert_eq!(ice["turn"], "off");
     assert_eq!(ice["iceServers"], json!([]));
     assert!(ice["reason"].as_str().unwrap().contains("no TURN key file"));
-
-    let r = c.get(format!("{hub}/api/turn-rest")).send().await.unwrap();
-    assert_eq!(r.status(), 404);
-    let text = r.text().await.unwrap();
-    assert!(
-        text.contains("TURN not configured") && text.contains("no TURN key file"),
-        "{text}"
-    );
 }
 
 #[tokio::test]
-async fn a_refused_mint_is_turn_error_on_the_page_and_502_for_janus() {
+async fn a_refused_mint_is_turn_error_on_the_page_and_backs_off() {
     let (base, fake) = fake_cloudflare(StatusCode::FORBIDDEN).await;
     let hub = spawn_hub(TurnMinter::new(key(), &base, 86_400).unwrap()).await;
     let c = reqwest::Client::new();
@@ -486,13 +462,19 @@ async fn a_refused_mint_is_turn_error_on_the_page_and_502_for_janus() {
     );
     assert!(!ice.to_string().contains(KEY_TOKEN));
 
-    let r = c.get(format!("{hub}/api/turn-rest")).send().await.unwrap();
-    assert_eq!(r.status(), 502);
-    assert!(r
-        .text()
+    let again: Value = c
+        .get(format!("{hub}/api/ice"))
+        .send()
         .await
         .unwrap()
-        .contains("TURN mint failed: HTTP 403"));
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(again["turn"], "error");
+    assert!(
+        again["reason"].as_str().unwrap().contains("HTTP 403"),
+        "{again}"
+    );
     assert_eq!(
         hits(&fake),
         1,

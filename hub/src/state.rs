@@ -12,7 +12,6 @@ use serde::Serialize;
 
 use crate::alsa_card::{AlsaDirFacet, AlsaLegFacet, ALSA_CARD_PERIODS};
 use crate::hdmi_audio::{HdmiLegFacet, ALSA_HDMI_BUFFER_FRAMES, ALSA_HDMI_PERIOD_FRAMES};
-use crate::janus_rtp::JanusStats;
 use crate::local_audio::LocalAudioFacet;
 use crate::matrix::Matrix;
 use crate::ndi_video::VideoStats;
@@ -201,8 +200,6 @@ pub struct RuntimeStats {
     /// VBAN packets of this participant's stream that could not be decoded (issue 1467: an
     /// unsupported codec, a non-audio sub-protocol, a payload without one whole frame).
     pub decode_rejects: u64,
-    /// The Janus audiobridge facet, present only for the `janus`-adapter participant (M3a).
-    pub janus: Option<JanusStats>,
     /// The local PipeWire facet, present only for a `pipewire`-adapter participant — the
     /// `program_out` sink + the talkback capture (issue 1344).
     pub local_audio: Option<LocalAudioFacet>,
@@ -277,10 +274,6 @@ pub struct ParticipantState {
     /// every VBAN participant, omitted for the others.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decode_rejects: Option<u64>,
-    /// The Janus audiobridge facet (joined / session age / rejoins / rtp packet counts), present
-    /// only for the janus participant — omitted from the JSON for every other participant.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub janus: Option<JanusStats>,
     /// The local PipeWire facet (tx/rx blocks, pw-cat spawns/exits), present only for a
     /// `pipewire`-adapter participant — omitted from the JSON for every other participant (issue 1344).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -388,7 +381,6 @@ impl HubState {
                     sample_rate: s.sample_rate.filter(|_| vban),
                     rate_rejects: vban.then_some(s.rate_rejects),
                     decode_rejects: vban.then_some(s.decode_rejects),
-                    janus: s.janus,
                     local_audio: s.local_audio,
                     jitter: s.jitter,
                     hdmi: s
@@ -657,7 +649,6 @@ out_channels = 4
                 sample_rate: Some(48000),
                 rate_rejects: 0,
                 decode_rejects: 0,
-                janus: None,
                 local_audio: None,
                 jitter: None,
                 hdmi: None,

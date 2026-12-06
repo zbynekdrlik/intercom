@@ -5,7 +5,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use intercom_hub::janus_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
+use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::vban_io::JitterBuffer;
 use intercom_hub::webrtc_leg::WebrtcShared;
 use intercom_hub::webrtc_room::{
@@ -134,7 +134,7 @@ fn rig(max: usize, full_queue: bool) -> Rig {
     let slots = Arc::new(RoomSlots::new(max));
     let jitter = Arc::new(Mutex::new(vec![
         JitterBuffer::new(4096),
-        JitterBuffer::janus_capture(8192, 2048, 48_000).with_min_channels(2),
+        JitterBuffer::phone_capture(8192, 2048, 48_000).with_min_channels(2),
     ]));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let stats = Arc::new(WebrtcShared::new("127.0.0.1:6992".into(), vec![], max));
@@ -362,7 +362,7 @@ fn every_packet_carries_its_room_tick_dropped_ones_included() {
     let slots = Arc::new(RoomSlots::new(1));
     let jitter = Arc::new(Mutex::new(vec![
         JitterBuffer::new(4096),
-        JitterBuffer::janus_capture(8192, 2048, 48_000).with_min_channels(2),
+        JitterBuffer::phone_capture(8192, 2048, 48_000).with_min_channels(2),
     ]));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let stats = Arc::new(WebrtcShared::new("127.0.0.1:6992".into(), vec![], 1));

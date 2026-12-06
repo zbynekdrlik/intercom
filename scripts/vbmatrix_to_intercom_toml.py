@@ -25,8 +25,8 @@ Slot → hub participant mapping (derived from the XML's own attributes, not a h
   still supports one).
 
 Adapters: VBAN legs are live; the `phones` participant is the hub's own WebRTC leg (`webrtc`,
-intercom#42 phase 4, with the `[webrtc]` table; it was `janus` since M3a, whose `[janus]` table is
-still emitted so going back is `adapter = "janus"` + a hub restart); the `cutters` (MiniFuse)
+intercom#42 phase 4, with the `[webrtc]` table; it was `janus` since M3a, and the `[janus]` table
+went with Janus in 1.9.43: the hub refuses one); the `cutters` (MiniFuse)
 open the card directly through ALSA (`alsa`, issue 1438: arecord for the operator talkback mic,
 aplay for their own N-1 bus to the cans, on `hw:CARD=M4,DEV=0`, no PipeWire node; issue 1344 had
 them on two `pw-cat` children). The remaining interface participants (speakers/line34) stay
@@ -52,19 +52,6 @@ HUB = {
     "vban_bind": "0.0.0.0:6980",
     "sample_rate": 48000,
     "block_frames": 256,
-}
-
-# The Janus audiobridge edge config emitted into the `[janus]` table (issue 1345 M3a). The `phones`
-# participant is carried over the Janus audiobridge room as a plain-RTP participant. The room
-# SECRET is never inlined here — the hub reads it from the 0600 `room_secret_file` at start.
-# `codec` = "opus" (issue 1345, 25.9.2026): Opus 48 kHz mono, 20 ms, in-band FEC, sent on the hub's
-# own 20 ms clock; "pcmu" (G.711 µ-law) stays selectable.
-JANUS = {
-    "api_url": "http://127.0.0.1:8088/janus",
-    "room": 1000,
-    "room_secret_file": "/etc/intercom-hub/janus-room.secret",
-    "rtp_bind": "0.0.0.0:6990",
-    "codec": "opus",
 }
 
 # The in-hub WebRTC phone leg (intercom#42 phase 4), emitted as the `[webrtc]` table for the `phones`
@@ -289,8 +276,8 @@ def build_model(xml_text):
             slot_to_part[uniq] = "line34"
 
     # Phones (the OBS/VDO.Ninja side, VAIO1) — the first online VAIOSlot. Since intercom#42 phase 4
-    # the phones are the hub's own WebRTC leg (adapter `webrtc`; Janus since issue 1345 M3a); the
-    # `[webrtc]` table and the fallback's `[janus]` table are emitted by render().
+    # the phones are the hub's own WebRTC leg (adapter `webrtc`; Janus from issue 1345 M3a until
+    # 1.9.43); the `[webrtc]` table is emitted by render().
     for e in root.iter("VAIOSlot"):
         if e.get("online") == "1":
             add("phones", "phones", "webrtc", 0)
@@ -432,17 +419,6 @@ def render(model):
     out.append(f'vban_bind = "{hub["vban_bind"]}"')
     out.append(f'sample_rate = {hub["sample_rate"]}')
     out.append(f'block_frames = {hub["block_frames"]}')
-    out.append("")
-
-    # The Janus audiobridge edge (issue 1345 M3a), unused while the phones are on webrtc and kept
-    # for the fallback (`adapter = "janus"` + a restart). The room secret is NEVER inlined; the hub
-    # reads it from `room_secret_file` (0600) at start.
-    out.append("[janus]")
-    out.append(f'api_url = "{JANUS["api_url"]}"')
-    out.append(f'room = {JANUS["room"]}')
-    out.append(f'room_secret_file = "{JANUS["room_secret_file"]}"')
-    out.append(f'rtp_bind = "{JANUS["rtp_bind"]}"')
-    out.append(f'codec = "{JANUS["codec"]}"')
     out.append("")
 
     # The in-hub WebRTC phone leg (intercom#42 phase 4) with the hub's Cloudflare TURN relay.

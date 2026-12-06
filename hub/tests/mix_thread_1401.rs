@@ -5,7 +5,7 @@
 //! The mix thread asks for SCHED_FIFO 10 on itself only (above every SCHED_OTHER task, below
 //! dantesync's 50), the unit grants it with `LimitRTPRIO=10`, and a refused request falls back to
 //! SCHED_OTHER with one loud warning, never a failed start. It sleeps to absolute deadlines on
-//! `CLOCK_MONOTONIC`. Tokio keeps HTTP, the Janus session and the VBAN receive.
+//! `CLOCK_MONOTONIC`. Tokio keeps HTTP, the WebRTC network task and the VBAN receive.
 
 use std::io;
 use std::path::PathBuf;

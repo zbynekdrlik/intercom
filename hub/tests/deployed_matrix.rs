@@ -4,7 +4,6 @@
 //! rules — so a future converter/XML change could produce a syntactically-valid TOML the daemon
 //! REJECTS at rig startup. This closes that Tier-0 gap: CI loads the real deployed matrix here.
 
-use intercom_hub::janus_rtp::JanusCodec;
 use intercom_hub::matrix::{Matrix, ADAPTER_ALSA, ADAPTER_VBAN, PROGRAM_OUT_ROLE};
 use intercom_hub::webrtc_signal::TurnMode;
 
@@ -118,18 +117,13 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
         "program references must never reach a cambox output"
     );
 
-    // intercom#42 phase 4: strih-snv's phones are the hub's own WebRTC leg (no Janus), with the
+    // intercom#42 phase 4: strih-snv's phones are the hub's own WebRTC leg, with the
     // hub's Cloudflare TURN relay for the phones on mobile data (the venue uplink is CGNAT).
     let phones = m
         .webrtc_participant()
         .expect("a webrtc participant (phones) is present");
     assert_eq!(m.participants[phones].name, "phones");
     assert_eq!(m.participants[phones].role, "phones");
-    assert_eq!(
-        m.janus_participant(),
-        None,
-        "the phones leg is webrtc, not janus"
-    );
     let w = m.webrtc.as_ref().expect("the [webrtc] table is present");
     assert_eq!(w.validate(), Ok("0.0.0.0:6992".parse().unwrap()));
     assert_eq!(w.turn_mode(), TurnMode::Cloudflare);
@@ -146,20 +140,12 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
         "the Dante NIC the default host candidates exclude"
     );
 
-    // The fallback stays one word away (`adapter = "janus"` + a restart): the [janus] table is
-    // kept, unused while the phones are on webrtc.
-    let j = m
-        .janus
-        .as_ref()
-        .expect("the [janus] table is kept for the fallback");
-    assert_eq!(j.room, 1000);
-    assert_eq!(j.rtp_bind, "0.0.0.0:6990");
-    assert_eq!(
-        j.room_secret_file.as_deref(),
-        Some("/etc/intercom-hub/janus-room.secret")
+    // Janus was removed in 1.9.43 (intercom#42): the deployed TOML no longer carries its [janus]
+    // table (the hub would refuse it).
+    assert!(
+        !DEPLOYED_TOML.contains("\n[janus]"),
+        "the strih-snv TOML has no [janus] table"
     );
-    // Issue 1345 (25.9.2026): the Janus phones leg is Opus with in-band FEC, not PCMU.
-    assert_eq!(j.codec, JanusCodec::Opus);
 
     // issue 1439 phase 2 (owner ROZHODNUTE 22.10.2026): the hub is the intercom only and forwards nothing
     // into the strih OBS, which receives the console's VBAN program itself (the obs-vban source).

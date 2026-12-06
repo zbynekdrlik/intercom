@@ -27,10 +27,10 @@
 //! 1024-frame quantum per cycle on its own clock. It measures the TRUE time-weighted pipe fill
 //! itself from the exact event times, never the controller's numbers.
 
-use intercom_hub::janus_pacing::hub_block_period;
 use intercom_hub::local_audio::{
     pipe_fill_bytes, LocalAudioStats, PipeFillWriter, PW_GRAPH_BURST_FRAMES,
 };
+use intercom_hub::phone_pacing::hub_block_period;
 use intercom_hub::pipe_fill::{
     pipe_setpoint, EgressQueue, PipeAsrcStats, PipeFillControl, PipeFillPlan, PipeWriteReport,
     PIPE_HIGH_FRAMES, PIPE_SAMPLE_INTERVAL, PIPE_TARGET_FRAMES,

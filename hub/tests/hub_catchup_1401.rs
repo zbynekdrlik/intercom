@@ -26,7 +26,7 @@ use intercom_hub::asrc::ASRC_HISTORY;
 use intercom_hub::block_clock::{
     catch_up_plan, run_batch, BlockGrid, TickBatch, CATCHUP_MAX_BLOCKS,
 };
-use intercom_hub::janus_pacing::hub_block_period;
+use intercom_hub::phone_pacing::hub_block_period;
 use intercom_hub::pipe_fill::{
     PipeFillControl, PipeFillPlan, PIPE_SAMPLE_INTERVAL, PW_GRAPH_BURST_FRAMES,
 };

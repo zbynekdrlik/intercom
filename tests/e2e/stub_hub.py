@@ -20,9 +20,10 @@ Serves the REAL embedded client (`web/*`) exactly the way the hub's `http.rs` do
   `off` (the default, like a box without a TURN key: 200 turn=off, empty list), `on` (200 turn=on
   with a stun + a turn url on an unused loopback port), `hang` (answers only after
   `ICE_HANG_S`, longer than the page's fetch bound) and `garbage` (200 with a non-JSON body).
-- `/janus.js`    -> the REAL vendored janus.js. The external Janus SERVER is faked inside the page
-  by the spec's init script `fake-janus-server.js` (a WebSocket double with a real in-page
-  RTCPeerConnection), so the page's own code AND the library run unmodified.
+
+No WebRTC leg: the page's offer never reaches this stub (the specs on it hold it in the page,
+quiet-phone.js); the audio runs against the REAL hub in the `webrtc` project (intercom#42; the
+Janus double and the vendored janus.js this stub served went with Janus in 1.9.43).
 
 Standard library only. `--port` picks the port; `/__health` is the Playwright readiness URL.
 """
@@ -165,14 +166,8 @@ def make_handler(version):
                 with open(os.path.join(WEB, "index.html"), encoding="utf-8") as f:
                     html = f.read().replace("{{VERSION}}", version)
                 return self._send(200, "text/html; charset=utf-8", html.encode("utf-8"))
-            if path == "/janus.js":
-                with open(os.path.join(WEB, "janus.js"), "rb") as f:
-                    return self._send(200, "text/javascript; charset=utf-8", f.read())
             if path == "/api/version":
                 return self._send(200, "application/json", json.dumps({"version": version}).encode())
-            if path == "/api/phone":
-                # intercom#42: this stub fronts the Janus double, so the page takes the janus path.
-                return self._send(200, "application/json", json.dumps({"transport": "janus"}).encode())
             if path == "/api/state":
                 state = {"participants": [{"name": "cam1"}, {"name": "phones"}]}
                 return self._send(200, "application/json", json.dumps(state).encode())

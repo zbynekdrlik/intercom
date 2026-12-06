@@ -1,32 +1,29 @@
 "use strict";
 // Interkom phone PWA (issue 1345) — the phone UX rework (owner ruling 25.9.2026).
 //
-// Opening the link CONNECTS immediately: the page joins the Janus audiobridge room receive-only
-// with the microphone OFF. There is no connect button. The screen answers three questions with
+// Opening the link CONNECTS immediately: the page opens its audio session with the hub with the
+// microphone OFF. There is no connect button. The screen answers three questions with
 // LIVE data, never a static label:
 //   1. Am I connected?          -> the connection bar (Pripojené / Pripájam… / Odpojené – skúšam
 //                                  znova), with auto-reconnect and a capped backoff;
 //   2. Does the cutter's voice arrive?  -> a WebAudio AnalyserNode meter on the received room audio;
 //   3. Do they hear me?          -> one huge mic toggle with a live meter of my own mic.
-// The mic permission is asked only on the FIRST mic ON; the session is then re-negotiated with
-// send. The picture fills the width and a tap toggles fullscreen. The name is asked once and
-// remembered; the mic device lives in a small settings sheet.
+// The mic permission is asked only on the FIRST mic ON; the track then goes onto the session's
+// sender, no renegotiation. The picture fills the width and a tap toggles fullscreen. The name is
+// asked once and remembered; the mic device lives in a small settings sheet.
 //
 // Design: issue 1345 comment "Design (main, 25.9.2026) — redesign the phone interkom UX".
 // This file NEVER logs to the console: every failure becomes visible page state
-// (browser-console-zero-errors). The codec is whatever Janus negotiates — nothing here assumes one.
+// (browser-console-zero-errors). The codec is whatever the hub answers — nothing here assumes one.
 //
-// intercom#42 (owner decision B, 20.11.2026): the transport seam. Before every session the page
-// reads `GET /api/phone`: `{"transport":"janus"}` (or no answer) = the Janus audiobridge session
-// below, exactly as before; `{"transport":"webrtc"}` = the hub ITSELF is the WebRTC endpoint, and
-// the page uses a native RTCPeerConnection (no janus.js): ONE sendrecv offer with an empty audio
-// sender, sent after ICE gathering (3 s at most) as `POST /api/phone/offer`; mic ON =
-// `replaceTrack`, OFF = `track.enabled = false`, never a renegotiation; the name goes to
-// `POST /api/phone/<id>/display`; leaving is `DELETE /api/phone/<id>`. The UX, the reconnect
-// backoff, the generation counter and the media watchdog are shared by both transports.
+// intercom#42 (owner decision B, 20.11.2026): the hub ITSELF is the WebRTC endpoint, and the page
+// uses a native RTCPeerConnection: ONE sendrecv offer with an empty audio sender, sent after ICE
+// gathering (3 s at most) as `POST /api/phone/offer`; mic ON = `replaceTrack`, OFF =
+// `track.enabled = false`, never a renegotiation; the name goes to `POST /api/phone/<id>/display`;
+// leaving is `DELETE /api/phone/<id>`. (The Janus audiobridge path, its vendored janus.js and the
+// `/api/phone` transport switch were removed in 1.9.43; see git history before v1.9.43.)
 
 // ---- Config (all overridable for a dev host via the query string) ------------------------
-const ROOM = numParam("room", 1000); // the Janus audiobridge room the intercom mixes into.
 const HUB_POLL_MS = 3000; // /api/state poll (picture availability + the settings info lines).
 const PICTURE_RETRY_MS = 5000; // retry the MJPEG picture while the hub is up but the picture is not.
 // iPhone native player (issue 1379): how often the picture is mirrored into its video — slow while
@@ -39,10 +36,10 @@ const RECONNECT_BASE_MS = 1000; // first retry delay; doubles per failed attempt
 const RECONNECT_MAX_MS = 4000;
 const CONNECT_TIMEOUT_MS = 15000; // a session that never gets media up is rebuilt.
 const ICE_GRACE_MS = 5000; // a "disconnected" ICE state gets this long to recover by itself.
-const ANSWER_TIMEOUT_MS = 10000; // an offer Janus has not answered by then rebuilds the session.
+const ANSWER_TIMEOUT_MS = 10000; // an offer the hub has not answered by then rebuilds the session.
 // issue 36: the room audio is checked every MEDIA_CHECK_MS; no new inbound packet for MEDIA_STALL_MS
 // while "connected" rebuilds the session. A tunnel that stalls without closing the socket gives no
-// WebSocket or ICE event for a long time, and Janus's audiobridge sends 50 packets/s, silence too.
+// ICE event for a long time, and the hub sends 50 packets/s, silence too (no DTX).
 const MEDIA_CHECK_MS = 1000;
 const MEDIA_STALL_MS = 4000;
 // intercom#36, the event of 22.11.2026: an iPhone locked or switched away is dropped by the hub
@@ -53,7 +50,7 @@ const MEDIA_STALL_MS = 4000;
 const RESUME_CHECK_MS = 5000;
 const RESUME_PROBE_MS = 1200;
 // issue 1453: the hub's TURN servers are fetched before each session; a slow hub never holds the
-// join longer than this (then the session starts with janus.js's default ICE servers). Longer than
+// session longer than this (then it starts with the browser's default ICE servers). Longer than
 // the hub's own 5 s bound on a Cloudflare mint (hub/src/turn.rs TURN_MINT_TIMEOUT), so a
 // page that meets a cold cache still gets the relay.
 const ICE_FETCH_TIMEOUT_MS = 6000;
@@ -61,8 +58,6 @@ const ICE_FETCH_TIMEOUT_MS = 6000;
 // with whatever candidates it has (a phone that cannot reach a STUN/TURN server still connects on
 // the LAN).
 const ICE_GATHER_MAX_MS = 3000;
-// The transport answer is a tiny local read; a slow hub never holds the session longer than this.
-const TRANSPORT_FETCH_TIMEOUT_MS = 3000;
 const METER_FLOOR_DB = -60; // the meters' left edge.
 const VOICE_DB = -45; // above this the meter counts as "voice present".
 const VOICE_HOLD_MS = 600; // keep "hovorí" this long after the level drops.
@@ -73,27 +68,11 @@ const MIC_KEY = "interkom.micDevice";
 function qs(name) {
   return new URLSearchParams(location.search).get(name);
 }
-function numParam(name, fallback) {
-  const v = qs(name);
-  const n = v == null ? NaN : Number(v);
-  return Number.isFinite(n) ? n : fallback;
-}
-
-// The Janus WebSocket endpoint. PATH-RELATIVE by default: the TLS front proxies `/janus` on the
-// SAME host to the Janus WS, so a phone never needs to know Janus's port. `?janus=<url>` overrides
-// it for a dev host.
-function janusWsUrl() {
-  const override = qs("janus");
-  if (override) return override;
-  const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  return `${proto}//${location.host}/janus`;
-}
 
 // The ICE servers the hub minted (issue 1453: Cloudflare TURN, so a phone on mobile data gets a
 // media relay). `/api/ice` always answers 200; `turn` other than "on", an empty list, a non-200, a
-// network error or a timeout all mean "no TURN": resolve null and the session uses janus.js's own
-// default. Never rejects, never logs. An EMPTY list must never reach janus.js: it reads
-// `iceServers || default`, and [] would drop even the default STUN server.
+// network error or a timeout all mean "no TURN": resolve null and the PeerConnection keeps the
+// browser's default. Never rejects, never logs.
 function usableIceServers(body) {
   if (!body || body.turn !== "on" || !Array.isArray(body.iceServers)) return null;
   const servers = body.iceServers.filter((s) => s && (typeof s.urls === "string" || Array.isArray(s.urls)));
@@ -111,27 +90,6 @@ async function fetchIceServers() {
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-// The phones' transport (intercom#42): "janus" (the audiobridge, the default and the answer of a
-// hub without the in-hub leg) or "webrtc" (the hub itself). Read before every session; a failed
-// read keeps the last known one. Never rejects, never logs.
-let transport = "janus";
-async function fetchTransport() {
-  const ctl = typeof AbortController === "function" ? new AbortController() : null;
-  const timer = ctl ? setTimeout(() => ctl.abort(), TRANSPORT_FETCH_TIMEOUT_MS) : null;
-  try {
-    const r = await fetch("/api/phone", { cache: "no-store", signal: ctl ? ctl.signal : undefined });
-    if (r.ok) {
-      const body = await r.json();
-      if (body && (body.transport === "webrtc" || body.transport === "janus")) transport = body.transport;
-    }
-  } catch (e) {
-    // hub down or not JSON: keep the last known transport.
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-  return transport;
 }
 
 // ---- DOM handles -------------------------------------------------------------------------
@@ -207,8 +165,8 @@ function setConn(state, detail) {
 let wakeLock = null;
 let wakeLockPending = false;
 let lostLayerTimer = null;
-// Longer than the ICE grace (ICE_GRACE_MS, 5 s) plus a normal native rebuild (transport, ICE
-// gathering up to 3 s with the TURN servers, the offer, ICE + DTLS): a loss the page heals by itself
+// Longer than the ICE grace (ICE_GRACE_MS, 5 s) plus a normal rebuild (the TURN servers, ICE
+// gathering up to 3 s, the offer, ICE + DTLS): a loss the page heals by itself
 // in that time never flashes red or sounds; only one that lasts does (review of PR #61).
 const LOST_LAYER_DELAY_MS = 8000;
 function wantWakeLock() {
@@ -320,76 +278,19 @@ function onConnChange(was, state) {
   }
 }
 
-// ---- Janus session (auto-join, reconnect with backoff) -----------------------------------
-// A minimal webRTC "adapter" shim so we do NOT have to vendor webrtc-adapter too: janus.js only
-// reads `browserDetails.{browser,version}` for its per-browser branches.
-function detectBrowser() {
-  const ua = navigator.userAgent;
-  let browser = "chrome";
-  let version = 0;
-  if (/firefox\//i.test(ua)) {
-    browser = "firefox";
-    version = parseInt((ua.match(/firefox\/(\d+)/i) || [])[1] || "0", 10);
-  } else if (/edg\//i.test(ua)) {
-    version = parseInt((ua.match(/edg\/(\d+)/i) || [])[1] || "0", 10);
-  } else if (/chrome\//i.test(ua)) {
-    version = parseInt((ua.match(/chrome\/(\d+)/i) || [])[1] || "0", 10);
-  } else if (/safari\//i.test(ua)) {
-    browser = "safari";
-    version = parseInt((ua.match(/version\/(\d+)/i) || [])[1] || "605", 10);
-  }
-  return { browser, version };
-}
-// Every Janus WebSocket goes through this wrapper so a torn-down session's socket can be closed
-// even when janus.js never got its session id (its destroy() then returns without touching the
-// socket, and a late connect would create a session nobody uses). Janus drops the sessions of a
-// closed transport.
-const NativeWebSocket = window.WebSocket;
-const liveSockets = new Set();
-function TrackedWebSocket(url, protocols) {
-  const ws = new NativeWebSocket(url, protocols);
-  liveSockets.add(ws);
-  ws.addEventListener("close", () => liveSockets.delete(ws));
-  ws.addEventListener("open", () => {
-    // Abandoned while still connecting: close it once open (after janus.js's own "create" went
-    // out — closing a CONNECTING socket makes the browser log an error).
-    if (ws.abandoned) setTimeout(() => ws.close(), 0);
-  });
-  return ws;
-}
-function abandonSockets() {
-  for (const ws of liveSockets) {
-    ws.abandoned = true;
-    if (ws.readyState === 1) ws.close();
-  }
-  liveSockets.clear();
-}
-function janusDeps() {
-  return Janus.useDefaultDependencies({
-    adapter: { browserDetails: detectBrowser() },
-    WebSocket: TrackedWebSocket,
-  });
-}
-
-let janusReady = false; // Janus.init has run
+// ---- The session (auto-join, reconnect with backoff) ----------------------------------------
 let gen = 0; // session generation: a callback from an older session is ignored
-let janus = null; // the Janus session
-let bridge = null; // the audiobridge plugin handle
-let joined = false;
-let mediaUp = false; // the PeerConnection is up (webrtcState true)
-let sentTrack = null; // the mic track the current PeerConnection carries (null = receive-only)
-let negotiating = false; // an offer is out and its answer has not been applied yet
-let micPushPending = false; // a mic change waits for that answer
-let answerTimer = null;
+let mediaUp = false; // the PeerConnection is up (connectionState "connected")
+let sentTrack = null; // the mic track the current PeerConnection carries (null = none yet)
 let reconnectAttempt = 0;
 let reconnectTimer = null;
 let reconnectAt = 0;
 let watchdogTimer = null;
 let iceTimer = null;
-// The native (in-hub WebRTC) session, intercom#42: its PeerConnection and the id the hub gave it.
+// The session's PeerConnection and the id the hub gave it (intercom#42).
 let nativePc = null;
 // A session exists (starting or up) from startSession until teardownSession: reconnectNow and the
-// resume check never start a second one in the window before janus / nativePc are set.
+// resume check never start a second one in the window before nativePc is set.
 let sessionLive = false;
 let phoneId = null;
 // The id of this page's last native session that really CONNECTED: the next offer names it as
@@ -398,10 +299,9 @@ let phoneId = null;
 // that never connects leaves the previous claim in place, which is exactly the one the hub keeps.
 let lastPhoneId = null;
 
-// The live PeerConnection of either transport (the media watchdog and the mic read it).
+// The live PeerConnection (the media watchdog and the mic read it).
 function currentPc() {
-  if (nativePc) return nativePc;
-  return (bridge && bridge.webrtcStuff && bridge.webrtcStuff.pc) || null;
+  return nativePc;
 }
 
 // Start (or restart) the session. Called at boot, by the reconnect timer, and on "come back".
@@ -411,62 +311,17 @@ function startSession() {
   reconnectTimer = null;
   reconnectAt = 0;
   const my = ++gen;
-  joined = false;
   mediaUp = false;
   sentTrack = null;
-  negotiating = false;
-  micPushPending = false;
-  clearTimeout(answerTimer);
   if (reconnectAttempt > 0) setConn("reconnecting", "skúšam…");
   else setConn("connecting");
   clearTimeout(watchdogTimer);
   watchdogTimer = setTimeout(() => {
     if (my === gen && !mediaUp) scheduleReconnect();
   }, CONNECT_TIMEOUT_MS);
-  const begin = (iceServers) => {
-    if (my !== gen) return;
-    janus = new Janus({
-      server: janusWsUrl(),
-      ...(iceServers ? { iceServers } : {}),
-      dependencies: janusDeps(),
-      success: () => {
-        if (my === gen) attachBridge(my);
-      },
-      error: () => {
-        if (my === gen) scheduleReconnect();
-      },
-      destroyed: () => {
-        if (my === gen) scheduleReconnect();
-      },
-    });
-  };
-  // The TURN servers first (issue 1453), bounded by ICE_FETCH_TIMEOUT_MS; any failure joins anyway.
-  const go = () => fetchIceServers().then(begin);
-  const startJanus = () => {
-    if (janusReady) {
-      go();
-    } else {
-      // debug:false -> Janus.log/warn/error are all no-ops, so janus.js never writes to the console.
-      Janus.init({
-        debug: false,
-        dependencies: janusDeps(),
-        callback: () => {
-          janusReady = true;
-          go();
-        },
-      });
-    }
-  };
-  // intercom#42: which transport this hub speaks, read before every session.
-  fetchTransport().then((t) => {
-    if (my !== gen) return;
-    if (t === "webrtc") {
-      fetchIceServers().then((iceServers) => {
-        if (my === gen) startNative(my, iceServers);
-      });
-    } else {
-      startJanus();
-    }
+  // The TURN servers first (issue 1453), bounded by ICE_FETCH_TIMEOUT_MS; any failure starts anyway.
+  fetchIceServers().then((iceServers) => {
+    if (my === gen) startNative(my, iceServers);
   });
 }
 
@@ -564,7 +419,6 @@ async function startNative(my, iceServers) {
       return;
     }
     phoneId = body.id;
-    joined = true;
     await pc.setRemoteDescription({ type: "answer", sdp: body.sdp });
   } catch (e) {
     if (my === gen) scheduleReconnect();
@@ -584,9 +438,6 @@ function teardownSession() {
   gen += 1;
   clearTimeout(watchdogTimer);
   clearTimeout(iceTimer);
-  const old = janus;
-  janus = null;
-  bridge = null;
   if (nativePc) {
     try {
       nativePc.close();
@@ -597,20 +448,8 @@ function teardownSession() {
   }
   leaveHub(phoneId);
   phoneId = null;
-  joined = false;
   mediaUp = false;
   sentTrack = null;
-  negotiating = false;
-  micPushPending = false;
-  clearTimeout(answerTimer);
-  if (old) {
-    try {
-      old.destroy({ cleanupHandles: true, notifyDestroyed: false });
-    } catch (e) {
-      // a destroy on a dead socket may throw — the session is gone either way.
-    }
-  }
-  abandonSockets();
   setMeterTrack(meterIn, null); // the old room track is dead: "čakám…", never a stale "ticho"
 }
 
@@ -668,7 +507,7 @@ function checkMedia() {
       const now = Date.now();
       const packets = inboundAudioPackets(report);
       // No inbound audio entry at all: this browser does not report it, so the check stays out
-      // (ICE, the connect timeout and the WebSocket still cover a session without media).
+      // (ICE and the connect timeout still cover a session without media).
       if (packets === null) return;
       if (packets !== mediaSeen.packets) {
         if (packets > 0) reconnectAttempt = 0; // the room audio flows: the backoff starts over
@@ -683,117 +522,6 @@ function checkMedia() {
     });
 }
 setInterval(checkMedia, MEDIA_CHECK_MS);
-
-function attachBridge(my) {
-  janus.attach({
-    plugin: "janus.plugin.audiobridge",
-    success: (handle) => {
-      if (my !== gen) return;
-      bridge = handle;
-      // Join MUTED, with the remembered name. The name can change later via `configure`.
-      bridge.send({
-        message: { request: "join", room: ROOM, display: displayName(), muted: true },
-      });
-    },
-    error: () => {
-      if (my === gen) scheduleReconnect();
-    },
-    onmessage: (msg, jsep) => {
-      if (my === gen) onBridgeMessage(my, msg, jsep);
-    },
-    onremotetrack: (track, mid, on) => {
-      if (my === gen && on && track.kind === "audio") attachRemote(track);
-    },
-    webrtcState: (on) => {
-      if (my !== gen) return;
-      if (on) {
-        mediaUp = true;
-        onConnected();
-      } else {
-        scheduleReconnect();
-      }
-    },
-    iceState: (state) => {
-      if (my !== gen) return;
-      if (state === "failed" || state === "closed") {
-        scheduleReconnect();
-      } else if (state === "disconnected") {
-        setConn("connecting", "sieť sa zasekla…");
-        clearTimeout(iceTimer);
-        iceTimer = setTimeout(() => {
-          if (my === gen) scheduleReconnect();
-        }, ICE_GRACE_MS);
-      } else if (state === "connected" || state === "completed") {
-        clearTimeout(iceTimer);
-        if (mediaUp) onConnected();
-      }
-    },
-    oncleanup: () => {
-      if (my === gen && joined) scheduleReconnect();
-    },
-  });
-}
-
-function onBridgeMessage(my, msg, jsep) {
-  const event = msg && msg.audiobridge;
-  if (event === "joined" && !joined) {
-    // Our own join reply (later "joined" events announce OTHER participants).
-    joined = true;
-    negotiate(my);
-  } else if (event === "event" && msg.error && (!joined || negotiating)) {
-    // A failed join (e.g. the room does not exist yet) or a rejected offer: rebuild, visibly. A
-    // rejected mic renegotiation must never leave "Počujú ťa" on screen with nobody hearing us —
-    // the rebuilt session offers WITH the mic from the start.
-    scheduleReconnect();
-  }
-  if (jsep && bridge) {
-    bridge.handleRemoteJsep({
-      jsep,
-      success: () => {
-        if (my !== gen) return;
-        negotiating = false;
-        clearTimeout(answerTimer);
-        if (micPushPending) {
-          micPushPending = false;
-          pushMicToSession(micOn);
-        }
-      },
-      error: () => {
-        if (my === gen) scheduleReconnect();
-      },
-    });
-  }
-}
-
-// The session's first offer: receive-only unless the mic was already granted (a reconnect with
-// the mic ON keeps sending it — no second permission prompt).
-// An offer is out: mark it, and give Janus ANSWER_TIMEOUT_MS to answer before rebuilding.
-function beginNegotiation(my) {
-  negotiating = true;
-  clearTimeout(answerTimer);
-  answerTimer = setTimeout(() => {
-    if (my === gen && negotiating) scheduleReconnect();
-  }, ANSWER_TIMEOUT_MS);
-}
-
-function negotiate(my) {
-  beginNegotiation(my);
-  const mic = micTrack;
-  const spec = mic
-    ? { tracks: [{ type: "audio", capture: mic, recv: true, dontStop: true }] }
-    : { tracks: [{ type: "audio", recv: true }] }; // receive-only: no getUserMedia at all
-  bridge.createOffer({
-    ...spec,
-    success: (offer) => {
-      if (my !== gen) return;
-      sentTrack = mic;
-      bridge.send({ message: { request: "configure", muted: !(micOn && mic) }, jsep: offer });
-    },
-    error: () => {
-      if (my === gen) scheduleReconnect();
-    },
-  });
-}
 
 // ---- 2 + 3. Live level meters (WebAudio AnalyserNode) -----------------------------------
 let audioCtx = null;
@@ -995,7 +723,6 @@ async function acquireMic(deviceId) {
     return acquireMic("");
   }
   const track = stream.getAudioTracks()[0];
-  track.dontStop = true; // janus.js must never stop it on a session teardown — it is ours
   track.addEventListener("ended", () => onMicEnded(track));
   const old = micTrack;
   micTrack = track;
@@ -1010,86 +737,13 @@ function onMicEnded(track) {
   if (micOn) {
     micOn = false;
     setMicUi("off");
-    sendMute(true);
   }
 }
 
-function sendMute(muted) {
-  // The native session has no mute message: the disabled track sends silence (intercom#42).
-  if (bridge && joined) bridge.send({ message: { request: "configure", muted } });
-}
-
-// The audio transceiver of the live PeerConnection (the receive-only offer created it).
-function audioTransceiver() {
-  const pc = currentPc();
-  if (!pc) return null;
-  return pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === "audio") || null;
-}
-
-// Put the current mic into the live session WITHOUT rebuilding it. The track goes straight onto
-// the audio transceiver's sender: janus.js 1.1.2's own replace path (createOffer replace:true /
-// replaceTracks) dereferences its null local stream after a receive-only offer and throws. On the
-// FIRST ON the transceiver turns recvonly -> sendrecv and janus.js only creates the renegotiation
-// offer (tracks: [] = "nothing to capture"); a later device change is a plain sender swap with no
-// renegotiation. While an offer is out, the change waits for its answer.
-function pushMicToSession(unmute) {
-  if (nativePc) {
-    pushMicNative();
-    return;
-  }
-  if (!bridge || !joined || !micTrack) return;
-  if (negotiating) {
-    micPushPending = true;
-    return;
-  }
-  const tr = audioTransceiver();
-  if (!tr) {
-    scheduleReconnect(); // no PeerConnection to put the mic on — the rebuilt session offers WITH it
-    return;
-  }
-  const my = gen;
-  const track = micTrack;
-  if (!sentTrack) {
-    beginNegotiation(my);
-    tr.sender.replaceTrack(track).then(
-      () => {
-        if (my !== gen) return;
-        if (tr.setDirection) tr.setDirection("sendrecv");
-        else tr.direction = "sendrecv";
-        bridge.createOffer({
-          tracks: [],
-          success: (offer) => {
-            if (my !== gen) return;
-            sentTrack = track;
-            bridge.send({ message: { request: "configure", muted: !micOn }, jsep: offer });
-          },
-          error: () => {
-            if (my === gen) scheduleReconnect();
-          },
-        });
-      },
-      () => {
-        if (my === gen) scheduleReconnect();
-      }
-    );
-    return;
-  }
-  if (sentTrack !== track) {
-    tr.sender.replaceTrack(track).then(
-      () => {
-        if (my === gen) sentTrack = track;
-      },
-      () => {
-        if (my === gen) scheduleReconnect();
-      }
-    );
-  }
-  if (unmute) sendMute(false);
-}
-
-// The native session's mic (intercom#42): its first offer was already sendrecv, so a new or
-// changed mic is a plain sender swap, never a renegotiation; on/off is `track.enabled`.
-function pushMicNative() {
+// Put the current mic into the live session WITHOUT rebuilding it (intercom#42): the first offer
+// was already sendrecv, so a new or changed mic is a plain sender swap, never a renegotiation;
+// on/off is `track.enabled` (a disabled track sends silence; the hub has no mute message).
+function pushMicToSession() {
   const pc = nativePc;
   if (!pc || !micTrack || sentTrack === micTrack) return;
   const tr = pc.getTransceivers().find((t) => t.receiver && t.receiver.track && t.receiver.track.kind === "audio");
@@ -1120,14 +774,13 @@ async function turnMicOn() {
   micTrack.enabled = true;
   setMicUi("on");
   setMeterTrack(meterMic, micTrack);
-  pushMicToSession(true);
+  pushMicToSession();
 }
 function turnMicOff() {
   micOn = false;
-  if (micTrack) micTrack.enabled = false; // belt and braces: silence even before Janus mutes
+  if (micTrack) micTrack.enabled = false; // the sender now sends silence
   setMicUi("off");
   setMeterTrack(meterMic, null);
-  sendMute(true);
 }
 micToggle.addEventListener("click", () => {
   if (micToggle.dataset.state === "pending") return;
@@ -1164,12 +817,11 @@ micSelect.addEventListener("change", async () => {
   } catch (e) {
     setMicUi("denied");
     micOn = false;
-    sendMute(true);
     return;
   }
   micTrack.enabled = micOn;
   if (micOn) setMeterTrack(meterMic, micTrack);
-  pushMicToSession(micOn);
+  pushMicToSession();
 });
 
 function openSettings() {
@@ -1207,7 +859,6 @@ nameForm.addEventListener("submit", (e) => {
   store(NAME_KEY, name);
   nameSheet.hidden = true;
   showName();
-  if (bridge && joined) bridge.send({ message: { request: "configure", display: name } });
   if (nativePc && phoneId) {
     fetch(`/api/phone/${encodeURIComponent(phoneId)}/display`, {
       method: "POST",

@@ -62,10 +62,10 @@ paths:
   - the Discord watcher runs (above) and every tag is answered at once in the thread;
   - `python3 scripts/event_watch.py` runs in the background: it polls both hubs' public
     `/api/state` every 30 s and EXITS on an anomaly (a hub stops answering, `lost_ticks`, an
-    underrun/overrun burst, the Janus leg leaving the room or rejoining, the WebRTC relay not
+    underrun/overrun burst, the WebRTC relay not
     `allocated` or its failures growing, a phone's ICE failed); then look at that box at once
     (MCP read-only, journal), fix what is ours (a hub restart is the work, `approval-scope.md`),
     tell camera-box / dstack what is theirs, say in the thread what happened if a cameraman is hit,
     and start the watcher again. Its fetch sets its own User-Agent: Cloudflare 403s urllib's.
-  - After the event: read the logs (nginx `/janus` + `GET /` reloads, cloudflared, the hub) for
+  - After the event: read the logs (nginx `GET /` reloads, cloudflared, the hub's `webrtc:` session lines) for
     the open tickets before camera-box installs anything.

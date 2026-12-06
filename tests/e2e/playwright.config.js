@@ -1,19 +1,21 @@
 // @ts-check
 // Playwright config for the phone interkom PWA E2E (issue 1345, the 25.9.2026 phone UX rework).
-// One webServer: the stdlib stub hub (stub_hub.py) that serves the REAL web client plus a
-// stubbed hub API and the fake Janus. One worker. The `phone` project is Chromium at a phone-sized
-// viewport with the Chromium fake-media flags, so both level meters have a real (fake-device) audio
-// signal; it runs every spec but the WebKit-only upgrade spec. The `iphone-webkit` project (issue
-// 1379) is the iPhone engine and runs only picture-sw.spec.js (the picture with the service worker in
-// control -- a WebKit-only failure that no Chromium run can catch) and picture-sw-upgrade.spec.js.
+// The stdlib stub hub (stub_hub.py) serves the REAL web client plus a stubbed hub API (the moving
+// MJPEG picture, the `/api/ice` modes) and no WebRTC leg. One worker. The `phone` project is Chromium
+// at a phone-sized viewport with the Chromium fake-media flags, on the stub: the picture with the
+// service worker (picture-sw.spec.js) and the ICE servers (ice.spec.js), the page's audio held by
+// quiet-phone.js. The `iphone-webkit` project (issue 1379) is the iPhone engine and runs only
+// picture-sw.spec.js (the picture with the service worker in control -- a WebKit-only failure that
+// no Chromium run can catch) and picture-sw-upgrade.spec.js.
 //
 // Autoplay is ALLOWED here (an installed PWA / a site the phone already trusts). Playwright-driven
 // Chromium plays media without a gesture whatever --autoplay-policy says (probed 25.9.2026: a plain
 // WAV and a MediaStream both play, headless shell AND headed), so the blocked-autoplay test
 // emulates the browser policy itself (see phone.spec.js) instead of a second project.
 //
-// intercom#42: the `webrtc` project runs webrtc.spec.js against the REAL hub on adapter "webrtc"
-// (webrtc.toml); the spec starts and stops that hub itself, on the base port + 4..6. Phase 3's
+// intercom#42: the `webrtc` project runs webrtc.spec.js and phone.spec.js (the phone UX, on the
+// page's one transport since Janus was removed in 1.9.43) against the REAL hub on adapter "webrtc"
+// (webrtc.toml); each spec starts and stops that hub itself, on the base port + 4..6. Phase 3's
 // webrtc-turn.spec.js (forced relay) adds coturn + a fake TURN key API + a second hub on + 7..11.
 // intercom#34: the `levels` project runs levels.spec.js against the REAL hub binary (the second
 // webServer, start-levels-hub.js: the cutter's loopback level page). The phone projects ignore it.
@@ -55,16 +57,16 @@ module.exports = defineConfig({
     trace: "off",
   },
   projects: [
-    // Every spec except the WebKit-only worker-upgrade spec (see its header).
-    { name: "phone", use: phone(), testIgnore: /(picture-sw-upgrade|levels|webrtc|webrtc-turn)\.spec\.js$/ },
+    // The stub-hub specs except the WebKit-only worker-upgrade spec (see its header).
+    { name: "phone", use: phone(), testMatch: /(picture-sw|ice)\.spec\.js$/ },
     // The iPhone engine (issue 1379): WebKit at the iPhone 14 shape. Only the picture/service-worker
     // specs run here -- the audio specs lean on Chromium's fake media devices, which WebKit lacks.
     { name: "iphone-webkit", use: { ...devices["iPhone 14"] }, testMatch: /picture-sw(-upgrade)?\.spec\.js$/ },
     // The in-hub WebRTC phone leg (intercom#42): the phone page on the REAL hub with
-    // adapter = "webrtc". The spec starts, kills and restarts that hub itself (webrtc-hub.js).
+    // adapter = "webrtc". Each spec starts, kills and restarts that hub itself (webrtc-hub.js).
     {
       name: "webrtc",
-      testMatch: /webrtc(-turn)?\.spec\.js$/,
+      testMatch: /(webrtc|webrtc-turn|phone)\.spec\.js$/,
       use: { ...phone(), baseURL: webrtcHub.BASE_URL },
     },
     // The cutter's level page on the notebook (intercom#34): a desktop Chromium on the real hub.

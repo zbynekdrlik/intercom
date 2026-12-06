@@ -5,7 +5,7 @@
 //! infallible and cannot refuse. This loop accepts itself, asks the guard about the connection's
 //! local and peer addresses, and drops a refused stream before a byte is read. It serves the rest the way
 //! `axum::serve` does inside: hyper-util's auto (HTTP/1 + HTTP/2) connection with upgrades (the
-//! `/ws` and `/janus` WebSocket routes) under a graceful-shutdown watcher.
+//! `/ws` WebSocket route) under a graceful-shutdown watcher.
 
 use std::future::Future;
 use std::sync::Arc;

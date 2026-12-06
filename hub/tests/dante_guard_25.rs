@@ -1,4 +1,4 @@
-//! intercom#25 (dstack two-networks.md §4, option B): the hub's HTTP, VBAN and Janus RTP sockets
+//! intercom#25 (dstack two-networks.md §4, option B): the hub's HTTP, VBAN and WebRTC sockets
 //! keep listening on all addresses and drop at once whatever arrives on the Dante leg; the NDI
 //! picture never connects a source at a Dante address; a bind inside the Dante leg is refused.
 
@@ -241,7 +241,7 @@ fn a_guard_with_neither_iface_nor_subnet_filters_nothing() {
 #[test]
 fn a_bind_inside_the_dante_leg_is_refused_at_start() {
     let g = DanteGuard::new(None, vec![net("10.70.0.0/16")]);
-    let e = check_bind(&g, "janus rtp_bind", "10.70.0.9:6990".parse().unwrap()).unwrap_err();
+    let e = check_bind(&g, "webrtc udp_bind", "10.70.0.9:6992".parse().unwrap()).unwrap_err();
     assert!(e.to_string().contains("Dante address"), "{e}");
     check_bind(&g, "vban_bind", "0.0.0.0:6980".parse().unwrap()).unwrap();
     check_bind(&g, "bind", "10.77.9.202:8790".parse().unwrap()).unwrap();
@@ -601,7 +601,7 @@ fn the_daemon_builds_one_guard_from_the_dlink_iface_and_dante_subnet() {
         main.contains(".spawn_refresher()"),
         "the dlink iface is followed"
     );
-    for bind in ["\"bind\"", "\"vban_bind\"", "\"janus rtp_bind\""] {
+    for bind in ["\"bind\"", "\"vban_bind\"", "\"webrtc udp_bind\""] {
         assert!(main.contains(bind), "check_bind covers {bind}");
     }
 }
@@ -623,13 +623,17 @@ fn every_socket_asks_the_guard() {
         "VBAN only ever sees admitted datagrams"
     );
     assert!(!main.contains("vban_socket.recv_from("));
-    let rtp = src("src/janus_rtp.rs");
-    assert!(rtp.contains("enable_guarded(&socket, &dante_guard"));
-    assert!(
-        squash(&rtp).contains("recv_admitted(&socket,&mutrecv_buf,&dante_guard,local_port"),
-        "RTP only ever sees admitted datagrams"
-    );
-    assert!(!rtp.contains("socket.recv_from("));
+    // The phones' WebRTC sockets (intercom#42; the Janus RTP socket it replaced went in 1.9.43):
+    // the phones' socket and every TURN allocation's socket are guarded, and both receive through
+    // `pktinfo` with the guard asked for every datagram, never a plain `recv_from`.
+    let leg = src("src/webrtc_leg.rs");
+    assert!(leg.contains("enable_guarded(&socket, &cfg.dante_guard"));
+    assert!(leg.contains("enable_guarded(&*sock, guard"));
+    assert!(squash(&leg).contains("pktinfo::recv_from_with_info(&self.socket"));
+    assert!(squash(&leg).contains("pktinfo::recv_from_with_info(&rsock"));
+    assert!(squash(&leg).contains("guard.check_datagram(local.port(),info,from)"));
+    assert!(squash(&leg).contains("self.guard.check_datagram(self.local.port(),info,from)"));
+    assert!(!leg.contains("socket.recv_from("));
     let ndi = src("src/ndi_video/ndi_source.rs");
     assert!(
         ndi.contains("is_dante("),

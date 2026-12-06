@@ -10,10 +10,10 @@
 //! PCM16 back to `camN.lan:6980`); and exposes [`state`] over [`http`] (`/api/state` JSON + a 1 Hz
 //! `/ws` push + `/api/version`).
 //!
-//! M1 scope is the VBAN leg + the engine + observability. The MiniFuse/PipeWire adapter (cutters,
-//! speakers, line-3/4, the −8/−10 dB program refs into the cans), Janus + the phone PWA + the
-//! Interkom video, and the cut-over are M2/M3/M4 — those participants are declared in the matrix
-//! with `adapter = "none"` and are computed by the engine but not yet delivered.
+//! Besides the VBAN legs it runs the local card / PipeWire / HDMI / Dante legs, the phones' in-hub
+//! WebRTC leg (intercom#42; the Janus audiobridge leg it replaced was removed in 1.9.43) with the
+//! phone PWA, and the Interkom picture. A participant declared with `adapter = "none"` is computed
+//! by the engine but not delivered.
 
 pub mod alsa_card;
 pub mod alsa_leg;
@@ -31,19 +31,14 @@ pub mod hdmi_leg;
 pub mod http;
 pub mod http_serve;
 pub mod inputs;
-pub mod janus_codec;
-pub mod janus_pacing;
-pub mod janus_relay;
-pub mod janus_rtp;
-pub mod janus_sender;
-pub mod janus_ws_guard;
 pub mod levels;
 pub mod levels_http;
 pub mod local_audio;
 pub mod matrix;
 pub mod mix_thread;
-pub mod mulaw;
 pub mod ndi_video;
+pub mod phone_codec;
+pub mod phone_pacing;
 pub mod pip;
 pub mod pipe_fill;
 pub mod pktinfo;

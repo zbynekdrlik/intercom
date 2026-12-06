@@ -15,18 +15,19 @@ fn read(rel: &str) -> String {
 }
 
 #[test]
-fn systemd_unit_loads_the_room_secret_credential_and_keeps_dynamicuser() {
+fn systemd_unit_keeps_dynamicuser_and_no_longer_loads_the_janus_room_credential() {
     let unit = read("systemd/intercom-hub.service");
-    // The production unit runs DynamicUser=yes (unchanged) and reads the root-owned 0600 room secret
-    // through systemd's credential store — LoadCredential drops it 0400 owned by the dynamic user, so
-    // the hub can read it without dropping the sandbox (issue 1345 M3 follow-up b).
+    // The production unit runs DynamicUser=yes (unchanged). It loaded the Janus room secret through
+    // systemd's credential store (issue 1345 M3 follow-up b) until Janus was removed in 1.9.43
+    // (intercom#42): a LoadCredential= of a file camera-box no longer provisions would fail the
+    // hub's start, so it must be gone with the leg.
     assert!(
-        unit.contains("LoadCredential=janus-room.secret:/etc/intercom-hub/janus-room.secret"),
-        "the unit must LoadCredential the room secret from its 0600 file"
+        !unit.contains("janus"),
+        "the unit names nothing of the removed Janus leg"
     );
     assert!(
         unit.contains("DynamicUser=yes"),
-        "the unit keeps DynamicUser=yes (the credential store makes the 0600 secret readable)"
+        "the unit keeps DynamicUser=yes"
     );
 }
 

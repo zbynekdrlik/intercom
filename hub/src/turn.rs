@@ -1,18 +1,18 @@
-//! TURN credentials for the phone page and for Janus (issue 1453).
+//! TURN credentials for the phone page and for the hub's own WebRTC relay (issue 1453,
+//! intercom#42 phase 3).
 //!
 //! A phone on mobile data reaches the intercom page through the strih box's outbound Cloudflare
 //! Tunnel, but the WebRTC media needs a relay both ends can reach: the venue uplink is CGNAT, so
-//! Janus has only LAN host candidates. Both sides therefore get Cloudflare Realtime TURN
+//! the hub has only LAN host candidates. Both sides therefore get Cloudflare Realtime TURN
 //! credentials, minted here from the box's TURN key:
 //!
-//! - `GET /api/ice` (the PWA, before it opens the Janus session) -> `{"turn":"on","iceServers":[..]}`.
+//! - `GET /api/ice` (the PWA, before it opens a session) -> `{"turn":"on","iceServers":[..]}`.
 //!   It ALWAYS answers 200: without a key it is `{"turn":"off","reason":..,"iceServers":[]}`, after
 //!   a failed mint `{"turn":"error",..}`. Chromium logs every 4xx/5xx resource load as a console
 //!   error, and the page keeps a clean console, so "no TURN" is a 200 the page reads as "use the
 //!   default", never an error status.
-//! - `GET /api/turn-rest` (Janus's `nat.turn_rest_api`, called per PeerConnection on loopback) ->
-//!   the draft-uberti JSON `{"username","password","ttl","uris"}`; 404 with the reason when the box
-//!   has no key, 502 when the mint failed.
+//! - the WebRTC leg's relay (`crate::webrtc_turn`) asks the same minter (its cache, its refresher).
+//!   (`GET /api/turn-rest`, Janus's TURN REST endpoint, went with Janus in 1.9.43.)
 //!
 //! The key (Cloudflare's key id + key API token) lives in a 0600 TOML file, by default
 //! `/etc/intercom-hub/turn.toml`. The provisioned hub runs as the operator (setup-strih step 12) and
@@ -24,8 +24,8 @@
 //!
 //! Credentials are minted for `TURN_TTL_S` and reused until 2/3 of it has passed, so a phone always
 //! gets at least a third of the lifetime. Concurrent callers wait on one mint. The hub warms the cache
-//! at start and renews it before the 2/3 point (`TurnMinter::spawn_refresher`), so a page or Janus
-//! request does not normally wait on Cloudflare. When a mint fails, a cached set that has not expired
+//! at start and renews it before the 2/3 point (`TurnMinter::spawn_refresher`), so a page or the
+//! relay does not normally wait on Cloudflare. When a mint fails, a cached set that has not expired
 //! yet is served (with a warning) instead of an error, and the failure is remembered for
 //! `TURN_FAILURE_BACKOFF_S`: during an outage a burst of page loads costs one mint attempt, not one each.
 
@@ -188,7 +188,7 @@ pub fn is_port_53(url: &str) -> bool {
     host_port.rsplit(':').next() == Some("53")
 }
 
-/// A `turn:` / `turns:` url (Janus's TURN REST parser takes only those).
+/// A `turn:` / `turns:` url (a usable answer needs at least one).
 pub fn is_turn_url(url: &str) -> bool {
     url.starts_with("turn:") || url.starts_with("turns:")
 }
@@ -264,17 +264,6 @@ pub fn ice_servers_unavailable_json(state: &str, reason: &str) -> Value {
     json!({ "turn": state, "reason": reason, "iceServers": [] })
 }
 
-/// Janus's TURN REST answer (draft-uberti-behave-turn-rest): only the turn/turns urls.
-pub fn turn_rest_json(c: &IceCredentials, ttl_left_s: u64) -> Value {
-    let uris: Vec<&String> = c.urls.iter().filter(|u| is_turn_url(u)).collect();
-    json!({
-        "username": c.username,
-        "password": c.credential,
-        "ttl": ttl_left_s,
-        "uris": uris,
-    })
-}
-
 /// A cached set minted `elapsed_ms` ago is reused until 2/3 of its `ttl_s`.
 pub fn cache_fresh(elapsed_ms: u64, ttl_s: u64) -> bool {
     u128::from(elapsed_ms) * 3 < u128::from(ttl_s) * 2000
@@ -308,7 +297,7 @@ pub fn refresh_wait_s(ttl_left: u64, ttl_s: u64) -> u64 {
     }
 }
 
-/// Why `/api/ice` / `/api/turn-rest` have no credentials.
+/// Why `/api/ice` / the WebRTC relay have no credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnError {
     /// The box has no usable TURN key (the reason names the file).
@@ -407,11 +396,11 @@ impl TurnMinter {
         });
         match minter {
             Ok((m, hint)) => {
-                tracing::info!(path = %path.display(), key = %hint, "turn: Cloudflare TURN key loaded -- /api/ice + /api/turn-rest mint credentials");
+                tracing::info!(path = %path.display(), key = %hint, "turn: Cloudflare TURN key loaded -- /api/ice + the WebRTC relay mint credentials");
                 m
             }
             Err(reason) => {
-                tracing::info!(%reason, "turn: off -- /api/ice answers turn=off, /api/turn-rest 404 (issue 1453)");
+                tracing::info!(%reason, "turn: off -- /api/ice answers turn=off, the WebRTC leg has no relay (issue 1453)");
                 Self::off(reason)
             }
         }
@@ -487,8 +476,8 @@ impl TurnMinter {
         Err(TurnError::Upstream(reason))
     }
 
-    /// Warm the cache now and renew it before the 2/3 point for the hub's lifetime, so a page or
-    /// Janus request does not normally wait on Cloudflare. Nothing is spawned when TURN is off.
+    /// Warm the cache now and renew it before the 2/3 point for the hub's lifetime, so a page or the
+    /// relay does not normally wait on Cloudflare. Nothing is spawned when TURN is off.
     /// Needs a tokio runtime.
     pub fn spawn_refresher(self: &Arc<Self>) {
         if self.off_reason().is_some() {

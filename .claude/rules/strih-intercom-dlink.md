@@ -195,9 +195,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   interface, so a Dante host that dials the LAN address over the Dante leg is caught by its own
   address. The rest is served through hyper-util `auto` with upgrades and graceful shutdown, and
   the WebSocket, h2c and shutdown tests pin that. Never go back to `axum::serve` (also pinned).
-- **UDP:** VBAN and Janus RTP enable `IP_PKTINFO` with `pktinfo::enable_guarded`, which is fatal
-  while the guard is active. They read only through `pktinfo::recv_admitted`, a `recvmsg` loop on
-  tokio's `async_io` that drops a refused datagram before the caller sees it. A datagram is refused
+- **UDP:** VBAN and the WebRTC leg (its phones' socket and every TURN allocation's socket; the Janus
+  RTP socket until 1.9.43) enable `IP_PKTINFO` with `pktinfo::enable_guarded`, which is fatal while
+  the guard is active. VBAN reads only through `pktinfo::recv_admitted`, a `recvmsg` loop on tokio's
+  `async_io` that drops a refused datagram before the caller sees it; the WebRTC leg reads through
+  `pktinfo::recv_from_with_info` and asks `DanteGuard::check_datagram` for every datagram. A datagram is refused
   when its ingress ifindex is the dlink iface or its destination or source is Dante. An active
   guard refuses a datagram without packet info (a truncated control message, warned once).
 - **IPv4 binds only while the guard is active** (`check_bind`). Linux attaches `IP_PKTINFO` to
@@ -207,10 +209,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   reads them once a second without waiting. The first refusal on each port is a warning, and the
   counts appear on `/api/state` as `dante_refusals` (omitted while empty). On a box whose nft
   already blocks the leg they stay empty; a count means that line was missing.
-- **Announcements:** a `bind` / `vban_bind` / `rtp_bind` inside the Dante leg fails at start
-  (`check_bind`; `rtp_bind`'s IP is what Janus is told). NDI `connect` skips a source whose
-  `p_url_address` is Dante and keeps looking. Janus's own ICE candidates come from its core config,
-  which belongs to camera-box: camera-box#1499.
+- **Announcements:** a `bind` / `vban_bind` / `[webrtc] udp_bind` inside the Dante leg fails at
+  start (`check_bind`); the WebRTC leg's default host candidates leave the Dante leg out
+  (`is_excluded` = `DanteGuard::is_dante`). NDI `connect` skips a source whose `p_url_address` is
+  Dante and keeps looking. (The Janus `rtp_bind` and Janus's own ICE candidates, camera-box#1499,
+  went with Janus in 1.9.43.)
 - Tests: `hub/tests/dante_guard_25.rs`. It drives the real `IP_PKTINFO` on loopback (`lo` as the
   dlink iface) and the real accept loop (`DANTE_SUBNET` 127.0.0.0/8: closed with no byte; another
   subnet: 200).

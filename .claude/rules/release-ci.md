@@ -95,7 +95,12 @@ paths:
   and downloads its `intercom-hub-linux-amd64` artifact (chmod 0755). It uses the base port + 1..3.
 - Since intercom#42 the `webrtc` project starts the REAL hub too, from the spec itself
   (`webrtc-hub.js`, `adapter = "webrtc"`), on the base port + 4..6 (HTTP, VBAN, WebRTC UDP); the
-  same binary, nothing extra to wire on CI.
+  same binary, nothing extra to wire on CI. Since 1.9.43 (Janus removed) `phone.spec.js` runs
+  there too (the phone UX on the real hub); the `phone` project keeps only the stub-hub specs
+  (`picture-sw`, `ice`), whose audio `quiet-phone.js` holds. A spec on that hub closes each page
+  with `runBeforeUnload: true` and waits for `webrtc.phones` to empty: Playwright's plain close
+  fires no pagehide, so no DELETE, and the leftover sessions fill `webrtc.toml`'s 4 slots for
+  ~25 s (the next offers get 503s, a console line).
 - Since intercom#42 phase 3 the relay tests need coturn's `turnserver` (`$INTERCOM_TURNSERVER` or
   PATH; missing = FAIL): `cargo test -p intercom-hub` (`webrtc_turn_relay_42`) and the `webrtc`
   project's `webrtc-turn.spec.js` (a second hub on the base port + 7..9, coturn on 127.0.0.2 at

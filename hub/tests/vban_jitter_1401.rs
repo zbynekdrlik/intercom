@@ -168,7 +168,7 @@ fn an_underrun_is_one_whole_silent_block_and_the_reprime_starts_at_the_target() 
     );
 
     // The late packets arrive in one burst: the underrun counts, and the very next pop re-primes
-    // EXACTLY at the same target (the janus_pacing precedent): the oldest frames past the prime
+    // EXACTLY at the same target (the phone_pacing precedent): the oldest frames past the prime
     // land in the gap that is already there.
     jb.push_at(&mono(ramp((PRIME + 100) as i16, 700)), t0);
     assert_eq!(jb.underruns, 1);
@@ -468,8 +468,8 @@ fn the_card_capture_is_the_same_resampler_leg_and_the_others_report_no_fill() {
     assert!(plain.network_stats().is_none());
     // Issue 1461 lane 2: the phones' ingress is the same resampler leg (the local-capture ring
     // is gone).
-    let phones = JitterBuffer::janus_capture(32 * BLOCK, 2048, 48_000);
-    assert_eq!(phones.kind(), BufferKind::JanusCapture);
+    let phones = JitterBuffer::phone_capture(32 * BLOCK, 2048, 48_000);
+    assert_eq!(phones.kind(), BufferKind::PhoneCapture);
     assert_eq!(phones.network_stats().unwrap().target_frames, 2048);
     // A missed tick leaves them untouched.
     let t0 = Instant::now();

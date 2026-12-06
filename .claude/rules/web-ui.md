@@ -11,8 +11,9 @@ paths:
 
 The house stack's Web UI row (owner 21.11.2026, `~/.claude/rules/house-stack.md`). Design: #48
 comment "Design (21.11.2026)": one Leptos CSR crate for both pages, phase A the cutters' level
-mixer (DONE), phase B the phone PWA (`web/app.js`) after intercom#42 phase 5 removes Janus. Until
-then `web/app.js` is maintained as is and the phone listener (`:8790`) serves `web/`.
+mixer (DONE), phase B the phone PWA (`web/app.js`), now unblocked: intercom#42 removed Janus in
+1.9.43, so `web/app.js` has the native WebRTC path only. Until phase B lands `web/app.js` is
+maintained as is and the phone listener (`:8790`) serves `web/`.
 
 ## Shape
 

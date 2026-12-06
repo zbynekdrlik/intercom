@@ -7,8 +7,8 @@
 //!   every SCHED_OTHER task, so a few ms of contention on the box no longer makes the loop more
 //!   than a period late (live 4.10.2026: the tokio workers sat on the busy E-cores and the loop
 //!   missed ticks in clusters, several right on the strih-snv dantesync NTP bursts). It stays below
-//!   dantesync (50) and PipeWire's own real-time threads. The tokio runtime (HTTP, the Janus
-//!   session, the VBAN receive task) and the picture thread stay SCHED_OTHER.
+//!   dantesync (50) and PipeWire's own real-time threads. The tokio runtime (HTTP, the WebRTC
+//!   network task, the VBAN receive task) and the picture thread stay SCHED_OTHER.
 //! - The unit grants it with `LimitRTPRIO=10` (`systemd/intercom-hub.service`). Refused (no grant,
 //!   a container), the thread logs ONE loud warning and runs SCHED_OTHER ([`apply_realtime`]): the
 //!   hub never fails to start over it.
