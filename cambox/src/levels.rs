@@ -9,7 +9,8 @@
 //!   s (a hub from v1.9.42 sends a -30 dBFS pip every 10 s, so a live hub is never `no_feed`);
 //!   `ok` otherwise.
 //! - **`playback_starved`**: the card took fewer than [`STARVED_RATIO`] of the frames a second
-//!   holds (cam5 6.12.2026: 38 dips to 47472..47898 samples/s with a clean hub feed).
+//!   holds, 47520 (cam5 6.12.2026: 38 dips to 47472..47898 samples/s with a clean hub feed; this
+//!   catches the deepest, 47472..47505, not the shallow ones).
 //!
 //! Each change of either is ONE log line (a warn going bad, an info coming back), never a line a
 //! second.
@@ -135,7 +136,12 @@ pub struct HeadsetWatch {
     path: HeadsetPath,
     starved: bool,
     silent_run: u32,
+    /// The loudest fed second of the silent run whose NEXT second was silent too.
     fed_in_run: Option<f64>,
+    /// The last second's received level, when it was fed and silent: it counts once the next
+    /// second is silent too. Return audio plays ~25 ms after it arrives (the queue and the lead),
+    /// so audio that arrives at the end of a second is written in the next one.
+    pending_fed: Option<f64>,
     since_fed: Option<u32>,
     window: Window,
 }
@@ -147,6 +153,7 @@ impl Default for HeadsetWatch {
             starved: false,
             silent_run: 0,
             fed_in_run: None,
+            pending_fed: None,
             since_fed: None,
             window: Window::default(),
         }
@@ -188,21 +195,32 @@ impl HeadsetWatch {
     pub fn observe(&mut self, second: &Second) -> (Vec<Event>, Option<Window>) {
         let mut events = Vec::new();
         let fed = second.received_dbfs.filter(|&d| d > FED_DBFS);
-        let silent = second.written_dbfs.is_none_or(|d| d <= SILENT_DBFS);
-        if silent {
-            self.silent_run += 1;
-            if let Some(level) = fed {
-                self.fed_in_run = Some(self.fed_in_run.map_or(level, |l: f64| l.max(level)));
-            }
-        } else {
-            self.silent_run = 0;
-            self.fed_in_run = None;
-        }
         self.since_fed = if fed.is_some() {
             Some(0)
         } else {
             self.since_fed.map(|s| s.saturating_add(1))
         };
+        // Nothing written (the card is not open) tells nothing about the path: the run waits.
+        match second.written_dbfs.map(|d| d <= SILENT_DBFS) {
+            Some(true) => {
+                self.silent_run += 1;
+                if let Some(level) = self.pending_fed.take() {
+                    self.fed_in_run = Some(self.fed_in_run.map_or(level, |l: f64| l.max(level)));
+                }
+                self.pending_fed = fed;
+            }
+            Some(false) => {
+                self.silent_run = 0;
+                self.fed_in_run = None;
+                self.pending_fed = None;
+            }
+            None => {}
+        }
+        // A hub that stopped sending: no longer "fed".
+        if self.since_fed.is_none_or(|s| s >= NO_FEED_SECONDS) {
+            self.fed_in_run = None;
+            self.pending_fed = None;
+        }
 
         let path = match (self.fed_in_run, self.since_fed) {
             (Some(_), _) if self.silent_run > SILENT_SECONDS => HeadsetPath::SilentWhileFed,
@@ -260,7 +278,12 @@ pub fn event_line(event: &Event) -> String {
         } => format!(
             "headset path silent while fed: return audio arrives (up to {received_dbfs:.1} dBFS) but the card was written silence for {seconds} s"
         ),
-        Event::PathBack { now } => format!("headset path plays again (now {})", now.code()),
+        Event::PathBack { now } => match now {
+            HeadsetPath::NoFeed => {
+                "headset path no longer silent while fed: no return audio above -50 dBFS for 12 s (now no_feed)".to_string()
+            }
+            _ => format!("headset path plays again (now {})", now.code()),
+        },
         Event::Starved {
             consumed_per_s,
             expected,
@@ -379,12 +402,75 @@ mod tests {
         let mut watch = HeadsetWatch::default();
         let quiet = silent(Some(-120.0));
         feed(&mut watch, &[FED]);
-        // The path dies: 9 silent seconds without a pip, then a pip that is not played.
+        // The path dies: 9 silent seconds without a pip, then a pip that is not played, in its
+        // second and in the next.
         assert_eq!(feed(&mut watch, &[quiet; 9]), []);
-        let events = feed(&mut watch, &[silent(Some(-30.0))]);
+        assert_eq!(feed(&mut watch, &[silent(Some(-30.0))]), []);
+        let events = feed(&mut watch, &[quiet]);
         assert!(matches!(
             events[..],
-            [Event::SilentWhileFed { seconds: 10, .. }]
+            [Event::SilentWhileFed { seconds: 11, .. }]
+        ));
+    }
+
+    /// Review finding: a pip that arrives at the very end of a second on a quiet channel is
+    /// written in the next second. That is a working path, never a warning.
+    #[test]
+    fn a_pip_played_in_the_next_second_is_no_warning() {
+        let mut watch = HeadsetWatch::default();
+        let quiet = silent(Some(-120.0));
+        feed(&mut watch, &[FED]);
+        for _ in 0..30 {
+            assert_eq!(feed(&mut watch, &[quiet; 9]), []);
+            assert_eq!(feed(&mut watch, &[silent(Some(-30.0))]), []);
+            let played = Second {
+                received_dbfs: Some(-120.0),
+                written_dbfs: Some(-6.5),
+                ..FED
+            };
+            assert_eq!(feed(&mut watch, &[played]), []);
+            assert_eq!(watch.path(), HeadsetPath::Ok);
+        }
+    }
+
+    #[test]
+    fn a_hub_that_stops_while_the_path_is_silent_becomes_no_feed_with_one_line() {
+        let mut watch = HeadsetWatch::default();
+        feed(&mut watch, &[FED]);
+        feed(&mut watch, &[silent(Some(-20.0)); 6]);
+        assert_eq!(watch.path(), HeadsetPath::SilentWhileFed);
+        let events = feed(&mut watch, &[silent(None); 12]);
+        assert_eq!(
+            events,
+            [Event::PathBack {
+                now: HeadsetPath::NoFeed
+            }]
+        );
+        assert!(event_line(&events[0]).contains("no_feed"));
+    }
+
+    #[test]
+    fn a_card_that_writes_nothing_neither_counts_as_silence_nor_ends_the_run() {
+        let mut watch = HeadsetWatch::default();
+        let closed = Second {
+            received_dbfs: Some(-20.0),
+            written_dbfs: None,
+            ..FED
+        };
+        assert_eq!(feed(&mut watch, &[FED]), []);
+        assert_eq!(
+            feed(&mut watch, &[closed; 10]),
+            [],
+            "nothing written: no warning"
+        );
+        assert_eq!(watch.path(), HeadsetPath::Ok);
+        // A silent run goes on across it.
+        feed(&mut watch, &[silent(Some(-20.0)); 2]);
+        feed(&mut watch, &[closed; 3]);
+        let events = feed(&mut watch, &[silent(Some(-20.0)); 2]);
+        assert!(matches!(
+            events[..],
+            [Event::SilentWhileFed { seconds: 4, .. }]
         ));
     }
 

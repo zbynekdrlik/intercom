@@ -15,14 +15,19 @@
 //! **Before** is the loop without [`PlaybackLead`]: nothing holds the lead, so it keeps what the
 //! start left. cam7 (6.12.2026, the in-program intercom with the same 256-frame periods and the same
 //! card) read `snd_pcm_delay` at 256..768 frames, median 576, over 300 reads; the start values here
-//! are that median and both ends. **After** is the real [`PlaybackLead`] and [`lead::apply`].
+//! are that median and both ends; the old loop's numbers are those of this model, nothing of the old
+//! code runs. **After** is the real [`PlaybackLead`] and the real [`OutputClock`] of the output
+//! resampler (its frame counts; the samples themselves are graded in `lead.rs`).
 //!
 //! **What this cannot show:** the converters (ADC and DAC, about 1 ms together on such a card),
 //! the real thread wake-up times on a camera (the model's are made up and named), and how it
 //! sounds. These are no measurements on a camera; after the install the status's
 //! `card.playback_queue_frames` (read once a second, after a write) shows the real lead.
 
-use intercom_cambox::lead::{self, LeadPlan, PlaybackLead, LEAD_MARGIN_FRAMES};
+use std::collections::VecDeque;
+
+use intercom_audio::asrc::{ASRC_HISTORY, ASRC_LOOKAHEAD};
+use intercom_cambox::lead::{LeadPlan, OutputClock, PlaybackLead, LEAD_MARGIN_FRAMES};
 use intercom_cambox::return_queue::BLOCK_FRAMES;
 
 const P: f64 = BLOCK_FRAMES as f64;
@@ -78,9 +83,9 @@ struct Outcome {
     max: f64,
     end: f64,
     underruns: u64,
-    trims: u64,
-    pads: u64,
     primes: u64,
+    /// The lead's ratio at the end.
+    rate_ppm: f64,
 }
 
 /// The playback stream: frames `base..` play from `since`, one per frame of time.
@@ -120,6 +125,9 @@ impl Stream {
 fn simulate(s: Scenario, how: Loop) -> Outcome {
     let capture_step = P / (1.0 + s.capture_ppm * 1e-6);
     let mut lead = PlaybackLead::default();
+    let mut clock = OutputClock::default();
+    // The input frames the resampler dropped (its queue starts with the history's silence).
+    let mut dropped = 0.0;
     let mut stream = Stream {
         written: 0.0,
         base: 0.0,
@@ -131,53 +139,72 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
         ..Outcome::default()
     };
     let mut measured = 0u64;
-    let mut frames = Vec::new();
-    let block = vec![1i16; BLOCK_FRAMES * 2];
+    // The first sample of each block still to be written: its input frame and its capture time.
+    let mut pending: VecDeque<(f64, f64)> = VecDeque::new();
     let blocks = (s.seconds * 48_000.0 / P) as u64;
     for k in 0..blocks {
         let captured_end = capture_step * (k + 1) as f64;
-        let first_sample = captured_end - capture_step;
         let now = captured_end + TRANSPORT + s.wake.late(k);
         stream.advance(now);
-        let plan = match how {
-            Loop::After => lead.plan(stream.delay(now)),
+        let (plan, ratio) = match how {
+            Loop::After => (lead.plan(stream.delay(now)), lead.ratio()),
             // The start left this lead: silence in front of the first block.
-            Loop::Before { start_lead } if k == 0 => LeadPlan::Prime((start_lead - P) as usize),
-            Loop::Before { .. } => LeadPlan::Keep,
+            Loop::Before { start_lead } if k == 0 => {
+                (LeadPlan::Prime((start_lead - P) as usize), 1.0)
+            }
+            Loop::Before { .. } => (LeadPlan::Keep, 1.0),
         };
-        if stream.xrun {
-            // The write fails, the block is lost, the stream is prepared again.
-            out.underruns += 1;
-            stream.xrun = false;
-            continue;
-        }
-        match plan {
-            LeadPlan::Keep => {}
-            LeadPlan::Trim => out.trims += 1,
-            LeadPlan::Pad => out.pads += 1,
-            LeadPlan::Prime(_) => out.primes += u64::from(k > 0),
-        }
+        let input = ASRC_HISTORY as f64 + P * k as f64;
+        pending.push_back((input, captured_end - capture_step));
         let silence = match plan {
-            LeadPlan::Prime(n) => n as f64,
+            LeadPlan::Prime(n) if !stream.xrun => n as f64,
             _ => 0.0,
         };
-        let n = lead::apply(plan, &block, &mut frames).len() as f64 / 2.0;
+        // Which input frame each written frame carries.
+        let (first, step, frames) = match how {
+            Loop::After => {
+                clock.push(BLOCK_FRAMES);
+                let take = clock.take(ratio);
+                let first = dropped + take.read.pos;
+                dropped += take.drop as f64;
+                (first, take.read.ratio, take.frames as f64)
+            }
+            Loop::Before { .. } => (input, 1.0, P),
+        };
         let index = stream.written + silence;
-        stream.written += n;
-        if stream.since.is_none() && stream.written - stream.base >= START_THRESHOLD {
-            stream.since = Some(now);
+        let lost = stream.xrun;
+        if lost {
+            // The write fails, its frames are lost, the stream is prepared again.
+            out.underruns += 1;
+            stream.xrun = false;
+        } else {
+            out.primes += u64::from(silence > 0.0 && k > 0);
+            stream.written += silence + frames;
+            if stream.since.is_none() && stream.written - stream.base >= START_THRESHOLD {
+                stream.since = Some(now);
+            }
         }
-        let Some(since) = stream.since else { continue };
-        let latency = since + (index - stream.base) - first_sample;
-        if now < 30.0 * 48_000.0 {
-            continue;
+        while let Some(&(frame, captured)) = pending.front() {
+            let j = ((frame - first) / step - 1e-9).ceil().max(0.0);
+            if j >= frames {
+                break;
+            }
+            pending.pop_front();
+            let Some(since) = stream.since.filter(|_| !lost) else {
+                continue;
+            };
+            let latency = since + (index + j - stream.base) - captured;
+            if now < 30.0 * 48_000.0 {
+                continue;
+            }
+            out.min = out.min.min(latency);
+            out.max = out.max.max(latency);
+            out.end = latency;
+            out.mean += latency;
+            measured += 1;
         }
-        out.min = out.min.min(latency);
-        out.max = out.max.max(latency);
-        out.end = latency;
-        out.mean += latency;
-        measured += 1;
     }
+    out.rate_ppm = lead.rate_ppm();
     out.mean /= measured as f64;
     out
 }
@@ -185,15 +212,14 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
 fn report(scenario: &str, how: &str, o: &Outcome) {
     println!(
         "SIDETONE {scenario} | {how}: mean {:.1} ms, min {:.1}, max {:.1}, at the end {:.1}; \
-         underruns {}, trims {}, pads {}, primes after the start {}",
+         underruns {}, primes after the start {}, the ratio at the end {:+.1} ppm",
         ms(o.mean),
         ms(o.min),
         ms(o.max),
         ms(o.end),
         o.underruns,
-        o.trims,
-        o.pads,
-        o.primes
+        o.primes,
+        o.rate_ppm
     );
 }
 
@@ -215,18 +241,18 @@ fn the_lead_holds_the_sidetone_under_10_ms_where_the_start_left_it_at_12_to_17()
     }
     let after = simulate(STEADY, Loop::After);
     report(STEADY.name, "after", &after);
-    // The latency is the lead after the write, the transport and the wake-up: 384 + 48 + 0..24.
-    let held = LEAD_MARGIN_FRAMES as f64 + P + TRANSPORT;
+    // The lead after the write, the transport, the resampler's look-ahead and the wake-up.
+    let held = LEAD_MARGIN_FRAMES as f64 + P + TRANSPORT + ASRC_LOOKAHEAD as f64;
     assert!(after.min >= held - USB_FRAME && after.max <= held + USB_FRAME + 24.0);
     assert!(ms(after.max) < 10.0, "{after:?}");
     assert_eq!(after.underruns, 0);
-    assert_eq!(after.pads, 0, "equal clocks: no frame repeated");
-    // Before: whatever the start left, for good (cam7's median: about 13 ms).
-    assert!(ms(before[0].mean) > 12.0);
-    assert!(ms(before[2].mean) > 16.0);
-    for o in &before {
-        assert!(o.max - o.min < 30.0, "it never moves");
-    }
+    assert!(
+        after.rate_ppm.abs() < 2.0,
+        "equal clocks: the ratio stays near 1: {after:?}"
+    );
+    // Before (the model of the old loop, printed above): whatever the start left, for good. It
+    // only shows the comparison; nothing of the old code runs.
+    assert!(before.iter().all(|o| o.mean > after.mean));
 }
 
 #[test]
@@ -250,11 +276,11 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
         if capture_ppm > 0.0 {
             // 30 ppm for 10 min is 864 frames more lead, 18 ms.
             assert!(ms(before.end) > ms(before.min) + 10.0);
-            assert!(after.trims > 0 && after.pads == 0);
+            assert!(after.rate_ppm > 10.0, "{after:?}");
         } else {
             // The lead runs out: the old loop drops out again and again.
             assert!(before.underruns > 0);
-            assert!(after.pads > 0 && after.trims == 0);
+            assert!(after.rate_ppm < -10.0, "{after:?}");
         }
     }
 }

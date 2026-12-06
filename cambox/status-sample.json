@@ -51,8 +51,7 @@
   "short_writes": 0,
   "playback_lead_target_frames": 128,
   "playback_lead_primes": 1,
-  "playback_lead_trims": 0,
-  "playback_lead_pads": 0
+  "playback_lead_rate_ppm": -2.5
  },
  "return_target_frames": 768,
  "return_target_ms": 16.0,

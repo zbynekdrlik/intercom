@@ -74,16 +74,16 @@ pub struct CardView {
     pub playback_underruns: u64,
     pub playback_reopens: u64,
     pub playback_reopens_refused: u64,
-    /// Writes the card took only part of.
+    /// Writes the card took only part of (the rest was written right after).
     pub short_writes: u64,
     /// The playback lead held just before each write (`snd_pcm_delay`, the ring and the USB
     /// URBs). The sidetone plays this plus one block after it was captured.
     pub playback_lead_target_frames: i64,
     /// Silence put in front of a block because the playback was not playing (a start, an underrun).
     pub playback_lead_primes: u64,
-    /// One frame dropped (the lead was too deep) or repeated (too shallow).
-    pub playback_lead_trims: u64,
-    pub playback_lead_pads: u64,
+    /// The output resampler's ratio off 1 that holds the lead (positive = the card is slower than
+    /// the capture), in ppm.
+    pub playback_lead_rate_ppm: f64,
 }
 
 /// A line for the journal.
@@ -391,8 +391,8 @@ impl StatusBuilder {
             short_writes: current.short_writes,
             playback_lead_target_frames: LEAD_MARGIN_FRAMES,
             playback_lead_primes: load(&audio.lead_primes),
-            playback_lead_trims: load(&audio.lead_trims),
-            playback_lead_pads: load(&audio.lead_pads),
+            playback_lead_rate_ppm: audio.lead_rate_ppm_tenths.load(Ordering::Relaxed) as f64
+                / 10.0,
         };
 
         let received_dbfs = received_peak.map(|p| dbfs(p.into()));
