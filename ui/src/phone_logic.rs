@@ -1,13 +1,13 @@
 //! The phone page's plain logic (intercom#48 phase B): every constant, text, number format and
 //! decision of the old `web/app.js` that needs no browser, tested on the host
-//! (`ui/tests/phone_logic_48.rs`). The browser half is `phone.rs`.
+//! (`ui/tests/phone_logic_48.rs`). The browser half is `phone/`.
 //!
 //! The values are the old page's, one for one; the comments say where each came from.
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::logic::{js_num, js_round};
+use crate::logic::{fixed1, js_num, js_round};
 
 /// `/api/state` poll (picture availability + the settings info lines).
 pub const HUB_POLL_MS: u64 = 3000;
@@ -213,9 +213,13 @@ pub fn display_name(stored: &str) -> String {
     }
 }
 
-/// `/api/state` -> the settings sheet's room line (`"? účastníkov"` without a participant list).
+/// `/api/state` -> the settings sheet's room line (`"? účastníkov"` without a participant list);
+/// `None` = the hub counts as unreachable (no JSON, or `null`, where `st.participants` threw).
 pub fn room_text(state_body: &str) -> Option<String> {
     let v: Value = serde_json::from_str(state_body).ok()?;
+    if v.is_null() {
+        return None;
+    }
     let n = match v.get("participants").and_then(Value::as_array) {
         Some(list) => list.len().to_string(),
         None => "?".to_owned(),
@@ -267,13 +271,7 @@ pub fn frame_dt(now: f64, last: f64) -> f64 {
 
 /// `toFixed(1)` the way JavaScript rounds (ties away from zero on the exact value).
 pub fn to_fixed1(v: f64) -> String {
-    let r = js_round(v * 10.0) / 10.0;
-    let s = format!("{r:.1}");
-    if s == "-0.0" {
-        "0.0".into()
-    } else {
-        s
-    }
+    fixed1(js_round(v * 10.0) / 10.0)
 }
 
 /// A meter's `--level` (the bar's width) for a level.

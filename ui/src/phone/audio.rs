@@ -16,7 +16,7 @@ use super::Phone;
 use crate::js;
 use crate::phone_logic::{
     frame_dt, is_pickable_mic, meter_db_attr, meter_in_state, meter_level_css, meter_release,
-    mic_falls_back, mic_option_label, rms_db, Conn, Mic, FFT_SIZE, LOST_ALARM, MIC_KEY, SILENCE_DB,
+    mic_falls_back, mic_option_label, rms_db, Mic, FFT_SIZE, LOST_ALARM, MIC_KEY, SILENCE_DB,
     VOICE_DB, VOICE_HOLD_MS,
 };
 
@@ -607,16 +607,6 @@ impl Phone {
             }
             me.push_mic_to_session();
         });
-    }
-
-    /// Whether the mic is ON (the session bar's hint reads it).
-    pub fn mic_on(&self) -> bool {
-        self.a.borrow().mic_on
-    }
-
-    /// The connection state as the mic hint sees it.
-    pub fn mic_hint_conn(&self) -> Conn {
-        self.conn()
     }
 }
 

@@ -48,6 +48,7 @@ pub use audio::MeterState;
 pub use view::{Act, PhonePage, PhoneRefs, PhoneUi, PhoneView};
 
 use crate::js;
+use crate::net;
 use crate::phone_logic::{
     countdown_text, media_check, offer_body, parse_offer_answer, reconnect_delay_ms, relay_forced,
     usable_ice_servers, Conn, MediaCheck, MediaSeen, ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS,
@@ -335,14 +336,16 @@ impl Phone {
         let body = offer_body(&sdp, &self.display_name(), replaces.as_deref());
         let answer = post_offer(&body).await;
         if my != self.gen() {
+            // This session was torn down while the answer was on its way: the hub holds a slot
+            // for it, so free it (app.js did so when the teardown landed while it read the body;
+            // the body is read inside `post_offer` here, so this covers that window and the
+            // request's own).
+            if let Some((id, _)) = answer.ok().and_then(|a| parse_offer_answer(&a)) {
+                leave_hub(&id);
+            }
             return Ok(());
         }
-        let answer = answer?;
-        let (id, sdp) = parse_offer_answer(&answer).ok_or(())?;
-        if my != self.gen() {
-            leave_hub(&id); // this session was torn down while the answer was on its way
-            return Ok(());
-        }
+        let (id, sdp) = parse_offer_answer(&answer?).ok_or(())?;
         self.s.borrow_mut().phone_id = Some(id);
         let remote = RtcSessionDescriptionInit::new(RtcSdpType::Answer);
         remote.set_sdp(&sdp);
@@ -562,7 +565,7 @@ async fn fetch_ice_servers() -> Option<JsValue> {
         )
         .ok()
     });
-    let answer = system::fetch_text(
+    let answer = net::fetch_plain(
         "/api/ice",
         &[("cache", JsValue::from_str("no-store"))],
         ctl.as_ref(),
@@ -584,12 +587,12 @@ async fn post_offer(body: &str) -> Result<String, ()> {
         let c = c.clone();
         set_timeout_with_handle(move || c.abort(), Duration::from_millis(ANSWER_TIMEOUT_MS)).ok()
     });
-    let answer = system::fetch_text(
+    let answer = net::fetch_plain(
         "/api/phone/offer",
         &[
             ("method", JsValue::from_str("POST")),
             ("cache", JsValue::from_str("no-store")),
-            ("headers", system::json_headers()),
+            ("headers", net::json_headers()),
             ("body", JsValue::from_str(body)),
         ],
         ctl.as_ref(),
@@ -610,7 +613,7 @@ fn leave_hub(id: &str) {
         "/api/phone/{}",
         String::from(js_sys::encode_uri_component(id))
     );
-    system::fire(
+    net::fire(
         &url,
         &[
             ("method", JsValue::from_str("DELETE")),

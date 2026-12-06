@@ -1,6 +1,6 @@
 //! The phone page's system side (intercom#48 phase B): the wake lock, the Media Session and the
 //! lost layer (intercom#36), the hub poll and the version, the name, coming back to the page, the
-//! `fetch` wrappers, the listeners and timers the old script installed at load, and the E2E hooks.
+//! stats reader, the listeners and timers the old script installed at load, and the E2E hooks.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -9,12 +9,12 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::JsFuture;
-use web_sys::{AbortController, PageTransitionEvent, Response};
+use web_sys::PageTransitionEvent;
 
 use super::audio::resume_if_suspended;
 use super::Phone;
 use crate::js;
+use crate::net::{fetch_plain, fire, json_headers};
 use crate::phone_logic::{
     display_body, display_name, inbound_audio_packets as sum_packets, resume_keeps,
     returns_with_probe, room_text, version_text, Conn, StatEntry, COUNTDOWN_MS, FREEZE_TICK_MS,
@@ -33,54 +33,6 @@ pub(super) struct SystemState {
     probing: bool,
     hidden_at: f64,
     last_tick: f64,
-}
-
-/// An HTTP answer: 2xx or not, and the body.
-pub(super) struct Answer {
-    pub ok: bool,
-    pub text: String,
-}
-
-/// `fetch(url, init)` with a plain `init` object (`method`, `cache`, `headers`, `body`, ...,
-/// exactly the old page's call shape) and an optional abort signal; `Err` when nothing answered.
-pub(super) async fn fetch_text(
-    url: &str,
-    init: &[(&str, JsValue)],
-    ctl: Option<&AbortController>,
-) -> Result<Answer, ()> {
-    let window = web_sys::window().ok_or(())?;
-    let init_obj = js::object(init);
-    if let Some(c) = ctl {
-        js::set(&init_obj, "signal", &c.signal());
-    }
-    let response: Response =
-        JsFuture::from(window.fetch_with_str_and_init(url, init_obj.unchecked_ref()))
-            .await
-            .map_err(|_| ())?
-            .dyn_into()
-            .map_err(|_| ())?;
-    let text = JsFuture::from(response.text().map_err(|_| ())?)
-        .await
-        .map_err(|_| ())?
-        .as_string()
-        .unwrap_or_default();
-    Ok(Answer {
-        ok: response.ok(),
-        text,
-    })
-}
-
-/// A fire-and-forget `fetch` (its rejection swallowed).
-pub(super) fn fire(url: &str, init: &[(&str, JsValue)]) {
-    if let Some(window) = web_sys::window() {
-        let p = window.fetch_with_str_and_init(url, js::object(init).unchecked_ref());
-        js::ignore(&p);
-    }
-}
-
-/// `{"content-type": "application/json"}`.
-pub(super) fn json_headers() -> JsValue {
-    js::object(&[("content-type", JsValue::from_str("application/json"))]).into()
 }
 
 /// The inbound audio packets of a stats report (an `RTCStatsReport`, or the `Map` an E2E hands
@@ -339,7 +291,7 @@ impl Phone {
     pub(super) fn poll_hub(self: &Rc<Self>) {
         let me = self.clone();
         spawn_local(async move {
-            let answer = fetch_text(
+            let answer = fetch_plain(
                 "/api/state",
                 &[("cache", JsValue::from_str("no-store"))],
                 None,
@@ -370,7 +322,7 @@ impl Phone {
     pub(super) fn refresh_version(self: &Rc<Self>) {
         let me = self.clone();
         spawn_local(async move {
-            let answer = fetch_text(
+            let answer = fetch_plain(
                 "/api/version",
                 &[("cache", JsValue::from_str("no-store"))],
                 None,

@@ -55,7 +55,7 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   (deleted); the Playwright specs ran UNCHANGED against it.
 - Trunk: `filehash = false` (fixed names `/intercom-ui.js`, `/intercom-ui_bg.wasm`,
   `/levels.css`; the hub serves every UI file `no-store`, so a new hub never meets a cached old
-  script), `data-wasm-opt="0"` (no binaryen download; `opt-level = "z"` + LTO: ~1.5 MB wasm),
+  script), `data-wasm-opt="0"` (no binaryen download; `opt-level = "z"` + LTO + `strip`: ~0.56 MB wasm for both pages),
   `data-integrity="none"` on the rust link and `pattern_preload` = modulepreload of the JS only:
   Trunk's default WASM preload makes WebKit warn in the console (fohmixer's fix).
 
@@ -146,7 +146,9 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
 - **The `view!` macro knows no `playsinline` on `<audio>`**: `view::remote_audio` builds it with
   `html::audio().attr("playsinline", "")`. A `<video>`'s `muted` ATTRIBUTE does not set the
   property on a created element: `prop:muted=true` too.
-- **Size**: the phone page took the release WASM from ~1.7 MB to ~3.5 MB (opt-level z, LTO, no
-  wasm-opt), served `no-store`; the old page was ~60 kB of JS + CSS. It compresses very well
-  (gzip -9: ~370 kB; the levels-only build 1.7 MB -> 210 kB). A phone downloads it on each page
-  open, never on a reconnect (the page never reloads itself); the hub itself does not compress.
+- **Size: `strip = true` in `ui/Cargo.toml`'s release profile.** Without it the WASM's `name`
+  section (every function's name: Leptos' long generic types) was 2.97 of 3.5 MB once the phone
+  page came in; the code itself is ~0.5 MB. Stripped: ~0.56 MB (gzip ~190 kB) for both pages,
+  served `no-store`, downloaded on each page open, never on a reconnect (the page never reloads
+  itself). The old phone page was ~60 kB of JS + CSS. Check a new page's weight with the section
+  sizes of `ui/dist/intercom-ui_bg.wasm`, not only the file size.

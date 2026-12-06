@@ -105,3 +105,7 @@ wasm-bindgen-test = "0.3"
 opt-level = "z"
 lto = true
 codegen-units = 1
+# The WASM's `name` section (every function's name, Leptos' long generic types) was 2.97 of its
+# 3.5 MB with the phone page (intercom#48 phase B); code is ~0.5 MB. Stripped, a phone downloads
+# ~0.6 MB per page open. A panic's stack then shows wasm offsets instead of names.
+strip = true

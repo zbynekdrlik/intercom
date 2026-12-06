@@ -131,6 +131,12 @@ fn the_settings_lines_and_the_version_come_from_the_hub() {
         "unreachable, like a refused fetch"
     );
     assert_eq!(
+        room_text("null"),
+        None,
+        "st.participants threw on null: unreachable"
+    );
+    assert_eq!(room_text("[]"), Some("? účastníkov".into()));
+    assert_eq!(
         version_text(r#"{"version":"1.9.44"}"#),
         Some("v1.9.44".into())
     );
