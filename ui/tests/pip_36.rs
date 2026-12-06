@@ -1,9 +1,7 @@
 //! intercom#36: the alive pip's switch on the level page, the host logic (the API bodies and the
 //! Slovak texts).
 
-use intercom_ui::logic::{
-    parse_levels, parse_pip, pip_body, pip_label, pip_state_text, Pip, PIP_PATH,
-};
+use intercom_ui::logic::{parse_levels, parse_pip, pip_body, pip_label, pip_state_text, Pip};
 
 #[test]
 fn the_levels_body_carries_the_pip_and_an_older_hub_none() {
@@ -25,7 +23,6 @@ fn the_levels_body_carries_the_pip_and_an_older_hub_none() {
 
 #[test]
 fn the_switch_posts_exactly_enabled_and_reads_the_answer() {
-    assert_eq!(PIP_PATH, "/api/pip");
     assert_eq!(pip_body(false), r#"{"enabled":false}"#);
     assert_eq!(pip_body(true), r#"{"enabled":true}"#);
     let a = parse_pip(r#"{"enabled":true,"interval_s":10,"legs":8,"saved":true}"#).unwrap();

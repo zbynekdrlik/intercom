@@ -99,6 +99,10 @@ test("the alive pip switch turns the pip off and on live and the hub stores it",
   await pip.click();
   await expect(pip).toHaveAttribute("data-enabled", "false");
   await expect(page.locator('[data-role="pip-state"]')).toHaveText("Vypnuté");
+  // It STAYS off across two of the page's 1 s polls (a poll sent before the click must not flip
+  // it back: the operator would read that as "it did not take" and click again).
+  await page.waitForTimeout(2500);
+  await expect(pip).toHaveAttribute("data-enabled", "false");
   await expect(page.locator('[data-role="status"]')).toHaveText("Pripojené — uložené");
   const off = await (await request.get("/api/pip")).json();
   expect(off.enabled).toBe(false);
@@ -114,9 +118,12 @@ test("the alive pip switch turns the pip off and on live and the hub stores it",
   expect((await request.post("/api/pip", { data: { enabled: true } })).ok()).toBe(true);
   await expect(pip).toHaveAttribute("data-enabled", "true", { timeout: 5000 });
 
-  await pip.click();
-  await expect(pip).toHaveAttribute("data-enabled", "false");
-  await pip.click();
+  // Quick off/on clicks right on the poll's beat: the switch ends on the last click and stays.
+  for (const want of ["false", "true", "false", "true"]) {
+    await pip.click();
+    await expect(pip).toHaveAttribute("data-enabled", want);
+  }
+  await page.waitForTimeout(2500);
   await expect(pip).toHaveAttribute("data-enabled", "true");
   await expect.poll(() => storedPip()).toBe(true);
   expect((await statePip(request)).enabled).toBe(true);

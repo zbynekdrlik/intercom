@@ -50,6 +50,40 @@ pub fn interval_blocks(sample_rate: u32, block_frames: usize) -> u64 {
     ((frames + block / 2) / block).max(1)
 }
 
+/// One block-loop cycle on the pip's clock: `next` is the tick the cycle would have without a
+/// loss, `lost` the ticks the grid gave up right before it (only the current cycle of a late wake
+/// has any). Returns the tick this cycle mixes and the one after it, so the pip keeps the grid's
+/// 10 s across a late wake.
+pub fn cycle_tick(next: u64, lost: u64) -> (u64, u64) {
+    let tick = next.wrapping_add(lost);
+    (tick, tick.wrapping_add(1))
+}
+
+/// The start-up line: which legs get the pip, whether it starts on, and its shape. A hub with
+/// listener legs but no level sliders has no control listener, so its pip cannot be switched off:
+/// a warning says so (no deployed TOML is like that).
+pub fn log_start(pip: &PipSwitch, has_controls: bool) {
+    if pip.legs() == 0 {
+        tracing::info!("alive pip: no listener leg on this hub, no pip");
+        return;
+    }
+    tracing::info!(
+        legs = pip.legs(),
+        enabled = pip.is_on(),
+        interval_s = PIP_INTERVAL_S,
+        length_ms = PIP_LENGTH_MS,
+        level_dbfs = PIP_LEVEL_DBFS,
+        freq_hz = PIP_FREQ_HZ,
+        "alive pip: into every cambox return and the phones"
+    );
+    if !has_controls {
+        tracing::warn!(
+            legs = pip.legs(),
+            "alive pip: this hub has no [[level]], so no control listener: the pip stays on and cannot be switched off live"
+        );
+    }
+}
+
 /// Whether a participant is a listener leg that gets the pip: a cambox's VBAN return (role
 /// `cambox`, adapter `vban`, with output channels) or the phones participant (adapter `janus` or
 /// `webrtc`). Never the cutters, the program, the HDMI leg, the Dante device or the speakers.

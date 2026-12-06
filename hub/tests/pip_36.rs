@@ -10,7 +10,8 @@ use intercom_hub::engine::{Engine, InputBlock, OutputBlock};
 use intercom_hub::levels_http::{control_router, levels_body, ControlState};
 use intercom_hub::matrix::Matrix;
 use intercom_hub::pip::{
-    interval_blocks, pip_peak, PipWave, PIP_FREQ_HZ, PIP_INTERVAL_S, PIP_LENGTH_MS, PIP_LEVEL_DBFS,
+    cycle_tick, interval_blocks, pip_peak, PipWave, PIP_FREQ_HZ, PIP_INTERVAL_S, PIP_LENGTH_MS,
+    PIP_LEVEL_DBFS,
 };
 use intercom_hub::state::HubState;
 
@@ -480,12 +481,43 @@ sources = ["prog"]
 #[test]
 fn the_block_loop_mixes_with_the_pip_on_the_block_clock() {
     let main = include_str!("../src/main.rs");
-    assert!(main.contains("engine.mix_tick(&input, block_frames, pip_tick)"));
+    assert!(main.contains("let (tick, next) = intercom_hub::pip::cycle_tick(pip_tick, lost);"));
+    assert!(main.contains("pip_tick = next;"));
+    assert!(main.contains("engine.mix_tick(&input, block_frames, tick)"));
     assert!(
         !main.contains("engine.mix_block("),
         "the block loop must not mix without the pip"
     );
-    // The clock counts the lost ticks too, so the pip keeps the grid's 10 s.
-    assert!(main.contains("pip_tick = pip_tick.wrapping_add(lost);"));
-    assert!(main.contains("pip_tick = pip_tick.wrapping_add(1);"));
+}
+
+/// The block loop's cycles of one late wake (the grid's `run_batch`: the catch-up cycles with no
+/// loss, then the current one with the lost ticks) keep the pip on the grid: the pip of tick 1875
+/// still starts exactly where the grid says, whatever was lost before it.
+#[test]
+fn the_pip_clock_follows_the_grid_across_lost_ticks() {
+    assert_eq!(cycle_tick(0, 0), (0, 1));
+    assert_eq!(cycle_tick(7, 0), (7, 8));
+    // A late wake: two catch-up cycles, then the current one after 3 lost ticks.
+    let mut next = 1868;
+    let mut mixed = Vec::new();
+    for lost in [0, 0, 3] {
+        let (t, n) = cycle_tick(next, lost);
+        mixed.push(t);
+        next = n;
+    }
+    assert_eq!(mixed, [1868, 1869, 1873]);
+    // Then on time: 1874, 1875 (the next pip starts), 1876.
+    for _ in 0..3 {
+        let (t, n) = cycle_tick(next, 0);
+        mixed.push(t);
+        next = n;
+    }
+    assert_eq!(mixed[3..], [1874, 1875, 1876]);
+    let w = PipWave::new(RATE, BLOCK);
+    assert!(w.block_slice(mixed[4]) == w.block_slice(0) && !w.block_slice(1875).is_empty());
+    assert!(w.block_slice(mixed[3]).is_empty());
+    // Lost ticks over the pip's start: the blocks that remain still carry their own part.
+    let (t, _) = cycle_tick(1874, 4);
+    assert_eq!(t, 1878);
+    assert_eq!(w.block_slice(t), w.block_slice(3));
 }

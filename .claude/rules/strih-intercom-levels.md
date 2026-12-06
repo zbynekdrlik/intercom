@@ -199,8 +199,15 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
 - **Where it is mixed:** `Engine::mix_tick(input, frames, tick)` = `mix_block` + the pip, added to
   the f32 planes AFTER the slider and master trims (no slider touches it), before the round.
   `mix_block` stays the plain mix (tests, benches). The block loop (`main.rs` `run_block_loop`)
-  calls ONLY `mix_tick` with `pip_tick`, which advances by `lost` + 1 per cycle, so the pip keeps
-  the grid's 10 s across a late wake (anchor pinned in `pip_36.rs`).
+  calls ONLY `mix_tick`, with the tick from `pip::cycle_tick(pip_tick, lost)` (it skips the lost
+  ticks, then +1), so the pip keeps the grid's 10 s across a late wake (pure fn + main.rs anchor
+  pinned in `pip_36.rs`).
+- **`out_level_dbfs` of the cambox and phones legs now includes the pip** (it is real output): a
+  silent return reads about -30 dBFS in one status second of every ten. camera-box reads
+  `/api/state`; tell it when a check there grades those legs' output level.
+- A hub with listener legs but NO `[[level]]` has no control listener, so its pip cannot be switched
+  off: the start line warns (`pip::log_start`). Both strih TOMLs have sliders; only test fixtures
+  are like that.
 - **The switch** (`pip::PipSwitch`, an `Arc<AtomicBool>` inside `Levels`, ON by default): one
   relaxed load, and only in the 12 blocks of each interval that carry the pip; no lock, no log, no
   allocation on hub-mix. Off = the output is bit-identical to the plain mix (pinned).
@@ -216,6 +223,11 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
   - The page (`ui/src/levels.rs` `PipToggle`, in the header): one button "Pípanie v slúchadlách
     (každých 10 s)" + "Zapnuté"/"Vypnuté" (green / red), `data-role="pip"`, `data-enabled`,
     `aria-pressed`; a click POSTs the flip, the status line says `Pripojené — uložené`.
+    GOTCHA (review round 1): a 1 s poll sent BEFORE the click could land after the POST's answer
+    and flip the switch back for a second (the operator then clicks again). `Mixer::pip_seq` is
+    bumped when a change starts and when its answer lands; a poll notes it before its request
+    (`pip_mark`) and drops its `pip` when it moved. The E2E re-checks the switch 2.5 s after each
+    click.
 - **Live check after a hub deploy:** on the strih box `curl -s http://127.0.0.1:8791/api/pip` ->
   `{"enabled":true,"interval_s":10,"legs":8}`; `/api/state` `.pip` the same; a cambox headset hears
   a soft beep every 10 s; `curl -s -X POST -H 'content-type: application/json' -d

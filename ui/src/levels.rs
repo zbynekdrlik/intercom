@@ -138,6 +138,9 @@ pub struct Mixer {
     pub pip: RwSignal<Option<Pip>>,
     /// A switch change is in flight: a poll never overwrites it meanwhile.
     pub pip_busy: RwSignal<bool>,
+    /// Bumped when a switch change starts and when its answer lands: a poll whose request went
+    /// out before either may carry the old value and is dropped for the pip.
+    pub pip_seq: StoredValue<u64>,
 }
 
 impl Mixer {
@@ -149,14 +152,25 @@ impl Mixer {
             strips: RwSignal::new(Vec::new()),
             pip: RwSignal::new(None),
             pip_busy: RwSignal::new(false),
+            pip_seq: StoredValue::new(0),
         }
     }
 
-    /// The hub's pip switch from `/api/levels`, unless a change of it is in flight.
-    pub fn show_pip(self, body: &LevelsBody) {
-        if !self.pip_busy.get_untracked() {
+    /// The pip change counter a poll notes before its request (see [`Mixer::show_pip`]).
+    pub fn pip_mark(self) -> u64 {
+        self.pip_seq.get_value()
+    }
+
+    /// The hub's pip switch from `/api/levels` whose request went out at `mark`: shown unless a
+    /// change is in flight or one started or landed since (that poll may carry the old value).
+    pub fn show_pip(self, body: &LevelsBody, mark: u64) {
+        if !self.pip_busy.get_untracked() && self.pip_seq.get_value() == mark {
             self.pip.set(body.pip);
         }
+    }
+
+    fn bump_pip_seq(self) {
+        self.pip_seq.update_value(|s| *s = s.wrapping_add(1));
     }
 
     /// Flip the alive pip for every listener (`POST /api/pip`); the switch shows the hub's answer.
@@ -168,6 +182,7 @@ impl Mixer {
             return;
         }
         self.pip_busy.set(true);
+        self.bump_pip_seq();
         let want = !current.enabled;
         spawn_local(async move {
             match net::post_json(PIP_PATH, &pip_body(want)).await {
@@ -181,6 +196,7 @@ impl Mixer {
                 Ok(a) => self.status.set(Status::refused(&a.text)),
                 Err(()) => self.status.set(Status::send_failed()),
             }
+            self.bump_pip_seq();
             self.pip_busy.set(false);
         });
     }
@@ -260,6 +276,7 @@ impl Mixer {
     /// Load the sliders and build the strips; retry every second until the hub answers.
     pub fn start(self) {
         spawn_local(async move {
+            let mark = self.pip_mark();
             match fetch_levels().await {
                 Ok(body) => {
                     let strips = body
@@ -269,7 +286,7 @@ impl Mixer {
                         .collect();
                     self.strips.set(strips);
                     self.show_meter(&body);
-                    self.show_pip(&body);
+                    self.show_pip(&body, mark);
                     self.status.set(Status::connected());
                     self.schedule_poll();
                 }
@@ -292,6 +309,7 @@ impl Mixer {
     }
 
     async fn poll(self) {
+        let mark = self.pip_mark();
         match fetch_levels().await {
             Ok(body) => {
                 let strips = self.strips.get_untracked();
@@ -304,7 +322,7 @@ impl Mixer {
                     }
                 }
                 self.show_meter(&body);
-                self.show_pip(&body);
+                self.show_pip(&body, mark);
                 if let Some(s) = status_after_poll(self.status.get_untracked().state) {
                     self.status.set(s);
                 }
