@@ -14,8 +14,25 @@ use intercom_hub::vban_io::BufferKind;
 
 #[test]
 fn janus_participants_get_the_resampler_leg() {
-    // intercom#42 phase 4: strih-snv's phones moved to webrtc; strih-pp keeps the Janus leg.
-    let m = Matrix::from_toml(include_str!("../../intercom.strih-pp.toml")).unwrap();
+    // intercom#42: both strih hubs run the phones on webrtc now; each keeps its [janus] table as
+    // the fallback until Janus is removed, so the fallback (strih-pp with `adapter = "janus"`) is
+    // what this pins.
+    let pp = include_str!("../../intercom.strih-pp.toml");
+    // The [webrtc] table goes with the leg (a table without its adapter is refused at load).
+    let fallback = pp
+        .replace(
+            "[webrtc]\nudp_bind = \"0.0.0.0:6992\"\nturn = \"cloudflare\"\n",
+            "",
+        )
+        .replace(
+            "name = \"phones\"\nrole = \"phones\"\nadapter = \"webrtc\"",
+            "name = \"phones\"\nrole = \"phones\"\nadapter = \"janus\"",
+        );
+    assert_ne!(
+        fallback, pp,
+        "strih-pp's phones leg is the one switched back"
+    );
+    let m = Matrix::from_toml(&fallback).unwrap();
     let buffers = input_buffers(&m);
     let janus: Vec<usize> = m
         .participants
