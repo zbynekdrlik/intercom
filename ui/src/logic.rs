@@ -53,6 +53,51 @@ pub struct LevelsBody {
     pub levels: Vec<Level>,
     #[serde(default)]
     pub outputs: Vec<Output>,
+    /// The alive pip's switch (intercom#36); absent on a hub with no listener leg.
+    #[serde(default)]
+    pub pip: Option<Pip>,
+}
+
+/// The alive pip (intercom#36): the hub's short tone in every cameraman's ear every
+/// `interval_s` seconds, `GET /api/levels` `pip` and the `POST /api/pip` answer.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct Pip {
+    pub enabled: bool,
+    pub interval_s: u32,
+    /// Only in the POST answer: whether the state file took it.
+    #[serde(default)]
+    pub saved: Option<bool>,
+}
+
+/// The `POST /api/pip` body: exactly `{"enabled": <bool>}` (the hub denies unknown fields).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct PostPip {
+    pub enabled: bool,
+}
+
+/// Where the pip's switch is changed.
+pub const PIP_PATH: &str = "/api/pip";
+
+pub fn pip_body(enabled: bool) -> String {
+    serde_json::to_string(&PostPip { enabled }).expect("one plain field always serializes")
+}
+
+pub fn parse_pip(text: &str) -> Result<Pip, String> {
+    serde_json::from_str(text).map_err(|e| format!("bad /api/pip answer: {e}"))
+}
+
+/// The switch's label: `Pípanie v slúchadlách (každých 10 s)`.
+pub fn pip_label(interval_s: u32) -> String {
+    format!("Pípanie v slúchadlách (každých {interval_s} s)")
+}
+
+/// The switch's state as it shows: what it is now.
+pub fn pip_state_text(enabled: bool) -> &'static str {
+    if enabled {
+        "Zapnuté"
+    } else {
+        "Vypnuté"
+    }
 }
 
 /// The `PUT /api/levels/{name}` answer: the slider as it now is and whether it was stored.

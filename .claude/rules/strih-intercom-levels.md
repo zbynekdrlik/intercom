@@ -5,6 +5,8 @@ paths:
   - "hub/src/engine.rs"
   - "hub/src/http_serve.rs"
   - "hub/tests/levels_34.rs"
+  - "hub/src/pip.rs"
+  - "hub/tests/pip_36.rs"
   - "ui/**"
   - "hub/src/ui_assets.rs"
   - "tests/e2e/levels*"
@@ -178,6 +180,65 @@ comment 7038129667.
   root` after 8 s. The Leptos page and the old `web/levels.*` page (a 1.9.32 hub) gave the same
   picture: upright faders, knobs at their values, 604 of 1.5 M pixels different, all in the dB
   text's antialiasing.
+
+## The alive pip (intercom#36, owner 6.12.2026: "vyskusajme 1 ale musis do vediet operativne vypnut")
+
+The cameramen could not tell whether the intercom still ran (iPhones suspending the page, cambox
+headphone outputs going silent on cam5/cam6, intercom#59). The hub mixes a short soft tone into
+every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is dead.
+
+- **What gets it** (`pip::is_listener`): each cambox VBAN return (role `cambox`, adapter `vban`,
+  out_channels > 0) and the phones participant (adapter `janus` or `webrtc`): 8 legs on strih-snv
+  and strih-pp, none on the stream boxes. NEVER the cutters, the program, the HDMI leg, the Dante
+  device or the speakers (pinned on both deployed TOMLs in `hub/tests/pip_36.rs`). The phones get
+  it on both channels, so the mono phones bus carries it at full level.
+- **Shape** (`pip.rs` constants): 1 kHz sine, 60 ms, 10 ms raised-cosine fades (no click),
+  -30 dBFS peak (~1036 PCM16), every 10 s. `PipWave` is built once in `Engine::new`; block `tick`
+  carries the samples from `(tick mod 1875) x 256` on (1875 = `interval_blocks(48000, 256)`,
+  derived), so ticks 0..11 of every interval carry it; same phase for every leg.
+- **Where it is mixed:** `Engine::mix_tick(input, frames, tick)` = `mix_block` + the pip, added to
+  the f32 planes AFTER the slider and master trims (no slider touches it), before the round.
+  `mix_block` stays the plain mix (tests, benches). The block loop (`main.rs` `run_block_loop`)
+  calls ONLY `mix_tick`, with the tick from `pip::cycle_tick(pip_tick, lost)` (it skips the lost
+  ticks, then +1), so the pip keeps the grid's 10 s across a late wake (pure fn + main.rs anchor
+  pinned in `pip_36.rs`).
+- **`out_level_dbfs` of the cambox and phones legs now includes the pip** (it is real output): a
+  silent return reads about -30 dBFS in one status second of every ten. camera-box reads
+  `/api/state`; tell it when a check there grades those legs' output level.
+- A hub with listener legs but NO `[[level]]` has no control listener, so its pip cannot be switched
+  off: the start line warns (`pip::log_start`). Both strih TOMLs have sliders; only test fixtures
+  are like that.
+- **The switch** (`pip::PipSwitch`, an `Arc<AtomicBool>` inside `Levels`, ON by default): one
+  relaxed load, and only in the 12 blocks of each interval that carry the pip; no lock, no log, no
+  allocation on hub-mix. Off = the output is bit-identical to the plain mix (pinned).
+  - `GET /api/pip` -> `{enabled, interval_s, legs}`; `POST /api/pip` with exactly `{"enabled":
+    bool}` -> 200 + `saved` (400 bad body, 404 on a hub with no listener leg), on the loopback
+    `:8791` listener under the same Host guard. Logged once per change at info: `alive pip on ->
+    off from <peer>` (an unchanged POST is a debug line).
+  - Stored in `levels_file` as `[pip] enabled = ..` beside the sliders (written under the same
+    writer lock, `write_atomic`); a file without `[pip]` (an older hub, or none) = ON. An older hub
+    ignores the table.
+  - `/api/levels` carries it additively as `pip` (the page reads it in its 1 s poll); `/api/state`
+    has a top-level `pip: {enabled, interval_s, legs}`, omitted with no listener leg.
+  - The page (`ui/src/levels.rs` `PipToggle`, in the header): one button "Pípanie v slúchadlách
+    (každých 10 s)" + "Zapnuté"/"Vypnuté" (green / red), `data-role="pip"`, `data-enabled`,
+    `aria-pressed`; a click POSTs the flip, the status line says `Pripojené — uložené`.
+    GOTCHA (review round 1): a 1 s poll sent BEFORE the click could land after the POST's answer
+    and flip the switch back for a second (the operator then clicks again). `Mixer::pip_seq` is
+    bumped when a change starts and when its answer lands; a poll notes it before its request
+    (`pip_mark`) and drops its `pip` when it moved. The E2E re-checks the switch 2.5 s after each
+    click.
+- **Live check after a hub deploy:** on the strih box `curl -s http://127.0.0.1:8791/api/pip` ->
+  `{"enabled":true,"interval_s":10,"legs":8}`; `/api/state` `.pip` the same; a cambox headset hears
+  a soft beep every 10 s; `curl -s -X POST -H 'content-type: application/json' -d
+  '{"enabled":false}' http://127.0.0.1:8791/api/pip` stops it at once, the journal says `alive pip
+  on -> off from 127.0.0.1:<port>`, and `/var/lib/intercom-hub/levels.toml` holds `[pip] enabled =
+  false`. The hub's start line `alive pip: into every cambox return and the phones` names the legs
+  and the stored state.
+- **E2E:** `levels.toml` now has the phones on the in-hub WebRTC leg (loopback UDP `INTERKOM_E2E_PORT`
+  + 12, no phone connects) as its one listener; `levels.spec.js` "the alive pip switch…" clicks it
+  off and on, reads `/api/pip`, `/api/state` (main listener) and the state file back; `beforeEach`
+  turns it on again.
 
 ## The tray icon `intercom-tray` (owner 19.11.2026: "ikonka na otvorenie dole v bare")
 

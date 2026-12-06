@@ -57,12 +57,78 @@ function storedLevel(name) {
 
 const strip = (page, name) => page.locator(`[data-role="strip"][data-name="${name}"]`);
 
-// One hub serves every test: each starts from the shipped 0 dB, unmuted, on every slider.
+// One hub serves every test: each starts from the shipped 0 dB, unmuted, on every slider, and the
+// alive pip on (intercom#36).
 test.beforeEach(async ({ request }) => {
   for (const name of NAMES) {
     const r = await request.put(`/api/levels/${name}`, { data: { db: 0, muted: false } });
     expect(r.ok()).toBe(true);
   }
+  const r = await request.post("/api/pip", { data: { enabled: true } });
+  expect(r.ok()).toBe(true);
+});
+
+/** The state file's `[pip] enabled`, or null before the first save. */
+function storedPip() {
+  if (!fs.existsSync(STATE_FILE)) return null;
+  const m = /\[pip\]\s*\nenabled = (true|false)/.exec(fs.readFileSync(STATE_FILE, "utf8"));
+  return m ? m[1] === "true" : null;
+}
+
+/** The main listener's /api/state `pip` facet (the camera-box side reads it there). */
+async function statePip(request) {
+  const r = await request.get(`http://127.0.0.1:${env.HTTP_PORT}/api/state`);
+  expect(r.ok()).toBe(true);
+  return (await r.json()).pip;
+}
+
+// intercom#36 (owner 6.12.2026): the alive pip in every cameraman's ear must be switchable off live
+// during an event. The switch on the level page turns it off for every listener at once; the hub
+// holds it, stores it beside the sliders and shows it in /api/state; a reload shows the hub's state.
+test("the alive pip switch turns the pip off and on live and the hub stores it", async ({ page, request }) => {
+  const consoleSeen = watchConsole(page);
+  await page.goto("/");
+  const pip = page.locator('[data-role="pip"]');
+  await expect(pip).toBeVisible();
+  await expect(pip).toContainText("Pípanie v slúchadlách (každých 10 s)");
+  await expect(pip).toHaveAttribute("data-enabled", "true");
+  await expect(pip).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator('[data-role="pip-state"]')).toHaveText("Zapnuté");
+  expect(await statePip(request)).toEqual({ enabled: true, interval_s: 10, legs: 1 });
+
+  await pip.click();
+  await expect(pip).toHaveAttribute("data-enabled", "false");
+  await expect(page.locator('[data-role="pip-state"]')).toHaveText("Vypnuté");
+  // It STAYS off across two of the page's 1 s polls (a poll sent before the click must not flip
+  // it back: the operator would read that as "it did not take" and click again).
+  await page.waitForTimeout(2500);
+  await expect(pip).toHaveAttribute("data-enabled", "false");
+  await expect(page.locator('[data-role="status"]')).toHaveText("Pripojené — uložené");
+  const off = await (await request.get("/api/pip")).json();
+  expect(off.enabled).toBe(false);
+  expect(storedPip()).toBe(false);
+  expect((await statePip(request)).enabled).toBe(false);
+
+  // A reload shows what the hub holds; the sliders are untouched by it.
+  await page.reload();
+  await expect(pip).toHaveAttribute("data-enabled", "false");
+  expect((await apiLevel(request, "foh")).db).toBe(0);
+
+  // A change from elsewhere (another window, curl) reaches the page with the 1 s poll.
+  expect((await request.post("/api/pip", { data: { enabled: true } })).ok()).toBe(true);
+  await expect(pip).toHaveAttribute("data-enabled", "true", { timeout: 5000 });
+
+  // Quick off/on clicks right on the poll's beat: the switch ends on the last click and stays.
+  for (const want of ["false", "true", "false", "true"]) {
+    await pip.click();
+    await expect(pip).toHaveAttribute("data-enabled", want);
+  }
+  await page.waitForTimeout(2500);
+  await expect(pip).toHaveAttribute("data-enabled", "true");
+  await expect.poll(() => storedPip()).toBe(true);
+  expect((await statePip(request)).enabled).toBe(true);
+
+  expect(consoleSeen).toEqual([]);
 });
 
 test("the cutter drags, steps and mutes the faders; the hub applies and stores them", async ({ page, request }) => {
