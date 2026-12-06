@@ -11,7 +11,7 @@ filehash = false
 pattern_preload = '<link rel="modulepreload" href="{base}{js}" crossorigin="anonymous">'
 
 [watch]
-watch = ["src", "index.html", "levels.css"]
+watch = ["src", "index.html", "levels.css", "phone.css"]
 ignore = ["./target", "./dist"]
 
 [serve]

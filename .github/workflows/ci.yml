@@ -150,6 +150,15 @@ jobs:
           if-no-files-found: error
           path: target/release/intercom-hub
 
+      # intercom#48 phase B: the phone page is the Leptos UI. The web-e2e job's stub hub
+      # (tests/e2e/stub_hub.py) serves the SAME ui/dist this binary embeds, so it gets this build.
+      - name: Upload the web UI build (ui/dist)
+        uses: actions/upload-artifact@v4
+        with:
+          name: intercom-ui-dist
+          if-no-files-found: error
+          path: ui/dist/
+
       # intercom#55. This workflow runs on a push, so GITHUB_SHA is the pushed commit itself (a
       # PR's head, never a merge of it). A run on dev only makes a test package: it publishes
       # nothing. The release publishes the package its own main run built here.
@@ -390,7 +399,8 @@ jobs:
 
   web-e2e:
     name: Phone PWA E2E (Playwright)
-    # The real web/ client: on the stdlib stub hub (tests/e2e/stub_hub.py) for the picture and the
+    # The real phone client (the Leptos UI, intercom#48 phase B): on the stdlib stub hub
+    # (tests/e2e/stub_hub.py, serving the rust job's ui/dist) for the picture and the
     # ICE servers, Chromium at a phone viewport, and WebKit (the iPhone engine) for the
     # service-worker picture specs (issue 1379). Every test asserts an empty browser console. The
     # cutter's level page (intercom#34) and the phone's audio and UX on the in-hub WebRTC leg
@@ -421,6 +431,13 @@ jobs:
           name: intercom-hub-linux-amd64
           path: target/release
       # An artifact does not keep the file mode.
+      # The stub hub serves the phone page from ui/dist: the rust job's Trunk build, the same bytes
+      # its hub binary embeds.
+      - name: Download the web UI build (the rust job's ui/dist)
+        uses: actions/download-artifact@v4
+        with:
+          name: intercom-ui-dist
+          path: ui/dist
       - name: Make the hub binary executable
         run: |
           set -euo pipefail

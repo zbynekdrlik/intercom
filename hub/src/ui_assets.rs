@@ -2,9 +2,10 @@
 //! `ui/dist` (Trunk's output): the shell `index.html`, the script, the WASM module, the stylesheet.
 //!
 //! One app serves every page: the hub writes the page's name and its own version into the shell's
-//! `<body>` (`data-page`, `data-version`) and the root component mounts that page. Phase A: only
-//! the control listener (`levels_http`, page `levels`) serves it; the phone listener still serves
-//! `web/` until phase B.
+//! `<body>` (`data-page`, `data-version`) and the page's own head (`ui/head/<page>.html`: viewport,
+//! title, stylesheet, icons, the phone's PWA manifest) into its `<head>`; the root component
+//! mounts that page. The control listener (`levels_http`) serves page `levels` (phase A), the phone
+//! listener (`http::router`) page `phone` (phase B, the old `web/app.js`).
 
 use axum::{
     http::header,
@@ -28,6 +29,23 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// The page names the shell takes (`ui/src/lib.rs` `Page::from_attr`).
 pub const PAGE_LEVELS: &str = "levels";
+pub const PAGE_PHONE: &str = "phone";
+
+/// The shell's head placeholder (`ui/index.html`, `hub/build_ui.rs` `SHELL_PLACEHOLDERS`).
+const HEAD_PLACEHOLDER: &str = "<!--{{HEAD}}-->";
+
+/// Each page's own head, from `ui/head/` (not Trunk inputs: the hub fills them into the shell).
+const HEAD_LEVELS: &str = include_str!("../../ui/head/levels.html");
+const HEAD_PHONE: &str = include_str!("../../ui/head/phone.html");
+
+/// The head of `page` (an unknown page gets none: the app then shows "Neznáma stránka").
+pub fn page_head(page: &str) -> &'static str {
+    match page {
+        PAGE_LEVELS => HEAD_LEVELS.trim_end(),
+        PAGE_PHONE => HEAD_PHONE.trim_end(),
+        _ => "",
+    }
+}
 
 /// Every embedded file but the shell, by its route.
 pub fn ui_file(route: &str) -> Option<&'static UiFile> {
@@ -41,13 +59,14 @@ pub fn ui_files() -> &'static [UiFile] {
     UI_FILES
 }
 
-/// The shell for `page`, with the hub's version.
+/// The shell for `page`: its head, its name and the hub's version.
 pub fn ui_shell(page: &str) -> String {
     let shell = UI_FILES
         .iter()
         .find(|f| f.route == "/index.html")
         .expect("build.rs refuses a dist without index.html");
     String::from_utf8_lossy(shell.bytes)
+        .replace(HEAD_PLACEHOLDER, page_head(page))
         .replace("{{PAGE}}", page)
         .replace("{{VERSION}}", VERSION)
 }

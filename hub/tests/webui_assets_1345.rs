@@ -1,7 +1,10 @@
 //! The hub embeds + serves the Interkom phone PWA (issue 1345 M3b). The M1 `/` plain-text index is
 //! replaced by the installable PWA index; the hub gains the static asset routes
-//! (`/app.js`, `/style.css`, `/manifest.webmanifest`, `/sw.js`, the icons, the favicon; the vendored
-//! `/janus.js` went with Janus in 1.9.43) while keeping `/api/version` / `/api/state` / `/ws` byte-identical.
+//! (`/manifest.webmanifest`, `/sw.js`, the icons, the favicon; the vendored `/janus.js` went with
+//! Janus in 1.9.43) while keeping `/api/version` / `/api/state` / `/ws` byte-identical. Since
+//! intercom#48 phase B the page itself is the Leptos UI (`ui/`, page `phone`): `/` is its shell with
+//! the phone's head, `/intercom-ui.js`, `/intercom-ui_bg.wasm` and `/phone.css` its files (the old
+//! `/app.js` and `/style.css` are gone).
 //!
 //! These unit tests pin the embedded asset payloads + their Content-Types WITHOUT standing up an
 //! HTTP server — the same pure-`*_asset()` model bkshading uses (`service/tests/service.rs`) — so a
@@ -64,32 +67,49 @@ fn pwa_icons_are_png_and_favicon_is_svg() {
 #[test]
 fn index_is_the_pwa_and_injects_the_version() {
     let html = http::rendered_index();
-    // The placeholder must be substituted (version-on-dashboard reads it straight from the DOM).
+    // The placeholders must be substituted (version-on-dashboard reads it straight from the DOM).
+    for p in ["{{VERSION}}", "{{PAGE}}", "{{HEAD}}"] {
+        assert!(!html.contains(p), "{p} is substituted");
+    }
     assert!(
-        !html.contains("{{VERSION}}"),
-        "the version placeholder is substituted"
+        html.contains(&format!("data-version=\"{}\"", http::pkg_version())),
+        "the shell carries the hub's version"
+    );
+    // intercom#48 phase B: the Leptos shell for the phone page, with the phone's own head.
+    assert!(
+        html.contains("data-page=\"phone\""),
+        "the shell names the phone page"
     );
     assert!(
-        html.contains("/manifest.webmanifest"),
+        html.contains("rel=\"manifest\"") && html.contains("/manifest.webmanifest"),
         "the PWA index links the manifest"
     );
-    // Owner ruling 25.9.2026: opening the link connects immediately — no connect button, one
-    // unmistakable connection indicator instead.
+    assert!(html.contains("/icon-192.png"), "the PWA icon is linked");
     assert!(
-        !html.contains("data-role=\"connect\""),
-        "the connect button is gone (the page auto-joins)"
+        html.contains("name=\"theme-color\""),
+        "the theme colour is set"
     );
     assert!(
-        html.contains("data-role=\"conn\""),
-        "the connection state indicator is present"
+        html.contains("href=\"/phone.css\""),
+        "the phone's stylesheet, never the levels page's"
     );
     assert!(
-        html.contains("data-role=\"mic-toggle\""),
-        "the mic toggle is present"
+        !html.contains("/levels.css"),
+        "the levels page's rules stay off the phone"
     );
     assert!(
-        html.contains("id=\"interkom\""),
-        "the Interkom picture <img> is present"
+        html.contains("/intercom-ui.js") && html.contains("/intercom-ui_bg.wasm"),
+        "the page is the Leptos app"
+    );
+    assert!(
+        html.contains("<title>Interkom — telefón kameramana</title>"),
+        "the phone page's title"
+    );
+    assert!(
+        html.contains("viewport-fit=cover")
+            && !html.contains("user-scalable=no")
+            && !html.contains("maximum-scale=1"),
+        "pinch-zoom stays allowed"
     );
     assert!(
         !html.to_lowercase().contains("janus"),
@@ -98,18 +118,28 @@ fn index_is_the_pwa_and_injects_the_version() {
 }
 
 #[test]
-fn app_asset_is_served_with_js_type_and_talks_to_the_hubs_own_leg() {
-    let app = http::app_js_asset();
+fn the_phone_page_files_are_the_leptos_ui_and_the_old_script_is_gone() {
+    use intercom_hub::ui_assets::{page_head, ui_file, PAGE_LEVELS, PAGE_PHONE};
+    let css = ui_file("/phone.css").expect("the phone stylesheet is embedded");
+    assert_eq!(css.content_type, "text/css; charset=utf-8");
     assert!(
-        app.contains("\"/api/phone/offer\""),
-        "app.js offers to the hub's own WebRTC leg"
+        String::from_utf8_lossy(css.bytes).contains(".picture-wrap.is-max"),
+        "the old stylesheet's maximised picture overlay"
     );
+    assert_eq!(
+        ui_file("/intercom-ui.js").map(|f| f.content_type),
+        Some("text/javascript; charset=utf-8")
+    );
+    assert!(ui_file("/app.js").is_none(), "web/app.js is gone");
     assert!(
-        !app.contains("janus.plugin.audiobridge") && !app.contains("new Janus("),
-        "the Janus path is gone from app.js"
+        ui_file("/style.css").is_none(),
+        "web/style.css moved to ui/"
     );
-    assert_eq!(http::APP_JS_CONTENT_TYPE, "text/javascript; charset=utf-8");
-    assert_eq!(http::STYLE_CSS_CONTENT_TYPE, "text/css; charset=utf-8");
+    // The levels page (loopback, no manifest route there) never links the phone's PWA files.
+    let levels = page_head(PAGE_LEVELS);
+    assert!(levels.contains("/levels.css") && !levels.contains("manifest"));
+    assert!(page_head(PAGE_PHONE).contains("/manifest.webmanifest"));
+    assert_eq!(page_head("nope"), "", "an unknown page gets no head");
 }
 
 #[test]

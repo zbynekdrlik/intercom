@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Stub intercom hub for the phone-PWA Playwright E2E (issue 1345, the 25.9.2026 phone UX rework).
 
-Serves the REAL embedded client (`web/*`) exactly the way the hub's `http.rs` does
-(`{{VERSION}}` substituted in `/`), plus stub answers for the hub API the page reads:
+Serves the REAL embedded client exactly the way the hub does: since intercom#48 phase B the page is
+the Leptos UI Trunk built into `ui/dist` (`cd ui && trunk build --release`; CI hands the rust job's
+build to this job), its shell at `/` filled like `hub/src/ui_assets.rs` `ui_shell("phone")` (the
+phone's head `ui/head/phone.html`, `data-page="phone"`, the version), every dist file at its route;
+the PWA's own files (manifest, worker, icons, favicon) from `web/`. Plus stub answers for the hub
+API the page reads:
 
 - `/api/version` -> {"version": "<--version>"}
 - `/api/state`   -> a minimal hub state with two participants
@@ -35,10 +39,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WEB = os.path.normpath(os.path.join(HERE, "..", "..", "web"))
+UI = os.path.normpath(os.path.join(HERE, "..", "..", "ui"))
+DIST = os.path.join(UI, "dist")
+# The dist files' types (hub/build_ui.rs `content_type`).
+DIST_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".wasm": "application/wasm",
+    ".css": "text/css; charset=utf-8",
+}
 
 STATIC = {
-    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
-    "/style.css": ("style.css", "text/css; charset=utf-8"),
     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
     "/sw.js": ("sw.js", "text/javascript; charset=utf-8"),
     "/icon-192.png": ("icon-192.png", "image/png"),
@@ -93,7 +103,35 @@ self.addEventListener("fetch", (event) => {
 """
 
 
+def phone_shell(version):
+    """The Leptos shell for the phone page, as `ui_assets::ui_shell("phone")` fills it."""
+    with open(os.path.join(DIST, "index.html"), encoding="utf-8") as f:
+        shell = f.read()
+    with open(os.path.join(UI, "head", "phone.html"), encoding="utf-8") as f:
+        head = f.read().rstrip()
+    return (
+        shell.replace("<!--{{HEAD}}-->", head)
+        .replace("{{PAGE}}", "phone")
+        .replace("{{VERSION}}", version)
+    )
+
+
+def dist_file(path):
+    """A file of ui/dist at its route (`/intercom-ui.js`), or None."""
+    name = path.lstrip("/")
+    ext = os.path.splitext(name)[1]
+    if "/" in name or name == "index.html" or ext not in DIST_TYPES:
+        return None
+    full = os.path.join(DIST, name)
+    if not os.path.isfile(full):
+        return None
+    with open(full, "rb") as f:
+        return DIST_TYPES[ext], f.read()
+
+
 def make_handler(version):
+    if not os.path.isfile(os.path.join(DIST, "index.html")):
+        raise SystemExit("stub_hub: %s is missing: cd ui && trunk build --release" % DIST)
     frames = picture_frames()
     serve = {"legacy_sw": False, "ice": "off", "ice_hits": 0}
 
@@ -163,8 +201,7 @@ def make_handler(version):
             if path == "/sw.js" and serve["legacy_sw"]:
                 return self._send(200, "text/javascript; charset=utf-8", LEGACY_SW)
             if path == "/":
-                with open(os.path.join(WEB, "index.html"), encoding="utf-8") as f:
-                    html = f.read().replace("{{VERSION}}", version)
+                html = phone_shell(version)
                 return self._send(200, "text/html; charset=utf-8", html.encode("utf-8"))
             if path == "/api/version":
                 return self._send(200, "application/json", json.dumps({"version": version}).encode())
@@ -173,6 +210,9 @@ def make_handler(version):
                 return self._send(200, "application/json", json.dumps(state).encode())
             if path == "/interkom.mjpeg":
                 return self._stream_mjpeg()
+            found = dist_file(path)
+            if found:
+                return self._send(200, found[0], found[1])
             if path in STATIC:
                 name, ctype = STATIC[path]
                 with open(os.path.join(WEB, name), "rb") as f:
