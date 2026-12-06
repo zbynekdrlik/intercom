@@ -922,9 +922,17 @@ audio is a native RTCPeerConnection to the hub's own WebRTC leg ("The in-hub Web
 below); the Janus path (janus.js, the `/janus` WebSocket, the audiobridge join / configure, the
 `/api/phone` transport switch) is in the git history before v1.9.43.
 
-### The embedded phone PWA — `web/` served by `hub/src/http.rs`
+### The embedded phone PWA — the Leptos UI (`ui/`, page `phone`) + `web/`, served by `hub/src/http.rs`
 
-- **Embedded, self-contained** (the bkshading model): the hub serves every asset via
+- **Since intercom#48 phase B (1.9.44) the page is the Leptos UI**: `ui/src/phone/*.rs` +
+  `ui/src/phone_logic.rs`, `ui/phone.css` (the old `web/style.css`), `ui/head/phone.html`; the
+  structure, the hooks and the port's gotchas are `.claude/rules/web-ui.md`. Every `app.js` /
+  `index.html` / `style.css` named below is that port now (same names: `startSession` =
+  `start_session`, `scheduleReconnect` = `schedule_reconnect`, `confirmMediaOrRebuild` =
+  `confirm_media_or_rebuild`, the constants in `phone_logic`); `web/` keeps `sw.js`, the manifest,
+  the icons and the favicon.
+- **Embedded, self-contained** (the bkshading model): the hub serves the UI from `ui/dist`
+  (`hub/build.rs`, `ui_assets::ui_routes("phone")`) and the PWA's own files via
   `include_str!`/`include_bytes!` from `../../web/…` (relative to `hub/src/` →
   `web/`), so the binary is self-contained on strih-snv with no runtime file/CDN
   dependency. The M1 plain-text `/` index is REPLACED by the PWA index; `/api/version`,
@@ -969,7 +977,7 @@ below); the Janus path (janus.js, the `/janus` WebSocket, the audiobridge join /
     waits for it and a change is sent with `POST /api/phone/<id>/display`. The mic device
     (`interkom.micDevice`) and the hub/room info lines live in a small settings sheet.
   - The client never names a codec — it works with whatever the hub answers (Opus).
-- **Console-clean discipline** — `app.js` NEVER calls `console.error`/`console.warn`; every hub /
+- **Console-clean discipline** — the page (was `app.js`) NEVER writes to the console; every hub /
   session / picture failure becomes visible page state (the connection bar, the settings info
   lines). The hub info uses an `/api/state` FETCH poll (3 s), NOT a `/ws` connection, precisely so
   an unreachable hub logs no browser WS network error; and the picture `<img src>` is set ONLY once
@@ -1028,8 +1036,9 @@ below); the Janus path (janus.js, the `/janus` WebSocket, the audiobridge join /
 
 ### Verification (M3b)
 
-- `cargo fmt --all --check`; `python3 -m pytest` on `test_intercom_webui_1345.py`; `node --check` on
-  `app.js` / `sw.js`; the doc-lazy grep on the touched `.rs`.
+- `cargo fmt --all --check`; `python3 -m pytest` on `test_intercom_webui_1345.py` (since phase B
+  it reads the Rust page's sources); `node --check` on `sw.js`; the `ui/` checks of
+  `.claude/rules/web-ui.md`; the doc-lazy grep on the touched `.rs`.
 - **The real browser check is COMMITTED and runs in CI** (`web-e2e`, `npm ci` on a committed
   lockfile). Since 1.9.43 the phone UX runs against the REAL hub: `tests/e2e/phone.spec.js` in the
   `webrtc` project (webrtc.toml through `webrtc-hub.js`, a VBAN tone as the cutter's voice,
@@ -1228,7 +1237,8 @@ signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/
   transparent `[0,0,0,0]`.** A control video fed by a solid-green canvas stream reads the same
   (probed 27.9.2026). So verify the native player through its mirror canvas and the video's
   `readyState` / `videoWidth`, never through a video pixel. The mirror is `nativeCanvas`, a
-  top-level `let` of the classic `app.js`, reachable by name from `page.evaluate`.
+  getter on `window` (the classic `app.js` had it as a top-level `let`; the Leptos page keeps the
+  name, `system::install_hooks`), reachable by name from `page.evaluate`.
 - **Local run on dev1.** `npm ci` in `tests/e2e`. Playwright 1.49.1's WebKit (revision
   2104, WebKit 18.2) is already in `~/.cache/ms-playwright`. Run the script-file wrapper with
   `--project=iphone-webkit`.
@@ -1463,7 +1473,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   audio, never a loop: it needs a new gap).
 - **PWA test switch (phase 3):** `?relay=1` (exactly) sets `iceTransportPolicy: "relay"` on the
   native PeerConnection (`nativePcConfig`); without it the browser picks any path.
-- **PWA** (`web/app.js`): every session is `startNative` (the `fetchTransport()` switch and the
+- **PWA** (the Leptos page since intercom#48 phase B, was `web/app.js`): every session is `startNative` (the `fetchTransport()` switch and the
   Janus path went in 1.9.43): one `RTCPeerConnection` (the `/api/ice`
   servers when TURN is on), one `sendrecv` audio transceiver with an empty sender (or the kept mic
   on a reconnect), offer POSTed after ICE gathering (3 s at most), the answer applied; mic ON =
