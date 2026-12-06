@@ -43,9 +43,9 @@ pub struct WriteResult {
 }
 
 /// Write every frame: a write the card takes only part of is followed by one for the rest. A write
-/// that takes nothing, or fails, ends it: the rest of that block is lost (a blocking ALSA write
-/// returns short only on a signal or an error); it is counted as a short write. Returns the frames
-/// written.
+/// that takes nothing ends it and loses the rest of that block (a blocking ALSA write returns short
+/// only on a signal or an error); it counts as a short write. An error ends it too and is returned
+/// in `error`. Returns the frames written.
 pub fn write_all(playback: &mut impl Playback, frames: &[i16]) -> (u64, WriteResult) {
     let mut done = 0;
     let mut result = WriteResult {

@@ -81,10 +81,11 @@ configured one is therefore silent in the headset and gets no microphone audio.
   `cargo test -p intercom-cambox --test sidetone_bench -- --nocapture` compares it with a model of
   the in-program intercom, whose lead was whatever its start left (cam7: 11.7 to 17 ms) and moved
   with the clocks. The return path's queue is unchanged; the lead after it is now held too. The
-  margin covers the audio thread waking up to 2.2 ms late (simulated); a later wake loses one block
+  margin covers the audio thread waking up to 2.4 ms late (simulated); a later wake loses one block
   (counted in `playback_underruns` and `playback_lead_primes`). A card whose capture runs 540 ppm
-  off its playback (cam1's ADC was that far off the hub) is held too; after a start its lead rides
-  up to 1.7 ms deeper for about a minute. These are no measurements on a camera:
+  off its playback (cam1's ADC was that far off the hub) is held too; for about half a minute after
+  a start its lead is up to 1.7 ms deeper (a fast capture) or shallower (a slow one, which then
+  covers a late wake-up of only about 0.7 ms). These are no measurements on a camera:
   `card.playback_queue_frames` shows the real lead.
 - **It never resets a USB device, a controller or the card.** It only opens the playback again, at
   most 3 times a minute.

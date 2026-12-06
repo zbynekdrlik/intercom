@@ -86,6 +86,9 @@ struct Outcome {
     primes: u64,
     /// The lead's ratio at the end.
     rate_ppm: f64,
+    /// The extremes from the start on (the others leave out the first 30 s).
+    start_min: f64,
+    start_max: f64,
 }
 
 /// The playback stream: frames `base..` play from `since`, one per frame of time.
@@ -136,6 +139,7 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
     };
     let mut out = Outcome {
         min: f64::MAX,
+        start_min: f64::MAX,
         ..Outcome::default()
     };
     let mut measured = 0u64;
@@ -194,6 +198,8 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
                 continue;
             };
             let latency = since + (index + j - stream.base) - captured;
+            out.start_min = out.start_min.min(latency);
+            out.start_max = out.start_max.max(latency);
             if now < 30.0 * 48_000.0 {
                 continue;
             }
@@ -212,14 +218,17 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
 fn report(scenario: &str, how: &str, o: &Outcome) {
     println!(
         "SIDETONE {scenario} | {how}: mean {:.1} ms, min {:.1}, max {:.1}, at the end {:.1}; \
-         underruns {}, primes after the start {}, the ratio at the end {:+.1} ppm",
+         underruns {}, primes after the start {}, the ratio at the end {:+.1} ppm; \
+         from the start {:.1}..{:.1} ms",
         ms(o.mean),
         ms(o.min),
         ms(o.max),
         ms(o.end),
         o.underruns,
         o.primes,
-        o.rate_ppm
+        o.rate_ppm,
+        ms(o.start_min),
+        ms(o.start_max)
     );
 }
 
@@ -276,11 +285,16 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
         report(name, "after", &after);
         assert_eq!(after.underruns, 0, "{name}");
         assert!(ms(after.end) < 10.0, "{name}: {after:?}");
-        // At 540 ppm the integral takes the offset up within about a minute of the start, and the
-        // lead rides up to 1.7 ms deeper meanwhile (only the first 30 s are not measured).
-        let settling = if capture_ppm.abs() > 100.0 { 1.8 } else { 0.3 };
+        // At 540 ppm the integral takes the offset up over the first minute after a start; the
+        // lead meanwhile rides deeper (a fast capture) or shallower (a slow one, which then covers
+        // a shorter late wake-up), by up to 1.7 ms from the start on.
+        let settling = if capture_ppm.abs() > 100.0 { 1.8 } else { 0.7 };
         assert!(
-            ms(after.max) < ms(after.end) + settling,
+            ms(after.start_max) < ms(after.end) + settling,
+            "{name}: {after:?}"
+        );
+        assert!(
+            ms(after.start_min) > ms(after.end) - settling,
             "{name}: {after:?}"
         );
         assert!(

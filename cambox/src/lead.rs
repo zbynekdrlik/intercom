@@ -43,12 +43,13 @@ pub const LEAD_MARGIN_FRAMES: i64 = 128;
 pub const DELAY_READ_BIAS_FRAMES: f64 = 23.5;
 /// Writes per steering step: one second of 256-frame blocks.
 pub const STEER_WRITES: u32 = 188;
-/// The proportional part, in ppm per frame of the 1 s mean off its goal: a time constant of about
-/// 5 s (one ppm moves the lead by 0.048 frames a second).
-pub const LEAD_P_PPM_PER_FRAME: f64 = 4.0;
+/// The proportional part, in ppm per frame of the 1 s mean off its goal (one ppm moves the lead by
+/// 0.048 frames a second). With the integral below the loop is damped (about 1.2) and takes up a
+/// 540 ppm offset within half a minute, the lead 1.7 ms off meanwhile (`tests/sidetone_bench.rs`).
+pub const LEAD_P_PPM_PER_FRAME: f64 = 6.0;
 /// The integral part, in ppm per frame and second: it takes up a clock offset, so the lead keeps
-/// no lasting error (about 40 s).
-pub const LEAD_I_PPM_PER_FRAME_S: f64 = 0.1;
+/// no lasting error.
+pub const LEAD_I_PPM_PER_FRAME_S: f64 = 0.3;
 /// The ratio's limit: the resampler's own (cam1's headset ADC ran +540 ppm against the hub).
 pub const LEAD_MAX_PPM: f64 = asrc::ASRC_MAX_PPM;
 /// The integral only learns while the 1 s mean is this close to its goal: a stalled card (the ring
@@ -237,16 +238,17 @@ mod tests {
         // Exactly the goal (the margin plus the reading's half USB frame): ratio 1.
         steer(&mut lead, 152, STEER_WRITES * 5);
         assert!(
-            (lead.rate_ppm() - 2.25).abs() < 1e-9,
+            (lead.rate_ppm() - (0.5 * LEAD_P_PPM_PER_FRAME + 2.5 * LEAD_I_PPM_PER_FRAME_S)).abs()
+                < 1e-9,
             "152 is 0.5 over 151.5"
         );
         let mut lead = PlaybackLead::default();
-        // 10.5 frames too deep for one second: P 42 + I 1.05.
+        // 10.5 frames too deep for one second: P and one second of I.
         steer(&mut lead, 162, STEER_WRITES - 1);
         assert_eq!(lead.rate_ppm(), 0.0, "a whole second first");
         steer(&mut lead, 162, 1);
         assert!(
-            (lead.rate_ppm() - 43.05).abs() < 1e-9,
+            (lead.rate_ppm() - 10.5 * (LEAD_P_PPM_PER_FRAME + LEAD_I_PPM_PER_FRAME_S)).abs() < 1e-9,
             "{}",
             lead.rate_ppm()
         );
@@ -271,7 +273,7 @@ mod tests {
         assert_eq!(lead.plan(Some(0)), LeadPlan::Prime(128));
         steer(&mut lead, 151, STEER_WRITES);
         assert!(
-            lead.rate_ppm().abs() < 3.0,
+            lead.rate_ppm().abs() < 5.0,
             "only this second: {}",
             lead.rate_ppm()
         );

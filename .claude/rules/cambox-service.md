@@ -51,7 +51,7 @@ value with it first.
   cam7's in-program intercom (same 256/1024 settings) read 256..768, median 576; a capture
   clock slower than the playback's drains an unheld lead into underruns. `cargo test -p intercom-cambox --test
   sidetone_bench -- --nocapture`: 9.6 ms after (+ ~1 ms converters), 11.7..17 before (a model
-  of the old loop), a late wake-up up to 2.2 ms
+  of the old loop), a late wake-up up to 2.4 ms; +-540 ppm settles in ~30 s, 1.7 ms off meanwhile
   covered. Fake cards return the margin as their delay, so they are never primed.
 - **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
   minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides
