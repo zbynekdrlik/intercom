@@ -10,7 +10,8 @@
 //! intercom#48) and its files (`/intercom-ui.js`, `/intercom-ui_bg.wasm`, `/levels.css`, embedded
 //! from `ui/dist` by `hub/build.rs`, see [`crate::ui_assets`]), `GET /favicon.svg`,
 //! `GET /api/version`, `GET /api/levels` (every slider + the trimmed outputs' meters),
-//! `PUT /api/levels/{name}` with `{"db": <f32>, "muted": <bool>}`.
+//! `PUT /api/levels/{name}` with `{"db": <f32>, "muted": <bool>}`, and the alive pip's switch
+//! (intercom#36): `GET /api/pip`, `POST /api/pip` with `{"enabled": <bool>}`.
 //! A change takes effect on the next mix block (an atomic store) and is written to `levels_file`
 //! atomically off the async runtime.
 
@@ -35,6 +36,7 @@ use tokio::sync::watch;
 use crate::dante_guard::{check_bind, DanteGuard};
 use crate::levels::{is_loopback_host, LevelState, Levels};
 use crate::matrix::Matrix;
+use crate::pip::PipState;
 use crate::state::HubState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -73,6 +75,26 @@ pub struct LevelsBody {
     pub version: &'static str,
     pub levels: Vec<LevelState>,
     pub outputs: Vec<OutputMeter>,
+    /// The alive pip (intercom#36), additive; omitted on a hub with no listener leg.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pip: Option<PipState>,
+}
+
+/// `POST /api/pip` body: exactly `{"enabled": <bool>}`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostPip {
+    pub enabled: bool,
+}
+
+/// `GET` / `POST /api/pip` answer: the switch as it now is, and (POST) whether the state file took
+/// it.
+#[derive(Debug, Serialize)]
+pub struct PipAnswer {
+    #[serde(flatten)]
+    pub pip: PipState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved: Option<bool>,
 }
 
 /// `PUT /api/levels/{name}` body. Both fields, nothing else.
@@ -97,6 +119,7 @@ pub fn control_router(state: ControlState) -> Router {
         .route("/api/version", get(version))
         .route("/api/levels", get(get_levels))
         .route("/api/levels/:name", axum::routing::put(put_level))
+        .route("/api/pip", get(get_pip).post(post_pip))
         .layer(middleware::from_fn(loopback_host_only))
         .with_state(state)
 }
@@ -234,6 +257,7 @@ pub fn levels_body(levels: &Levels, snapshot: &HubState) -> LevelsBody {
         version: VERSION,
         levels: levels.states(),
         outputs,
+        pip: pip_state(levels),
     }
 }
 
@@ -306,6 +330,101 @@ async fn put_level(
         Err(e) => {
             tracing::warn!(level = %name, error = %e, "level change task failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "level change failed").into_response()
+        }
+    }
+}
+
+/// The pip's state, `None` on a hub with no listener leg (nothing to switch).
+fn pip_state(levels: &Levels) -> Option<PipState> {
+    let pip = levels.pip();
+    (pip.legs() > 0).then(|| pip.state())
+}
+
+fn no_pip() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        "this hub has no listener leg, so no alive pip",
+    )
+        .into_response()
+}
+
+async fn get_pip(State(state): State<ControlState>) -> Response {
+    match pip_state(&state.levels) {
+        Some(pip) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(PipAnswer { pip, saved: None }),
+        )
+            .into_response(),
+        None => no_pip(),
+    }
+}
+
+/// Turn the alive pip on or off for every listener at once (intercom#36): it takes effect on the
+/// next mix block, is stored in `levels_file` beside the sliders, and is logged once per change
+/// with the peer, like a slider.
+async fn post_pip(
+    State(state): State<ControlState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    body: Result<Json<PostPip>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let peer = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    if pip_state(&state.levels).is_none() {
+        tracing::warn!(%peer, "alive pip change refused: this hub has no listener leg");
+        return no_pip();
+    }
+    let Json(req) = match body {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(%peer, error = %e.body_text(), "alive pip change refused: bad body");
+            return (
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "pip: body must be {{\"enabled\": <bool>}}: {}",
+                    e.body_text()
+                ),
+            )
+                .into_response();
+        }
+    };
+    let levels = state.levels.clone();
+    let path = state.levels_file.clone();
+    // The store and its file write under the writer lock, off the async runtime (like a slider).
+    let done = tokio::task::spawn_blocking(move || {
+        let _w = levels.writer();
+        let old = levels.set_pip(req.enabled);
+        let saved = match levels.save_file(&path) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "levels: the state file write failed; the pip switch holds until the hub restarts");
+                false
+            }
+        };
+        (old, levels.pip().state(), saved)
+    })
+    .await;
+    match done {
+        Ok((old, pip, saved)) => {
+            let word = |on: bool| if on { "on" } else { "off" };
+            if old == pip.enabled {
+                tracing::debug!(enabled = pip.enabled, %peer, "alive pip unchanged");
+            } else {
+                tracing::info!(
+                    legs = pip.legs,
+                    saved,
+                    "alive pip {} -> {} from {peer}",
+                    word(old),
+                    word(pip.enabled)
+                );
+            }
+            Json(PipAnswer {
+                pip,
+                saved: Some(saved),
+            })
+            .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "alive pip change task failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "pip change failed").into_response()
         }
     }
 }

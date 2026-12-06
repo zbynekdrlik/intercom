@@ -164,6 +164,7 @@ const micSelect = role("mic-select");
 const infoHub = role("info-hub");
 const infoRoom = role("info-room");
 const tapLayer = role("tap-for-sound");
+const lostLayer = role("conn-lost");
 const remoteAudio = role("remote-audio");
 const versionEl = role("version");
 
@@ -190,10 +191,133 @@ const CONN_TEXT = {
   reconnecting: "Odpojené – skúšam znova",
 };
 function setConn(state, detail) {
+  const was = connEl.dataset.state;
   connEl.dataset.state = state;
   connText.textContent = CONN_TEXT[state];
   connDetail.textContent = detail || "";
   renderMicHint();
+  onConnChange(was, state);
+}
+
+// ---- intercom#36 (owner 6.12.2026): keep the phone awake, say "playing", warn on a loss --------
+// A cameraman must know at once that the intercom is gone. While the page runs: a connected session
+// holds a screen wake lock (the phone never auto-locks and iOS never suspends the page for it), the
+// Media Session says the intercom is playing media, and losing a session that WAS connected plays
+// a loud two-tone alarm and shows a full-screen red "Odpojené" layer until it is back.
+let wakeLock = null;
+let wakeLockPending = false;
+let lostLayerTimer = null;
+// Longer than the ICE grace (ICE_GRACE_MS, 5 s) plus a normal native rebuild (transport, ICE
+// gathering up to 3 s with the TURN servers, the offer, ICE + DTLS): a loss the page heals by itself
+// in that time never flashes red or sounds; only one that lasts does (review of PR #61).
+const LOST_LAYER_DELAY_MS = 8000;
+function wantWakeLock() {
+  return connEl.dataset.state === "connected" && document.visibilityState === "visible";
+}
+function acquireWakeLock() {
+  if (wakeLock || wakeLockPending || !wantWakeLock()) return;
+  if (!navigator.wakeLock || typeof navigator.wakeLock.request !== "function") return;
+  wakeLockPending = true;
+  navigator.wakeLock
+    .request("screen")
+    .then((lock) => {
+      wakeLockPending = false;
+      if (!wantWakeLock()) {
+        // the session dropped (or the page went away) while the request was out
+        lock.release().catch(() => {});
+        return;
+      }
+      wakeLock = lock;
+      document.body.dataset.wakeLock = "on";
+      lock.addEventListener("release", () => {
+        // the browser releases it when the page is hidden; a return asks again
+        if (wakeLock === lock) wakeLock = null;
+        document.body.dataset.wakeLock = "off";
+      });
+    })
+    .catch(() => {
+      // refused (battery saver, no permission): the page keeps working, just not awake
+      wakeLockPending = false;
+      document.body.dataset.wakeLock = "refused";
+    });
+}
+function releaseWakeLock() {
+  const lock = wakeLock;
+  wakeLock = null;
+  if (lock) lock.release().catch(() => {});
+  document.body.dataset.wakeLock = "off";
+}
+let mediaSessionWired = false;
+function setMediaSession(playing) {
+  const ms = navigator.mediaSession;
+  if (!ms) return;
+  try {
+    if (playing && typeof window.MediaMetadata === "function") {
+      // set on every connect, so a rename reaches the lock screen too
+      ms.metadata = new window.MediaMetadata({ title: "Interkom", artist: displayName() || "Kameraman" });
+    }
+    if (!mediaSessionWired && typeof ms.setActionHandler === "function") {
+      mediaSessionWired = true;
+      // The lock screen's pause would silence the intercom while the session still looks fine:
+      // pause and stop just keep playing.
+      for (const action of ["pause", "stop"]) {
+        try {
+          ms.setActionHandler(action, () => {
+            if (remoteAudio.srcObject) playRemote();
+          });
+        } catch (e) {
+          // an action this browser does not know
+        }
+      }
+    }
+    ms.playbackState = playing ? "playing" : "paused";
+  } catch (e) {
+    // an old browser without a writable Media Session: nothing to tell
+  }
+  document.body.dataset.mediaSession = playing ? "playing" : "paused";
+}
+function playLostAlarm() {
+  const ctx = audioCtx;
+  if (!ctx || ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  [
+    [880, 0],
+    [660, 0.22],
+    [880, 0.44],
+    [660, 0.66],
+  ].forEach(([freq, at]) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0, now + at);
+    gain.gain.linearRampToValueAtTime(0.5, now + at + 0.01);
+    gain.gain.setValueAtTime(0.5, now + at + 0.17);
+    gain.gain.linearRampToValueAtTime(0, now + at + 0.2);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(now + at);
+    osc.stop(now + at + 0.21);
+  });
+  document.body.dataset.lostAlarms = String(Number(document.body.dataset.lostAlarms || 0) + 1);
+}
+function onConnChange(was, state) {
+  if (state === "connected") {
+    clearTimeout(lostLayerTimer);
+    lostLayerTimer = null;
+    lostLayer.hidden = true;
+    acquireWakeLock();
+    setMediaSession(true);
+    return;
+  }
+  setMediaSession(false);
+  releaseWakeLock(); // held only while connected: a dead page never keeps the phone awake
+  if (was === "connected" && !lostLayerTimer) {
+    lostLayerTimer = setTimeout(() => {
+      lostLayerTimer = null;
+      if (connEl.dataset.state === "connected") return;
+      lostLayer.hidden = false;
+      playLostAlarm();
+    }, LOST_LAYER_DELAY_MS);
+  }
 }
 
 // ---- Janus session (auto-join, reconnect with backoff) -----------------------------------
@@ -819,6 +943,10 @@ for (const type of ["click", "touchend", "keydown"]) {
 tapLayer.addEventListener("click", () => {
   tapLayer.hidden = true;
 });
+// The red layer's tap is the cameraman's "try now": skip the backoff (the layer hides on connect).
+lostLayer.addEventListener("click", () => {
+  reconnectNow();
+});
 
 // ---- 3. My microphone (asked for only on the first ON) ---------------------------------------
 let micTrack = null; // the granted mic track; kept (enabled/disabled) so re-enabling never re-asks
@@ -1325,6 +1453,7 @@ document.addEventListener("visibilitychange", () => {
     return;
   }
   if (audioCtx && audioCtx.state === "suspended") audioCtx.resume().catch(() => {});
+  acquireWakeLock(); // the browser dropped it when the page was hidden
   const away = hiddenAt ? Date.now() - hiddenAt : 0;
   hiddenAt = 0;
   if (away >= RESUME_CHECK_MS) confirmMediaOrRebuild();

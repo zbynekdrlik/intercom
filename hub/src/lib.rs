@@ -44,6 +44,7 @@ pub mod matrix;
 pub mod mix_thread;
 pub mod mulaw;
 pub mod ndi_video;
+pub mod pip;
 pub mod pipe_fill;
 pub mod pktinfo;
 pub mod return_addr;

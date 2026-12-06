@@ -181,29 +181,27 @@ fn the_turn_key_selects_the_hub_side_relay_and_defaults_to_off() {
 }
 
 #[test]
-fn strih_snv_is_on_webrtc_and_strih_pp_stays_on_janus() {
-    // Phase 4: only strih-snv's phones switch, with the hub's Cloudflare TURN relay. It keeps its
-    // [janus] table, so going back is `adapter = "janus"` + a restart.
-    let snv = load(include_str!("../../intercom.strih-snv.toml")).expect("strih-snv");
-    assert!(
-        snv.webrtc_participant().is_some(),
-        "strih-snv: phones on webrtc"
-    );
-    assert_eq!(snv.janus_participant(), None, "strih-snv");
-    let w = snv.webrtc.as_ref().expect("strih-snv: the [webrtc] table");
-    assert_eq!(w.turn_mode(), TurnMode::Cloudflare, "strih-snv");
-    assert!(
-        snv.janus.is_some(),
-        "strih-snv keeps [janus] for the fallback"
-    );
-
-    let pp = load(include_str!("../../intercom.strih-pp.toml")).expect("strih-pp");
-    assert!(
-        pp.janus_participant().is_some(),
-        "strih-pp keeps the janus phones leg"
-    );
-    assert_eq!(pp.webrtc_participant(), None, "strih-pp");
-    assert!(pp.webrtc.is_none(), "strih-pp");
+fn both_strih_hubs_are_on_webrtc_with_the_cloudflare_relay() {
+    // Phase 4 switched strih-snv; intercom#42 (owner 6.12.2026, no more double track) switches
+    // strih-pp too. Both keep their [janus] table until Janus is removed, so going back is
+    // `adapter = "janus"` + a restart (or the previous release).
+    for (box_name, toml) in [
+        ("strih-snv", include_str!("../../intercom.strih-snv.toml")),
+        ("strih-pp", include_str!("../../intercom.strih-pp.toml")),
+    ] {
+        let m = load(toml).expect(box_name);
+        assert!(
+            m.webrtc_participant().is_some(),
+            "{box_name}: phones on webrtc"
+        );
+        assert_eq!(m.janus_participant(), None, "{box_name}");
+        let w = m.webrtc.as_ref().expect("the [webrtc] table");
+        assert_eq!(w.turn_mode(), TurnMode::Cloudflare, "{box_name}");
+        assert!(
+            m.janus.is_some(),
+            "{box_name} keeps [janus] for the fallback"
+        );
+    }
 }
 
 #[test]

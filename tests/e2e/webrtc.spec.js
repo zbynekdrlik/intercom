@@ -332,3 +332,98 @@ test("killing the hub and starting it again reconnects the page by itself", asyn
     );
   }
 });
+
+// intercom#36 (owner 6.12.2026): a phone must stay awake while connected, tell the OS it plays
+// media, and a cameraman must SEE and HEAR at once that the intercom is gone.
+test("a connected phone stays awake; a lost session turns the screen red and sounds the alarm until it is back", async ({ page }) => {
+  test.setTimeout(90000);
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera W");
+  // The OS wake lock is the browser's, not ours: record the page's requests and let the test
+  // release a lock the way the browser does when the page is hidden.
+  await page.addInitScript(() => {
+    window.__wake = { requests: 0, live: [] };
+    Object.defineProperty(navigator, "wakeLock", {
+      configurable: true,
+      value: {
+        request(type) {
+          window.__wake.requests += 1;
+          const listeners = [];
+          const lock = {
+            type,
+            released: false,
+            addEventListener: (ev, fn) => ev === "release" && listeners.push(fn),
+            release() {
+              lock.released = true;
+              listeners.forEach((fn) => fn());
+              return Promise.resolve();
+            },
+          };
+          window.__wake.live.push(lock);
+          return Promise.resolve(lock);
+        },
+      },
+    });
+  });
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  const body = page.locator("body");
+  await expect(body, "connected: the screen is held awake").toHaveAttribute("data-wake-lock", "on");
+  await expect(body, "connected: the OS is told the intercom plays").toHaveAttribute("data-media-session", "playing");
+  expect(await page.evaluate(() => navigator.mediaSession.playbackState)).toBe("playing");
+  // A real tap lets the page make sound (the alarm needs a running AudioContext).
+  await page.locator('[data-role="conn"]').click();
+
+  // Hidden: the browser drops the lock; back on the page the page asks again.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    window.__wake.live.forEach((l) => l.release());
+  });
+  await expect(body).toHaveAttribute("data-wake-lock", "off");
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(body, "back on the page: awake again").toHaveAttribute("data-wake-lock", "on");
+  expect(await page.evaluate(() => window.__wake.requests)).toBe(2);
+  await expectConnected(page);
+
+  const lost = page.locator('[data-role="conn-lost"]');
+  await expect(lost).toBeHidden();
+  const outageFrom = seen.length;
+  await hub.stop("SIGKILL");
+  await expect(lost, "the loss is shown full screen").toBeVisible({ timeout: 25000 });
+  await expect(body, "and sounded").toHaveAttribute("data-lost-alarms", "1");
+  await expect(body, "the OS is told nothing plays").toHaveAttribute("data-media-session", "paused");
+  await expect(body, "a lost session never keeps the phone awake").toHaveAttribute("data-wake-lock", "off");
+  expect(await page.evaluate(() => window.__wake.live.every((l) => l.released))).toBe(true);
+  // A tap on the red layer tries at once (the hub is still down: it stays red, one alarm only).
+  await lost.click();
+  await page.waitForTimeout(2000);
+  await expect(lost).toBeVisible();
+  await expect(body).toHaveAttribute("data-lost-alarms", "1");
+
+  hub = await hubCtl.startHub();
+  await expectConnected(page, 20000);
+  const outageTo = seen.length;
+  await expect(lost, "back: the red layer goes away by itself").toBeHidden();
+  await expect(body).toHaveAttribute("data-media-session", "playing");
+  await expect(body, "connected again: awake again").toHaveAttribute("data-wake-lock", "on");
+
+  // Review of PR #61: a loss the page heals by itself (here a rebuild against a live hub, like
+  // the ICE grace or a return to the page) never flashes red and never sounds.
+  await page.evaluate(() => scheduleReconnect());
+  await expectConnected(page);
+  await page.waitForTimeout(9000); // past LOST_LAYER_DELAY_MS
+  await expect(lost).toBeHidden();
+  await expect(body, "no second alarm").toHaveAttribute("data-lost-alarms", "1");
+
+  const outside = [...seen.slice(0, outageFrom), ...seen.slice(outageTo)];
+  expect(outside, "browser console must stay clean outside the outage").toEqual([]);
+  for (const line of seen.slice(outageFrom, outageTo)) {
+    expect(line, "only the browser's own network lines while the hub is down").toMatch(
+      /^error: Failed to load resource: net::ERR_CONNECTION_REFUSED$/
+    );
+  }
+});

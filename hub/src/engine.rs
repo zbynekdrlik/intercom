@@ -10,6 +10,7 @@
 //! so the engine never panics on a short block.
 
 use crate::matrix::Matrix;
+use crate::pip::{PipSwitch, PipWave};
 
 /// One block of planar input audio, id-indexed. A participant with no input this block has an empty
 /// channel vector.
@@ -100,12 +101,41 @@ pub struct Engine {
     /// Per participant id, the master slider trimming its whole output (intercom#38), built once
     /// here so the real-time path only reads it.
     master_of: Vec<Option<usize>>,
+    /// Per participant id, whether it is a listener leg that gets the alive pip (intercom#36).
+    pip_targets: Vec<bool>,
+    /// The pip's samples and period, built once here (never on the real-time thread).
+    pip: PipWave,
+    /// The live on/off switch (shared with the level controls and `/api/state`).
+    pip_switch: PipSwitch,
 }
 
 impl Engine {
     pub fn new(matrix: Matrix) -> Self {
         let master_of = matrix.levels.master_of(matrix.participants.len());
-        Engine { matrix, master_of }
+        let pip_targets = matrix
+            .participants
+            .iter()
+            .map(crate::pip::is_listener)
+            .collect();
+        let pip = PipWave::new(matrix.hub.sample_rate, matrix.hub.block_frames);
+        let pip_switch = matrix.levels.pip().clone();
+        Engine {
+            matrix,
+            master_of,
+            pip_targets,
+            pip,
+            pip_switch,
+        }
+    }
+
+    /// Per participant id, whether it gets the alive pip.
+    pub fn pip_targets(&self) -> &[bool] {
+        &self.pip_targets
+    }
+
+    /// The alive pip's wave and period.
+    pub fn pip_wave(&self) -> &PipWave {
+        &self.pip
     }
 
     pub fn matrix(&self) -> &Matrix {
@@ -118,8 +148,20 @@ impl Engine {
     }
 
     /// Mix one block. Produces, for each participant, `out_channels` output channels of `frames`
-    /// samples — the sum of every routed input channel scaled by its gain, clamped to PCM16.
+    /// samples — the sum of every routed input channel scaled by its gain, clamped to PCM16. No
+    /// alive pip: the mix alone (the block loop calls [`Engine::mix_tick`]).
     pub fn mix_block(&self, input: &InputBlock, frames: usize) -> OutputBlock {
+        self.mix(input, frames, None)
+    }
+
+    /// The block loop's mix of hub block `tick`: [`Engine::mix_block`] plus the alive pip
+    /// (intercom#36) on every listener leg while the switch is on. Off, or in a block between two
+    /// pips, the output is the plain mix bit for bit.
+    pub fn mix_tick(&self, input: &InputBlock, frames: usize, tick: u64) -> OutputBlock {
+        self.mix(input, frames, Some(tick))
+    }
+
+    fn mix(&self, input: &InputBlock, frames: usize, tick: Option<u64>) -> OutputBlock {
         // f32 accumulators, id-indexed, one plane per declared output channel.
         let mut acc: Vec<Vec<Vec<f32>>> = self
             .matrix
@@ -161,6 +203,21 @@ impl Engine {
             }
             for v in planes.iter_mut().flat_map(|p| p.iter_mut()) {
                 *v *= m;
+            }
+        }
+
+        // The alive pip (intercom#36): after the trims (no slider touches it), one relaxed load
+        // per block, the same samples on every listener leg, nothing allocated.
+        if let Some(tick) = tick {
+            let wave = self.pip.block_slice(tick);
+            if !wave.is_empty() && self.pip_switch.is_on() {
+                for (planes, _) in acc.iter_mut().zip(&self.pip_targets).filter(|(_, t)| **t) {
+                    for plane in planes.iter_mut() {
+                        for (v, s) in plane.iter_mut().zip(wave) {
+                            *v += *s;
+                        }
+                    }
+                }
             }
         }
 

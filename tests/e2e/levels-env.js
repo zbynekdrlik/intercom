@@ -8,11 +8,15 @@ const BASE = Number(process.env.INTERKOM_E2E_PORT || 8792);
 const HTTP_PORT = BASE + 1;
 const VBAN_PORT = BASE + 2;
 const CONTROL_PORT = BASE + 3;
+// The phones' WebRTC UDP port (intercom#36: the alive pip needs a listener leg). + 4..11 are the
+// webrtc and webrtc-turn projects'.
+const WEBRTC_PORT = BASE + 12;
 
 module.exports = {
   HTTP_PORT,
   VBAN_PORT,
   CONTROL_PORT,
+  WEBRTC_PORT,
   CONTROL_URL: `http://127.0.0.1:${CONTROL_PORT}`,
   // The hub CI's rust job built (downloaded into target/release by the web-e2e job), or a local one.
   HUB_BIN: process.env.INTERCOM_HUB_BIN || path.resolve(__dirname, "../../target/release/intercom-hub"),

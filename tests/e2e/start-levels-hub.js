@@ -20,6 +20,7 @@ const text = fs
   .replaceAll("@HTTP_PORT@", String(env.HTTP_PORT))
   .replaceAll("@VBAN_PORT@", String(env.VBAN_PORT))
   .replaceAll("@CONTROL_PORT@", String(env.CONTROL_PORT))
+  .replaceAll("@WEBRTC_PORT@", String(env.WEBRTC_PORT))
   .replaceAll("@LEVELS_FILE@", path.join(env.RUN_DIR, "state.toml"));
 fs.writeFileSync(config, text);
 

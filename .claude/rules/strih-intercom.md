@@ -1426,8 +1426,9 @@ Owner decision B (20.11.2026): the hub ITSELF is the phones' WebRTC endpoint, no
 issue 42 comment 7041415746. Per box `adapter = "webrtc"` on the `phones` participant; `janus`
 stays the fallback by config until an event ran clean (phase 4 switches strih-snv; phase 3 added
 the hub-side TURN relay, "The hub's own TURN relay" below; since phase 4 strih-snv is on `webrtc`
-and strih-pp stays on `janus`, pinned by `webrtc_signal_42.rs`, "Phase 4 — strih-snv on webrtc" at
-the end).
+and since v1.9.42 (owner 6.12.2026, no more double track) strih-pp too, pinned by
+`webrtc_signal_42.rs`, "Phase 4 — strih-snv on webrtc" at the end; Janus is removed in the release
+after).
 
 - **Crate:** `str0m = "=0.25.0"`, `default-features = false`, `features = ["rust-crypto"]`
   (sans-IO ICE + DTLS + SRTP; pinned exactly, pre-1.0). No openssl. **But `rust-crypto` is not
@@ -1803,8 +1804,12 @@ the end).
 
 - **The switch.** The converter (`WEBRTC`, `render()`) emits for strih-snv the `phones`
   participant `adapter = "webrtc"` and `[webrtc]` `udp_bind = "0.0.0.0:6992"`, `turn =
-  "cloudflare"`; `max_phones` and `host_ips` stay the hub's defaults. strih-pp (hand-edited) stays
-  on `janus`. Pinned by `deployed_matrix.rs`, `webrtc_signal_42.rs` and the converter pytest.
+  "cloudflare"`; `max_phones` and `host_ips` stay the hub's defaults. strih-pp (hand-edited) has the same
+  `[webrtc]` since v1.9.42; both keep `[janus]` as the fallback until Janus is removed. On strih-pp
+  the hub reads its TURN key from `/etc/intercom-hub/turn.toml` (drop-in `30-turn-credential.conf`,
+  camera-box, since 18.10) and the Dante guard drops `enp5s0f1.70` from the host candidates; after
+  the deploy check `webrtc.host_candidates` (LAN address only) and `webrtc.turn.state = allocated`
+  on `https://interkom-pp.newlevel.media/api/state`. Pinned by `deployed_matrix.rs`, `webrtc_signal_42.rs` and the converter pytest.
 - **Host candidates on strih-snv: the default is right, no `host_ips`.** The box has `enp7s0`
   10.77.9.202 (the LAN) and `enp7s0.70` 10.77.7.202 (the Dante VLAN). Both are RFC 1918, so
   `is_lan_candidate` alone would offer both. The hub drops the Dante one through `is_excluded` =

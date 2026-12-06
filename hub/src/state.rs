@@ -354,6 +354,11 @@ pub struct HubState {
     /// `Arc`; the numbers are read when the snapshot is serialized.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub webrtc: Option<crate::webrtc_leg::WebrtcStateRef>,
+    /// The alive pip (intercom#36), additive: `{enabled, interval_s, legs}`. Omitted on a hub with
+    /// no listener leg (the stream boxes). Like `levels`, the hub-mix thread only clones the
+    /// switch's `Arc`; the flag is read when the snapshot is serialized.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pip: Option<crate::pip::PipSwitch>,
 }
 
 impl HubState {
@@ -419,6 +424,7 @@ impl HubState {
             dante_refusals: BTreeMap::new(),
             levels: matrix.levels.clone(),
             webrtc: None,
+            pip: Some(matrix.levels.pip().clone()).filter(|p| p.legs() > 0),
         }
     }
 

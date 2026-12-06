@@ -77,6 +77,12 @@ paths:
   A container job's `run:` steps default to `sh -e` (dash: `set -o pipefail` fails, exit 2), so
   the job sets `defaults.run.shell: bash` (`bash -eo pipefail`).
 - Every local hub build needs `ui/dist` first: `cd ui && trunk build --release` (intercom#48).
+- E2E from a lane worktree (no `node_modules` there, intercom#36): skip `npm ci` and borrow the
+  main checkout's: a script FILE that `cd`s into the worktree's `tests/e2e` and runs
+  `NODE_PATH=<main>/tests/e2e/node_modules PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+  INTERCOM_HUB_BIN=<worktree>/target/release/intercom-hub INTERKOM_E2E_PORT=18850 node
+  <main>/tests/e2e/node_modules/@playwright/test/cli.js test --project=levels` (1.49.1's
+  `chromium-1148` is in `/opt/ms-playwright`).
 - E2E: `cd tests/e2e && npm ci && INTERKOM_E2E_PORT=18792 npx playwright test`. Port 8792 is held
   by another account. Playwright 1.49.1's WebKit (`webkit-2104`) is not in `/opt/ms-playwright`, so
   the three iPhone specs run on CI only (`playwright install` into this account is hook-blocked).
