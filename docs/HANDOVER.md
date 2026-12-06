@@ -6,6 +6,8 @@ Split from `zbynekdrlik/camera-box` on 2026-11-01 with history (ticket airuleset
 
 Since intercom#1 the tree builds as a root workspace (`vban`, `hub`) with CI, and every dev->main merge tags `vX.Y.Z` and publishes `intercom-hub-linux-amd64.tar.gz` + `.sha256` (binary, unit, the four TOMLs). camera-box pins that tag for `intercom-vban` and the hub. The `setup-strih` / `verify-strih` glue (`scripts/lib/strih-intercom-hub-unit.sh`, `strih-interkom-public.sh`, `janus_turn_rest_cfg.py`, the nginx conf) stayed with camera-box: it sources camera-box libs. Keep the wire format and the `/api/state` fields stable.
 
+Since 1.9.43 (intercom#42) the hub has no Janus leg: the phones run only on the hub's own WebRTC leg, a `[janus]` table or `adapter = "janus"` is refused at load, and camera-box drops its Janus package, room secret, `janus_turn_rest_cfg.py` and the nginx `/janus` location. Rollback = camera-box pins v1.9.42.
+
 ## Machines
 
 - dev1: this project's account, with no sudo.

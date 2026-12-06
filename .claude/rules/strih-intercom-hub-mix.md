@@ -40,7 +40,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
 `MissedTickBehavior::Skip` gave every missed block up on every output.
 
 - **ONE OS thread, `hub-mix`** (`mix_thread::spawn_mix_thread`), runs the block loop. Tokio keeps
-  HTTP, the Janus session and the VBAN receive; the picture thread is unchanged; the snapshot goes
+  HTTP, the WebRTC network task and the VBAN receive; the picture thread is unchanged; the snapshot goes
   out through the same `watch::Sender`.
 - **SCHED_FIFO 10 on that thread only** (`set_realtime_fifo` = `sched_setscheduler(0, ..)`, the
   calling thread). Above every SCHED_OTHER task, below dantesync (50) and PipeWire's own real-time
@@ -149,7 +149,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
     26 / 27 ms; from 27 ms the program pipe 30).
 - **Residual: locks shared with SCHED_OTHER threads.** Std mutexes have no priority inheritance.
   The mix thread takes the jitter buffers' mutex (the VBAN receive task, the local capture threads
-  and the Janus adapter push into it), the Janus ring's and the return-address table's mutex (the
+  and the phones-room thread push into it), the phones' ring's and the return-address table's mutex (the
   VBAN receive task takes it only when a stream's source IP changes, issue 1431), and the watch
   channel's write lock on every publish (its readers, the status task and the HTTP handlers, only
   clone the snapshot's Arc under the read lock). A SCHED_OTHER
@@ -180,7 +180,7 @@ no-runtime-latency rule.
   LimitRTPRIO` must print `LimitRTPRIO=10`. Step 4 changes the binary only (no unit, no config).
 - `curl -s http://strih-snv:8790/api/state | jq -r .mix_thread_sched` -> `SCHED_FIFO 10`.
 - On the box: `ps -L -o tid,cls,rtprio,comm -p "$(pidof intercom-hub)"` -> the `hub-mix` row
-  `FF 10`, every other row `TS -` (the tokio workers, `janus-paced-tx`, the local-audio sink
+  `FF 10`, every other row `TS -` (the tokio workers, `phones-room`, the local-audio sink
   threads, `interkom-video` / `ndir:*`). Or `chrt -p <hub-mix tid>` -> `SCHED_FIFO`, priority 10.
   The journal at start: `hub-mix: the block loop runs SCHED_FIFO 10`, never the `refused` warning.
 - The memory lock (design 6265012279): after reinstalling the unit + `daemon-reload` + a hub
@@ -251,7 +251,7 @@ guard and one cap rule.
 ## Test notes
 
 - **A tone grader needs a frequency that is not a whole number of cycles per splice.** A 1 kHz
-  tone repeats every 48 samples, exactly the Janus ring's old 1 ms splice, so a crossfaded 1 ms
+  tone repeats every 48 samples, exactly the phones' (then Janus) ring's old 1 ms splice, so a crossfaded 1 ms
   drop/repeat was invisible to THD+N; `egress_asrc_1461.rs` uses 997 Hz. Check the grader's own
   control (one cut frame fails its window) and that the RED really fails before trusting a pass.
 - **The granted path never runs here.** `ulimit -r` is 0 on dev1 and the GitHub runner is not root,

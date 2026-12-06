@@ -17,9 +17,9 @@ paths:
 > its unit, the TOMLs and the PWA; change the provisioning side through camera-box.
 
 The strih intercom is migrating off the Windows **VB-Audio Matrix** (a GUI-only static N-1 grid) +
-**VDO.Ninja** onto a Rust mix-minus hub on the strih-snv Linux notebook (`hub`), with Janus
-as the only WebRTC code and our own phone PWA. This rule covers the M1 core (the VBAN leg + engine +
-converter). Design: issue 1345 comment "Design (main, 19.9.2026)"; the VB-Matrix read-out: issue
+**VDO.Ninja** onto a Rust mix-minus hub on the strih-snv Linux notebook (`hub`), with the hub's own
+WebRTC leg for the phones (intercom#42; Janus until 1.9.43) and our own phone PWA. This rule covers
+the M1 core (the VBAN leg + engine + converter). Design: issue 1345 comment "Design (main, 19.9.2026)"; the VB-Matrix read-out: issue
 1344 comment "VB-Matrix setup READ".
 
 ## The workspace crates
@@ -112,8 +112,8 @@ online VAIO1 → phones; VASIO8 → NOTHING since issue 1439 phase 2 (it was **p
 and `program_monitor` in M1: the strih OBS now takes the console's VBAN program itself, so the converter
 drops VASIO8 and its points, `.claude/rules/obs-vban-receive.md` "The strih role").
 Per-participant `in_channels`/`out_channels` = the max channel routed (this preserves cam2's 8-ch
-input + the cam3 ch-2 asymmetry). Adapters: VBAN legs are live; `phones` is `webrtc` since intercom#42 phase 4 (`janus` since M3a;
-its `[janus]` table is still emitted for the fallback, "Phase 4 — strih-snv on webrtc"); `cutters`
+input + the cam3 ch-2 asymmetry). Adapters: VBAN legs are live; `phones` is `webrtc` since intercom#42 phase 4 (`janus` from M3a; no
+`[janus]` table since 1.9.43, the hub refuses one); `cutters`
 (MiniFuse) is the `alsa` card leg since issue 1438 (card ID `M4`, aplay + arecord on the hw PCM, no
 PipeWire; `.claude/rules/strih-intercom-alsa-leg.md`; issue 1344 had it on `pipewire`);
 `speakers`/`line34` stay `adapter = "none"`.
@@ -288,8 +288,8 @@ original migrated collection had it in all 7 program scenes).
 - **INGRESS — the talkback (`cutters` becomes a `pipewire` participant with `pipewire_source`):** a
   supervised `pw-cat --record --target <MiniFuse pro-input node>` child (`PwCatSource`) frames its
   stdout into blocks pushed into the `cutters` `JitterBuffer` the engine already pops — so the
-  operator talkback reaches the camboxes with NO engine change (mirrors how the Janus adapter pushes
-  the room mix into the phones buffer).
+  operator talkback reaches the camboxes with NO engine change (mirrors how the phones-room thread
+  pushes the phones' mics into theirs).
 - Both children are SUPERVISED (spawn/exit logged, respawn with an exponential `restart_backoff`
   1→30 s, forever) on their OWN OS thread (blocking stdin/stdout), never blocking the tokio runtime;
   rx/tx block counters ride each participant's `/api/state` `local_audio` facet.
@@ -338,7 +338,7 @@ FOH-live level acceptance.
 ## 24.9.2026 production audio fix (issue 1345, design comment 5813703805)
 
 What was wrong live, and how the code now handles it. Read this before touching `vban_io`,
-`local_audio`, `mulaw` or the converter.
+`local_audio` or the converter.
 
 - **The operator heard nothing.** On Linux the `cutters` were capture-only. Now any pipewire
   participant that is not the `program_out`, has `out_channels > 0` and a `pipewire_target` gets its
@@ -372,11 +372,6 @@ What was wrong live, and how the code now handles it. Read this before touching 
   - Argument checks that happen before the connect (such as `--channel-map` vs `--channels`) can be
     probed with `PIPEWIRE_REMOTE=<bogus> XDG_RUNTIME_DIR=/tmp/x pw-cat …`: a bad map fails with
     `channels and channel-map incompatible` before `pw_context_connect`.
-- **PCMU anti-alias.** `mulaw::Decimator48kTo8k` is a 241-tap Kaiser-windowed sinc (-6 dB at
-  3.7 kHz, ≥ 60 dB from ~4.1 kHz). Its state and 6:1 phase carry across calls.
-  - The Janus leg owns ONE instance and resets it per session.
-  - `downsample_48k_to_8k` is the one-shot form, primed with the first sample so DC stays exact.
-  - The old one-pole let a 6 kHz tone through at -6 dB, and it restarted every 20 ms chunk.
 - **Talkback gain.** `TALKBACK_MAKEUP_DB` (converter, +12 dB) is added to every cutters →
   phones/camN point. Tune it ONLY there, and regenerate the TOML.
   - Changing the TOML also changes the strih-snv golden sha (`tests/fixtures/strih_box_1361/strih-snv.golden`,
@@ -416,9 +411,9 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
     cap the 32 blocks the capture ring had. The 2048 are two `pw-cat` bursts; the deployed
     `arecord` delivers 256-frame periods, so a smaller `target_ms` (3-4 blocks) is likely enough
     once its live jitter is read.
-  - Janus (phones) -> `JitterBuffer::janus_capture` (`BufferKind::JanusCapture`, issue 1461
-    lane 2): the same resampler leg, target `target_ms` or 2048 (42.7 ms), cap 32 blocks; the
-    room mix is stamped before the jitter lock (`push_room_mix`).
+  - the phones -> `JitterBuffer::phone_capture` (`BufferKind::PhoneCapture`, issue 1461 lane 2;
+    `janus_capture` until 1.9.43): the same resampler leg, target `target_ms` or 2048 (42.7 ms),
+    cap 32 blocks; fed by the phones-room thread's sum of the mics.
   - Everything else (no ingress) -> the plain `new`.
   - Every cap is DERIVED, never typed (design 5981457044): `vban_cap_blocks(target)` = target +
     `CATCHUP_MAX_BLOCKS` (4) + 1 (the current tick) + `VBAN_CAP_HEADROOM_BLOCKS` (1): a cambox 9,
@@ -598,7 +593,7 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
         readers (the issue-1401 servo: 7..256 windows at -29 dB).
       - CPU (dev1, `-C opt-level=3`, load ~7): the card leg's 6 hw channels 107 us per 5.33 ms
         block (2.0 % of one core, on the `alsa-play` thread, not the mix thread), a 2-channel aplay
-        or pw-cat pipe 37 us (0.7 %), the Janus ring 12 us per 20 ms pop.
+        or pw-cat pipe 37 us (0.7 %), the phones' ring 12 us per 20 ms pop.
   - The `local_audio` facet adds `pipe_refills`, `pipe_refill_frames`, `pipe_trims`, the last
     `pipe_fill_frames` (measured before the last write; it rides pw-cat's quantum reads, from the
     held depth - 640 to the depth + 384, so never judge the depth from it), `pipe_start_holds`,
@@ -668,7 +663,7 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
     - the two-clock bench (the 16 spawns, 0 / +-50 / +-200 ppm for 1 h; < 1 s in a debug build).
       It bounds the TRUE depth (from exact event times), separately the depth the controller
       itself measures, and the ratio against the sink's clock.
-    - `tests/egress_asrc_1461.rs`: the tone through both readers and the Janus ring (above).
+    - `tests/egress_asrc_1461.rs`: the tone through both readers and the phones' ring (above).
   - The block loop lives in `main.rs` `run_block_loop(BlockLoop)` (moved out of `main()` in the
     same change, which had grown past the ~300-line budget); `main()` only builds the
     `BlockLoop` and spawns it.
@@ -770,85 +765,28 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
   version: OLDER = a NOTE with the reinstall line (`sudo mv` the binary to `.pre-<version>`, re-run
   setup-strih, restart the hub), the same or newer = PASS, nothing readable = NOTE. Tests:
   `tests/python/test_strih_hub_artifact_1467.py`.
-- **Shared FIR.** The Kaiser taps + the stateful `FirDecimator` live in `hub/src/fir.rs`;
-  the PCMU `mulaw::Decimator48kTo8k` wraps it with the same math (the PCMU tests are the
-  bit-identity pin). A future non-integer source rate slots in as a new converter arm here, not as a
+- **Shared FIR.** The Kaiser taps + the stateful `FirDecimator` live in `intercom-audio`'s `fir`
+  (the PCMU decimator that also wrapped it went with Janus in 1.9.43). A future non-integer source rate slots in as a new converter arm here, not as a
   new crate.
 
-## M3a — the Janus audio edge (issue 1345, DONE — this lane)
+## M3a — the Janus audio edge (issue 1345) — REMOVED in 1.9.43 (intercom#42)
 
-M3 replaces the phones' VDO.Ninja leg with a supervised **Janus audiobridge** room the hub joins as
-a plain-RTP participant. **M3a is the AUDIO edge only** (the phone PWA + TLS front = M3b, the MJPEG
-Interkom picture = M3c — both out of this lane).
+The phones ran through a supervised Janus audiobridge room that the hub joined as a plain-RTP
+participant (`janus_rtp`, `janus_sender`, `mulaw` / PCMU, the `[janus]` table and its room secret
+credential, the `/janus` WebSocket relay of issue 1453, the vendored `web/janus.js`). Since
+intercom#42 the hub ITSELF is the phones' WebRTC endpoint ("The in-hub WebRTC phone leg" below):
+both strih hubs ran it from v1.9.42 (owner 6.12.2026: no more double track), and 1.9.43 deleted
+Janus. The Janus contract is in the git history before v1.9.43. What holds now:
 
-### Topology
-
-```
-phone browser ── WSS interkom.newlevel.media ──▶ dev1 nginx ──▶ Janus WS :8188 (strih-snv)
-  (M3a history; since issue 1453: ──▶ the box's nginx ──▶ the hub's /janus allowlist relay ──▶ Janus WS 127.0.0.1:8188)
-                                                                       │  audiobridge room "interkom" (id 1000)
-                                                          plain RTP PCMU (8 kHz, PT 0)
-                                                                       ▼
-             hub `janus_rtp` adapter (participant `phones`) ◀──▶ engine N-1 ◀──▶ vban_io (cam1–7 + program refs)
-```
-
-The hub sends the phones' N-1 mix INTO the room as PCMU and receives the room mix minus itself (=
-the phones' mics), feeding the existing engine unchanged. Janus's HTTP API stays loopback (:8088).
-Since issue 1453 the WS transport is loopback-only too: phones reach it through the hub's `/janus`
-allowlist relay behind the box's own nginx (`.claude/rules/strih-https.md`).
-
-### The plain-RTP participant contract (pinned to the Janus AudioBridge docs)
-
-- **`join`** with `body.rtp = {ip, port, payload_type: 0}` (our `[janus].rtp_bind`). Janus answers
-  with its OWN `rtp.ip`/`rtp.port` in the `joined` reply — that is where we send our PCMU AND where
-  the room mix comes back. The pure builders/parsers live in `hub/src/janus_rtp.rs`
-  (`build_create/attach/join/configure/keepalive/leave`, `parse_success_id/joined/error`), pinned
-  in `hub/tests/janus_rtp.rs` against the documented shapes.
-- **RTP PCMU:** 12-byte header, PT 0, 160 samples / 20 ms, a fixed SSRC per run, seq + timestamp
-  continuity, the marker bit only on the first packet after start-up/silence (`RtpPacketizer`).
-- **Session lifecycle:** `create → attach(audiobridge) → join(rtp) → configure(muted:false)`,
-  keepalive < 60 s, re-join on ANY error with a bounded 1→30 s backoff (`run_janus_participant`;
-  `establish_session` is exercised against a fake-Janus axum server in `janus_session.rs`).
-- **G.711 trade-off:** µ-law is telephone-band (~3.4 kHz) talkback — the design's stability trade
-  (zero extra codec/GPU installs; every hop is Janus's own or pure Rust already in-repo). **SUPERSEDED
-  25.9.2026:** the leg now defaults to Opus with FEC on a paced 20 ms sender (see the "25.9.2026
-  phone audio" section); PCMU stays selectable via `[janus].codec = "pcmu"`.
-- The adapter up/down-mixes mono↔stereo, so the `phones` participant keeps its 2-in / 2-out matrix
-  shape. `src/mulaw.rs` is the pure G.711 codec + the 6:1 48 kHz↔8 kHz resample (FIR anti-alias decimator down, one-pole-smoothed
-  ZOH up), verified against the ITU reference vectors.
-
-### Config (`[janus]` table) + the room secret
-
-`matrix.rs` gains an optional `[janus]` table (`JanusConfig`): `api_url` (default
-`http://127.0.0.1:8088/janus`), `room` (u64, default 1000), `room_secret_file` (optional path, read
-0600 at start — the value is **NEVER** in the TOML, in a log, or in an argv), `rtp_bind` (default
-`0.0.0.0:6990`). `Matrix::from_toml` accepts adapter `janus` **ONLY on role `phones`**, and at most
-ONE janus participant (a single audiobridge room). The converter
-(`scripts/vbmatrix_to_intercom_toml.py`) emits adapter `janus` for the phones participant + the
-`[janus]` table with defaults; the byte-parity fixture test is updated in the same commit (never
-hand-edit the TOML). `/api/state` gains a per-participant `janus` facet (`joined`, `session_age_s`,
-`rejoin_count`, `rx_packets`, `tx_packets`) rendered ONLY for the janus participant.
-
-### Provisioning — enable-only, never live-start
-
-`setup-strih.sh` step 14 `apt-get install -y janus`, generates the 0600 room secret with
-`openssl rand -hex 16` if absent (never printed), writes `/etc/janus/janus.plugin.audiobridge.jcfg`
-(room 1000 `interkom`, `sampling_rate = 48000`, `allow_rtp_participants = true`, `record = false`,
-the secret substituted from the file via a bash var — no argv exposure) + `janus.transport.websockets.jcfg`
-(ws :8188, no wss), and `systemctl enable janus` — **NEVER start** it (the M4 cut-over starts it
-with the hub, same rule as `intercom-hub.service`). The pure jcfg renderers live in
-`scripts/lib/strih-provision.sh` (`strih_janus_audiobridge_jcfg_text ROOM SECRET_PATH` —
-placeholder secret, never inlined — and `strih_janus_ws_jcfg_text`, loopback-only since issue 1453), pinned in
-`tests/strih_provision_pure_functions.rs`. `verify-strih.sh` item 17 is REPORT-ONLY (janus
-installed, unit enabled/not-required-active, room jcfg parses via `strih_janus_room_jcfg_ok`).
-
-### Tests (M3a)
-
-- The `intercom-hub` job runs the new tests (`mulaw_g711`, `janus_rtp`, `janus_config`,
-  `janus_session` — the fake-Janus tokio test — + the updated `deployed_matrix`) and clippy
-  `-D warnings` (reqwest rustls, no openssl); the sourced-lib janus renderer harness runs in the
-  appliance `test` job. Also: the converter pytest, `bash -n` + `shellcheck -S warning` on the
-  scripts, the doc-lazy grep, the anchor occurrence sweep.
+- `Matrix::from_toml` REFUSES a `[janus]` table and `adapter = "janus"`, naming `JANUS_REMOVED`
+  (removed in 1.9.43, pin v1.9.42 to keep Janus): an old TOML fails loudly, never a hub that
+  silently drops the phones. Rollback = camera-box pins v1.9.42.
+- Gone from the hub: the per-participant `janus` facet on `/api/state`, `/api/turn-rest` (Janus's
+  TURN REST), `/janus` and `/janus.js` (404 now), `LoadCredential=janus-room.secret` in the unit,
+  `GET /api/phone` answering `janus` (it always says `webrtc`; the page no longer asks).
+- Kept for the WebRTC leg, renamed only: `phone_pacing` (was `janus_pacing`), `phone_codec` (was
+  `janus_codec`, now Opus only), `JitterBuffer::phone_capture` / `BufferKind::PhoneCapture` (was
+  `janus_capture` / `JanusCapture`); the block loop's `stereo_to_mono` moved into `phone_pacing`.
 
 ## Milestone map
 
@@ -862,10 +800,9 @@ installed, unit enabled/not-required-active, room jcfg parses via `strih_janus_r
   talkback mic (design 20.9., comment 5750031080). See the "M2 — the local PipeWire audio bridge"
   section below. (The cutters' cans / speakers / −8/−10 dB monitor outputs remain a later
   local-monitor lane — the same `LocalAudioSink` trait serves them.)
-- **M3:** Janus (apt) audiobridge/streaming + the phone PWA + the Interkom video (`STRIH-SNV (interkom)`
-  NDI republish, issue 1347). **M3a (the audio edge: `mulaw` + `janus_rtp` + `[janus]` config +
-  converter + setup/verify) is DONE** — see the "M3a — the Janus audio edge" section above; M3b (PWA
-  + TLS front) + M3c (MJPEG video) remain.
+- **M3:** the phones' audio (Janus at M3a, the hub's own WebRTC leg since intercom#42, Janus removed
+  in 1.9.43) + the phone PWA (M3b) + the Interkom video (M3c, `STRIH-SNV (interkom)` NDI republish,
+  issue 1347).
 - **M4:** the cut-over — repoint the 7 camboxes + fohabl/lv1/mbc VBAN targets to strih-snv, retire
   VB-Matrix + the OBS browser source.
 
@@ -908,68 +845,51 @@ installed, unit enabled/not-required-active, room jcfg parses via `strih_janus_r
 
 ## 25.9.2026 phone audio: a paced 20 ms sender + Opus (issue 1345, design comment 5828489060)
 
-The owner heard the cutter's voice as "robotic" on the phone. Read this before touching
-`janus_rtp`, `janus_sender`, `janus_pacing` or `janus_codec`.
+The owner heard the cutter's voice as "robotic" on the phone. Built for the Janus leg; since
+intercom#42 the same pieces drive the in-hub WebRTC phones-room thread (`webrtc_room.rs`), and since
+1.9.43 (Janus removed) only it. Read this before touching `phone_pacing` (was `janus_pacing`),
+`phone_codec` (was `janus_codec`) or `webrtc_room`.
 
-- **The cause was a send beat, not the network.** The old sender sent a 20 ms packet whenever
-  960 frames had piled up from 256-frame (5.33 ms) mix blocks, which is every 3.75 blocks.
-  - Live capture on udp 6990: hub → Janus spacing sd 2.29 ms, min 15.3, max 22.4.
-  - The Janus audiobridge mixes each participant every 20 ms from a small buffer. So a 16/21 ms
-    beat made it conceal.
+- **The cause was a send beat, not the network.** The old Janus sender sent a 20 ms packet whenever
+  960 frames had piled up from 256-frame (5.33 ms) mix blocks, which is every 3.75 blocks (live
+  capture: spacing sd 2.29 ms, min 15.3, max 22.4); a receiver that mixes every 20 ms from a small
+  buffer conceals on such a beat.
 - **Rule: a packetized egress whose packet duration is NOT the block duration gets its own clock.**
-  - The block loop only `push`es the phones' N-1 mix (mono) into a `janus_pacing::PacedRing`.
-  - The `janus_sender` OS thread ("janus-paced-tx") sleeps to absolute 20 ms deadlines
-    (`PaceSchedule`). Each tick it pops exactly one 960-frame frame, encodes it and sends one packet.
+  - The block loop only `push`es the phones' N-1 mix (mono, `phone_pacing::stereo_to_mono`) into a
+    `phone_pacing::PacedRing`.
+  - The phones-room OS thread ("phones-room") sleeps to absolute 20 ms deadlines (`PaceSchedule`).
+    Each tick it pops exactly one 960-frame frame and sends one packet per phone.
   - An underflow sends a whole silent frame and re-primes to the target (2 frames + the
     resampler's 15-frame history). An overflow above 5 frames resyncs the oldest back to it.
-  - One packet per tick keeps the RTP timestamps contiguous (+960 Opus, +160 PCMU).
   - A stall over 100 ms restarts the grid instead of bursting the missed packets.
   - It is an OS thread, not a tokio task: the tokio timer wheel rounds to whole ms.
     `std::thread::sleep` on strih-snv wakes with sd 0.027 ms / max 0.29 ms (measured 25.9.).
-  - The async session task (`run_janus_participant`) keeps the HTTP session, the keepalive (its own
-    spawned task, so a slow POST never holds up receive) and the decoder. It points the sender at
-    each session via `PacedSenderShared::set_target`. A failed send sets a flag the task checks
-    every 1 s, and the task then re-establishes.
-  - Both directions use ONE UDP socket: the std socket is `try_clone`d. The tokio side needs
-    `set_nonblocking(true)`, which is shared by the clone, so a `WouldBlock` send drops one packet
-    (debug log) and is not treated as a dead session.
-- **The block period is exact (`janus_pacing::hub_block_period`).** It used to be whole µs:
+- **The block period is exact (`phone_pacing::hub_block_period`).** It used to be whole µs:
   `256*1_000_000/48_000` = 5333 instead of 5333.33, so the loop ran 62.5 ppm fast. Every egress
-  (the Janus ring, VBAN to the camboxes, the program/cutters pw-cat pipes) gained about 3 samples/s
-  against its 48 kHz consumer. Never compute a period in truncated µs again.
+  (the phones' ring, VBAN to the camboxes, the program/cutters pw-cat pipes) gained about 3
+  samples/s against its 48 kHz consumer. Never compute a period in truncated µs again.
 - **The ring is a resampler leg (issue 1461 lane 2; the 1 ms splice servo is gone).** A lost mix
   tick (since issue 1401 only a tick beyond the four the hub-mix thread runs late) or a rate offset
-  between the block loop's grid and the sender's drifts the fill. `PacedRing` is now the VBAN legs'
+  between the block loop's grid and the sender's drifts the fill. `PacedRing` is the VBAN legs'
   `vban_jitter::NetworkFill` over a sample queue: every push is a point of its rate fit, timed
   BEFORE the ring's lock (`PacedRing::push_at`, `main.rs` stamps the block), every pop renders
   exactly one 960-frame frame from a fractional read point (`asrc::render`); target 1920 (40 ms),
-  dead band +-480. The sender plans the frame under the ring's lock (`PacedRing::take_frame`, a
-  ~1000-sample copy) and renders it after the lock (`PoppedFrame::render`), so the SCHED_FIFO
-  pusher never waits on a sinc render. The janus facet carries the ring's `tx_rate_ppm` and
-  `tx_asrc_phase_frames` next to `tx_underflows` / `tx_overflow_trims`.
+  dead band +-480. The sender plans the frame under the ring's lock (`take_frame` /
+  `take_frame_into`) and renders it after the lock (`PoppedFrame::render_into`), so the SCHED_FIFO
+  pusher never waits on a sinc render. `/api/state` `webrtc` carries the ring's
+  `bus_underflows` / `bus_overflow_trims` / `bus_rate_ppm` / `bus_asrc_phase_frames`.
   - Priming ends EXACTLY at the target + the 15-frame history (the excess that piled up during
     the silent priming ticks is the oldest audio, dropped inaudibly). Pinned for 16 start phases.
-  - The silent underflow frame and the resync above the cap are the last resort only (still the
-    facet's `tx_underflows` / `tx_overflow_trims`).
   - 20-minute simulations at +-62.5 ppm (the ratio within 2 ppm of the feed) and with a lost
     block every 30 s pin 0 resyncs and 0 underflows; a 997 Hz tone through the ring at +-62.5 /
     +-500 ppm stays under -80 dB THD+N in every 50 ms window (`egress_asrc_1461.rs`; the old 1 ms
     splices failed 16 of 600 at +500 ppm, and a 1 kHz tone hides a 1 ms splice: 48 samples = one
-    period).
-- **The phones' INGRESS** (the room mix Janus sends back) is the resampler leg too
-  (`JitterBuffer::janus_capture`, target 2048 or the phones' `target_ms`, which `matrix.rs`
-  accepts on the janus participant since lane 2), each packet stamped before the jitter lock.
-- **Receive-side safety (review round 1).**
-  - Only the session's Janus endpoint is accepted (`is_session_peer`, port + ip unless Janus
-    advertised 0.0.0.0). This keeps out stray hosts only: **Janus reuses the SAME rtp port
-    (10.77.9.202:10000) for every new session** (hub journal 24./25.9.), so old-vs-new session is
-    separated by the SSRC restart, `MAX_MISORDER` and a socket drain right before the sender is
-    pointed at the new session.
-  - A new SSRC restarts the sequence plan and codec state.
-  - `rx_gap` treats only a backward step of up to `MAX_MISORDER` (100) as late. A bigger backward
-    jump is a restart, so one stray packet cannot lock the stream out for ~11 min.
-  - An abandoned session is `destroy`ed (best effort, 2 s) before re-joining, so its participant
-    stops sending the old room mix to our port.
+    period). Tests: `phone_pacing_1345.rs`.
+- **The phones' INGRESS** is the resampler leg too (`JitterBuffer::phone_capture`, target 2048 or
+  the phones' `target_ms`), fed by the phones-room thread.
+- **`rx_gap`** treats only a backward step of up to `MAX_MISORDER` (100) as late. A bigger backward
+  jump is a restart, so one stray packet cannot lock a stream out for ~11 min; a new SSRC restarts
+  the sequence plan and the codec state (`RxDecoder::observe_ssrc`).
 - **The egress audit ("everywhere", owner 25.9.).** The other hub egresses do NOT have this beat
   (they shared only the 62.5 ppm period error above, now fixed):
   - VBAN to the camboxes sends one 256-frame packet per 5.33 ms block (packet = tick, sd 0.6);
@@ -982,29 +902,25 @@ The owner heard the cutter's voice as "robotic" on the phone. Read this before t
     1401 every write measures the pipe and tops a drained one up to 2 quanta. Since its egress step
     2 the pipe holds a fixed depth, since issue 1461 by the resampler, because the cans' sink runs
     on the card's crystal, not the hub's clock (see "VBAN legs" above, the egress bullets).
-- **Opus.** `[janus].codec = "opus"` (default) | `"pcmu"`. Unknown values fail the load.
-  - The join sends a top-level `codec`, `rtp.payload_type` 111 and `rtp.fec: true`. The receiver
-    filters on the payload type Janus echoes in `joined` (fallback: ours).
+- **Opus (`phone_codec`, the only codec since 1.9.43; PCMU went with Janus).**
   - Opus 48 kHz mono, VoIP, 32 kbit/s, in-band FEC with 10 % expected loss (FEC is only produced
-    when that is above 0).
-  - `RxDecoder` uses `janus_pacing::rx_gap`: for a gap of n (≤ 5) it runs PLC for n-1 frames, then
+    when that is above 0); the phones-room encodes with no DTX (a packet every 20 ms keeps the
+    page's media watchdog meaningful).
+  - `RxDecoder` uses `phone_pacing::rx_gap`: for a gap of n (≤ 5) it runs PLC for n-1 frames, then
     FEC from the current packet for the frame right before it, then decodes the packet. Duplicates
-    and late packets are dropped; a longer gap is a fresh start.
+    and late packets are dropped; a longer gap is a fresh start. Tests: `phone_codec_1345.rs`.
   - The `opus` 0.4 crate → `opusic-sys` default `bundled`: cmake builds the vendored libopus and
     links it statically. No libopus-dev, no runtime libopus.so. The CI `intercom-hub` job ensures
     cmake.
-- **`/api/state` janus facet** also carries `codec`, `tx_interval_ms_sd`, `tx_interval_ms_max`
-  (last 5 s of real send spacing), `tx_underflows`, `tx_overflow_trims` and `rx_lost_frames`.
-  - Acceptance after deploy: `codec: "opus"`, sd < 0.5, max < 21 on strih-snv.
-  - Then a udp 6990 capture: spacing sd < 0.5 ms, max < 21 ms.
 
 ## M3b — the phone PWA (served by the hub) + the LAN-HTTPS interkom front (issue 1345)
 
 M3b is the CLIENT half of M3: the installable phone web app the hub serves at `/`, plus the second
 dev1 nginx TLS site that fronts it so a phone gets a full PWA install + a secure context for
-`getUserMedia`. It does NOT touch the M3a audio edge (Janus adapter / µ-law / config / converter /
-setup-strih) — those are the sibling lane's files. Design: issue 1345 comment "Design (main,
-19.9.2026)", Prístup 1.
+`getUserMedia`. Design: issue 1345 comment "Design (main, 19.9.2026)", Prístup 1. Since 1.9.43 its
+audio is a native RTCPeerConnection to the hub's own WebRTC leg ("The in-hub WebRTC phone leg"
+below); the Janus path (janus.js, the `/janus` WebSocket, the audiobridge join / configure, the
+`/api/phone` transport switch) is in the git history before v1.9.43.
 
 ### The embedded phone PWA — `web/` served by `hub/src/http.rs`
 
@@ -1016,44 +932,30 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
   `*_CONTENT_TYPE` const so the route tests (`hub/tests/webui_assets_1345.rs`) pin the
   payload + type without a server. `/sw.js` carries `Service-Worker-Allowed: /`. NO new crate.
 - **The page contract — the phone UX rework (owner ruling 25.9.2026, design comment 5828494404).**
-  Opening the link CONNECTS: there is NO connect button. At boot `startSession()` joins room 1000
-  MUTED (`muted: true`) with a RECEIVE-ONLY offer (`tracks: [{ type: "audio", recv: true }]`, no
-  `capture`, so no `getUserMedia` and no permission prompt at load). The screen answers three
-  questions with LIVE data, never a static label:
+  Opening the link CONNECTS: there is NO connect button. At boot `startSession()` opens the native
+  session with the mic OFF: ONE `sendrecv` audio transceiver with an EMPTY sender (no
+  `getUserMedia`, no permission prompt at load). The screen answers three questions with LIVE data,
+  never a static label:
   - **Connection** — one bar `data-role="conn"`: `Pripojené` (green) / `Pripájam…` (amber) /
-    `Odpojené – skúšam znova` (red + a countdown). "Connected" = `webrtcState(true)`, not just the
-    join reply. A lost WS, an ICE `failed`, a join error, `oncleanup`, or a session with no media
-    after 15 s, or no room-audio packet for 4 s while connected (issue 36, `MEDIA_STALL_MS`, a `getStats` watchdog) → `scheduleReconnect()` with a 1 s → 4 s backoff (`RECONNECT_MAX_MS`, 15 s before issue 36); `online` and
-    "page visible again" retry at once. Every Janus callback checks a session generation counter,
-    so a torn-down session never acts.
+    `Odpojené – skúšam znova` (red + a countdown). "Connected" = the PeerConnection's
+    `connectionState` `connected`. A `failed` / `closed` state, a `disconnected` one past the 5 s
+    ICE grace, a refused or unanswered offer (10 s, `ANSWER_TIMEOUT_MS`), a session with no media
+    after 15 s, or no room-audio packet for 4 s while connected (issue 36, `MEDIA_STALL_MS`, a
+    `getStats` watchdog) → `scheduleReconnect()` with a 1 s → 4 s backoff (`RECONNECT_MAX_MS`, 15 s
+    before issue 36); `online` and "page visible again" retry at once. Every callback checks a
+    session generation counter, so a torn-down session never acts.
   - **Incoming** — `data-role="meter-in"` labelled "Strihač / réžia": a WebAudio `AnalyserNode` on
     the received track (analysed only, never routed to the speakers), RMS dBFS with fast attack /
     30 dB/s release, `data-db` + `data-active` for tests, "hovorí" / "ticho".
   - **My mic** — one huge toggle (`data-muted="true"` by default). `acquireMic()` is the ONLY
-    `getUserMedia` call site, reached on the first ON; the SAME session is then re-negotiated in
-    place: `pushMicToSession()` puts the track on the audio transceiver's sender itself
-    (`sender.replaceTrack` + direction `sendrecv`) and calls `createOffer({tracks: []})` +
-    `configure` with the jsep. A device change is a plain sender swap (no renegotiation). A mic
-    change while an offer is out waits for that answer (`negotiating` / `micPushPending`); an offer
-    Janus rejects (an error event while negotiating) or leaves unanswered for 10 s
-    (`ANSWER_TIMEOUT_MS`) rebuilds the session, which then offers WITH the mic. OFF =
-    `configure {muted:true}` + `track.enabled=false`; ON again only unmutes. The granted track is
-    kept (`dontStop`) so a reconnect offers WITH it (janus.js's add path, no second prompt) and
-    keeps the mic state. A denied mic shows `setMicUi("denied")` and the page keeps listening.
-    While ON the button is red with a live meter of my own mic (`data-role="meter-mic"`); the hint
-    says "Počujú ťa" only while connected, else "Zapnutý — čakám na spojenie".
-  - **GOTCHA — janus.js 1.1.2's replace path crashes after a receive-only offer.** `createOffer`
-    with `replace:true` and `replaceTracks` end in `config.myStream.addTrack(nt)`, but `myStream`
-    is only created on the ADD path, so after a recv-only first offer it is null: a TypeError, the
-    offer's `error`, and (in the first cut of this rework) a silent full session rebuild on every
-    first mic ON. Never use janus.js's replace path on this page; swap the sender yourself and pass
-    `tracks: []` (captureDevices returns early). Never patch the vendored file.
-  - All Janus WebSockets go through `TrackedWebSocket` (passed to janus.js as its `WebSocket`
-    dependency at `Janus.init`, which is where janus.js binds `Janus.newWebSocket`): a torn-down
-    session's socket is closed even when janus.js never got its session id (its `destroy()` then
-    returns without touching the socket and a late connect would leave a zombie session); a still
-    CONNECTING socket is closed right after it opens, never while connecting (the browser logs an
-    error for that).
+    `getUserMedia` call site, reached on the first ON; the track then goes onto the transceiver's
+    sender (`pushMicToSession`, `replaceTrack`), never a renegotiation. OFF = `track.enabled =
+    false` (the sender sends silence; the hub has no mute message); ON again only re-enables it. A
+    device change is a plain sender swap. The granted track is kept, so a reconnect offers WITH it
+    (no second prompt) and keeps the mic state. A denied mic shows `setMicUi("denied")` and the
+    page keeps listening. While ON the button is red with a live meter of my own mic
+    (`data-role="meter-mic"`); the hint says "Počujú ťa" only while connected, else "Zapnutý —
+    čakám na spojenie".
   - The **AudioContext** is created only once sound may play (`play()` resolved, or a click /
     touchend / keydown — never a touch `pointerdown`, which is not an activation event), so Chrome
     never logs "The AudioContext was not allowed to start". If `play()` is rejected, a one-time
@@ -1063,25 +965,16 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
     landscape lock; a `.is-max` CSS overlay where element fullscreen is missing — iPhone Safari);
     `data-fullscreen` mirrors the state; pinch-zoom stays allowed (the viewport never disables
     scaling). The manifest orientation is `any` so the installed app can rotate.
-  - The name is asked ONCE in a sheet (`interkom.display` in `localStorage`); the join never waits
-    for it and a change is sent with `configure {display}`. The mic device (`interkom.micDevice`)
-    and the hub/room info lines live in a small settings sheet. The old Hub/Janus/Zvuk/Obraz chips
-    are gone from the main screen.
-  - The client never names a codec — it works with whatever Janus negotiates (the hub's own leg to
-    Janus is a separate lane).
-- **Path-relative Janus WS** — `app.js` builds `wss://<location.host>/janus` (the TLS front proxies
-  `/janus`), never a hard-coded host; a `?janus=<url>` query overrides it for a dev host. `janus.js`
-  is init'd with `debug: false` so its `Janus.log/warn/error` are ALL no-ops → the library never
-  writes to the console even on a connection failure. To avoid vendoring webrtc-adapter too, app.js
-  passes a minimal `webRTCAdapter` shim (`{ browserDetails: {browser, version} }`, detected from the
-  UA) — janus.js 1.x only reads `browserDetails` for per-browser branches; the stream-attach helpers
-  live inside janus.js itself.
+  - The name is asked ONCE in a sheet (`interkom.display` in `localStorage`); the session never
+    waits for it and a change is sent with `POST /api/phone/<id>/display`. The mic device
+    (`interkom.micDevice`) and the hub/room info lines live in a small settings sheet.
+  - The client never names a codec — it works with whatever the hub answers (Opus).
 - **Console-clean discipline** — `app.js` NEVER calls `console.error`/`console.warn`; every hub /
-  Janus / picture failure becomes visible page state (the connection bar, the settings info
+  session / picture failure becomes visible page state (the connection bar, the settings info
   lines). The hub info uses an `/api/state` FETCH poll (3 s), NOT a `/ws` connection, precisely so
   an unreachable hub logs no browser WS network error; and the picture `<img src>` is set ONLY once
   the hub is reachable, so a bare 404 to a missing route never fires while the hub is down. A dead
-  Janus WS still logs the browser's own network line on each retry (network class, not a JS error).
+  hub still logs the browser's own network line on each retry (network class, not a JS error).
 - **The MJPEG picture contract with M3c (issue 1347)** — the `<img id="interkom">` shows
   `/interkom.mjpeg`, which **M3c** serves. Until then (and whenever the hub is up but M3c is not),
   the `<img>` `error` handler shows the "Obraz zatiaľ nie je k dispozícii" placeholder and a 5 s
@@ -1089,10 +982,6 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
   fire a reliable per-frame `load` event, so M3b only distinguishes streaming vs not-available
   ("Obraz: beží" vs the placeholder); a precise "frozen picture" chip needs M3c's real stream
   semantics and is an M3c refinement.
-- **Vendored janus.js** — `web/janus.js` is the official MIT `janus.js` from
-  meetecho/janus-gateway at tag **v1.1.2** (matching the `janus` 1.1.2 package Ubuntu 26.04 ships),
-  byte-for-byte, MIT header kept; the tag is recorded in `web/VENDORED.md`. Keep the
-  vendored tag in lock-step with the deployed Janus version.
 - **The icons** are generated by `web/gen-icons.py` (stdlib zlib+struct PNG writer, no
   dependency — the bkshading `gen-icons.py` pattern) as deterministic maskable-safe RGBA PNGs +
   `favicon.svg`; committed as small binaries the hub embeds.
@@ -1107,7 +996,8 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
   the cert-keyed name), the strih.lan upstream (`http://strih.lan:8790` = the hub) + the extra
   `location = /janus { proxy_pass http://strih.lan:8188; … }` block (since issue 1453 `strih.lan:8790`, the hub's relay) from
   `interkom_https_janus_location` (HTTP/1.1 Upgrade passthrough + `proxy_read_timeout 3600s` for the
-  persistent WS). The `/ws` upgrade for the hub is already carried by `location /`. The rendered
+  persistent WS). **Obsolete since 1.9.43:** the hub has no `/janus` any more (camera-box owns the
+  render and drops it with the Janus provisioning). The `/ws` upgrade for the hub is already carried by `location /`. The rendered
   site is committed at `scripts/nginx/interkom.newlevel.media.conf` and the python test
   (`tests/python/test_shading_https_install_808.py`) pins BOTH rendered files against the lib.
 - **Production hostnames as GENERATED config (issue 1345 M4).** The `[aliases]` arg (6th) appends
@@ -1138,31 +1028,24 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
 
 ### Verification (M3b)
 
-- `cargo fmt --all --check` (parses the new http.rs + the integration test); `python3 -m pytest`
-  on `test_intercom_webui_1345.py` + `test_shading_https_install_808.py`; `bash -n` +
-  `shellcheck -S warning` on the two scripts; `node --check` on `app.js`/`sw.js`/`janus.js`; the
-  doc-lazy grep on the touched `.rs`.
-- **The real browser check is COMMITTED and runs in CI** (`intercom-web-e2e` job, `npm ci` on a
-  committed lockfile): `tests/e2e/phone.spec.js` against `stub_hub.py` (serves the REAL
-  `web` INCLUDING the vendored `janus.js`, `/` with `{{VERSION}}` substituted, stub
-  `/api/state` / `/api/version` / a real endless multipart JPEG stream at `/interkom.mjpeg` since
-  issue 1379; `picture-sw.spec.js` also runs on WebKit, see "The service worker must never proxy the
-  picture stream" below). Only the external Janus SERVER is
-  faked: the init script `fake-janus-server.js` replaces `window.WebSocket` for `…/janus` URLs with
-  an in-page socket speaking the Janus WS API (create/attach/message/trickle/keepalive/hangup/
-  detach/destroy + audiobridge join/configure) whose offers are answered by a REAL
-  `RTCPeerConnection` (sends a fake-device "room audio" track, receives the phone's mic). So SDP
-  directions, the renegotiation and the audio really flow through WebRTC; the double records
-  `joins` / `configures` / `offers` (with the audio direction) / `sessions`, and has
-  `dropConnection()`, `failConnects` and `inboundAudioBytes()`. **Never go back to a JS-API
-  double of janus.js** — the first one accepted any `createOffer` and hid the replace-path crash
-  above. Chromium fake media gives both meters a real signal; 390x844 viewport; every test asserts
-  a COMPLETELY empty console. The spec neutralises the SW registration and wraps `getUserMedia` to
-  count the PAGE's prompts (the double's room audio uses the unwrapped `window.__realGUM`).
-- **Local run (no npm install needed):** borrow an existing `@playwright/test`
-  (`NODE_PATH=<repo>/e2e/node_modules`, run its `cli.js test` from `tests/e2e`) and point
-  `INTERKOM_E2E_CHROMIUM` at an installed Chromium when the revisions differ. Run it from a script
-  FILE (`bash /abs/run.sh`); the worktree guard refuses the inline shape.
+- `cargo fmt --all --check`; `python3 -m pytest` on `test_intercom_webui_1345.py`; `node --check` on
+  `app.js` / `sw.js`; the doc-lazy grep on the touched `.rs`.
+- **The real browser check is COMMITTED and runs in CI** (`web-e2e`, `npm ci` on a committed
+  lockfile). Since 1.9.43 the phone UX runs against the REAL hub: `tests/e2e/phone.spec.js` in the
+  `webrtc` project (webrtc.toml through `webrtc-hub.js`, a VBAN tone as the cutter's voice,
+  Chromium's fake microphone, the hub's `/api/state` `webrtc.phones` / `sessions_started` as the
+  backend effect): connect with the mic OFF, the incoming meter, the mic toggle / device swap, the
+  picture taps (one still frame routed in: this hub has no `[video]`), a lost hub with the mic state
+  kept, a silent media stall (frozen inbound stats), the capped backoff, the name, blocked autoplay.
+  The picture with the service worker and the ICE servers stay on `stub_hub.py` (the moving MJPEG,
+  the `/api/ice` modes) in the `phone` project, the page's audio held by `quiet-phone.js` (it
+  records the PeerConnection's ICE servers and the offer, and never answers it). Until 1.9.43 the
+  `phone` project ran a Janus double (`fake-janus-server.js`). 390x844 viewport; every test asserts
+  a COMPLETELY empty console (a hub outage allows only `net::ERR_CONNECTION_REFUSED` lines inside
+  its window). The specs neutralise the SW registration and wrap `getUserMedia` to count the
+  page's prompts.
+- **Local run:** "E2E from a lane worktree" in `.claude/rules/release-ci.md` (a script FILE;
+  the worktree guard refuses the inline shape).
 - **Gotcha — automated Chromium NEVER blocks autoplay.** Probed 25.9.2026: under Playwright a plain
   WAV and a MediaStream both `play()` with `--autoplay-policy=user-gesture-required` or
   `document-user-activation-required`, headless shell AND headed, and
@@ -1171,15 +1054,6 @@ setup-strih) — those are the sibling lane's files. Design: issue 1345 comment 
   `HTMLMediaElement.prototype.play` rejects `NotAllowedError` until the first TRUSTED
   click/touchend/keydown (its own flag, not `userActivation`), and it counts any `AudioContext`
   created before that tap (must be 0).
-- **Live check against the real Janus (manual):** open `stub_hub.py` directly in a browser (the
-  fake-server init script is only added by the spec) at
-  `/?janus=wss://interkom-lx.newlevel.media/janus`; it joined the live room,
-  reached `Pripojené` (transceiver `recvonly`) with the room audio playing and an empty console;
-  then a SILENT in-place renegotiation from `page.evaluate` (`await acquireMic("");
-  micTrack.enabled = false; pushMicToSession(false)` — the top-level functions/`let`s of the
-  classic script are reachable by name) came back `sendrecv` on the SAME session, still connected
-  (25.9.2026). Never turn the mic ON through the UI in such a live run — the fake-device beep would
-  go into the camboxes' headsets.
 - Gotchas kept from M3b: a python static test can't catch a JS/CSS runtime bug — run the browser
   check; and the service worker + HTTP cache serve a stale `app.js` across a same-origin re-run
   after an edit — verify on a FRESH origin (a different port).
@@ -1232,8 +1106,8 @@ build swaps the real receiver for the stub test-pattern source so the libndi-fre
   are unit-tested WITHOUT a server (`hub/tests/ndi_video_1345.rs`).
 - `/api/state` gains a HUB-LEVEL additive `video` facet (`slot::VideoStats`:
   `{source, connected, fps_actual, last_frame_age_ms, frames, last_error}`), present only when a
-  `[video]` config is declared (`#[serde(skip_serializing_if = "Option::is_none")]`) — the M3a janus
-  facet's additive shape, one level up (on `HubState`, not per-participant).
+  `[video]` config is declared (`#[serde(skip_serializing_if = "Option::is_none")]`) — an additive
+  facet like the per-participant ones, one level up (on `HubState`, not per-participant).
 
 ### Config (`[video]` table) + the dev source pointer
 
@@ -1264,13 +1138,13 @@ signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/
 
 ## Diagnosing phone dropouts from the box logs (issue 36, 20.11.2026)
 
-- **nginx logs a request when it ENDS**, so a `/janus 101` line is the time its WebSocket closed and
-  an `/interkom.mjpeg` line carries the whole stream's bytes: divide by the time since the previous
+- **nginx logs a request when it ENDS**, so an `/interkom.mjpeg` line carries the whole stream's bytes: divide by the time since the previous
   picture line for the rate. `GET /` from the same client = a manual reload (the page never reloads
   itself).
 - Line them up with `journalctl -u cloudflared-interkom | grep 'no recent network activity'`
   (both tunnel connections timing out together = the uplink or the tunnel was saturated) and the
-  hub's `janus relay: phone disconnected`.
+  hub's `webrtc:` session lines (`phone session ended` with its `why`; before 1.9.43 the Janus
+  relay's `/janus 101` + `phone disconnected` lines).
 - 19.11. that showed the picture at 2-7 Mbit/s ending exactly at each tunnel drop, and a reload 2 s
   after each WebSocket close. Hence the tunnel pacing above and the PWA's media watchdog
   (`MEDIA_STALL_MS`, a `getStats` inbound-rtp packet check) with the 4 s backoff cap.
@@ -1365,57 +1239,27 @@ signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/
 
 ## M3 live findings on strih-snv / dev1 (19.9.2026) — read before the phone test or the M4 cut-over
 
-- **Janus picks a plain-RTP participant's codec from the join request's TOP-LEVEL `codec`
-  (`"pcmu"`/`"pcma"`/`"opus"`, default opus) — NOT from `rtp.payload_type`.** Without it Janus 1.1.2
-  answered `payload_type 100` (Opus), discarded the hub's PCMU and never sent it the mix (hub
-  `rx_packets` stayed 0 while a second participant was mixing). With `"codec":"pcmu"` the reply is
-  `payload_type 0` and PCMU flows both ways (verified: probe 300/300, hub rx 248 → 597). The hub's
-  `build_join` now sends it; the test pins it.
-- **The nginx `/janus` location MUST be an exact match (`location = /janus`)** — a prefix location
-  also swallows the PWA's vendored `/janus.js` and proxies it to the Janus WS server, which returns
-  403 to a plain GET, so the phone page never loads its signalling library.
-- **A quick packet-level Janus probe needs no browser:** the Janus HTTP API (`:8088/janus`) —
-  create → attach `janus.plugin.audiobridge` → `join` `{room, display, codec:"pcmu", rtp:{ip,port}}`
-  → long-poll the session for `joined` (carries Janus's `rtp.ip/port` to send to) → send 20 ms
-  PCMU packets of `0xFF` (µ-law silence — nothing audible reaches anyone; only the QPSK marker may
-  sound on the rig) and count what comes back; `leave` + `destroy`. Read the hub's
-  `phones.janus.rx_packets` before/after. See the 19.9. comments on issue 1345 for the script shape.
+- The Janus findings of this day (the join request's top-level `codec`, the exact-match nginx
+  `location = /janus`, the packet-level Janus probe) went with Janus in 1.9.43: git history before
+  v1.9.43.
 - **`interkom.newlevel.media` is the owner's LIVE VDO.Ninja CNAME (proxied, since 2024) — never touch
   it before M4.** The Linux hub's front is `interkom-lx.newlevel.media` (dev1 nginx,
   `dev1-shading-https-install.sh --site interkom --hostname interkom-lx.newlevel.media --install`).
   Under `sudo` that installer needs `HOME=/home/newlevel` (it resolves the airuleset Cloudflare
   client and the token file from `$HOME`).
-- **`setup-strih.sh` Janus binds + the DynamicUser secret — DONE (this lane, RE-INTEGRATED onto the
-  issue-1344 restructure).** The M3 wip lane's step-order fix (move Janus ahead of the audio TODO
-  gate) is now MOOT and was DROPPED: the audio TODO gate is GONE — dev's step 12 is the real
-  intercom-hub → PipeWire strih-program wiring (issue 1344), never a fail-loud `TODO(audio)` gate. So
-  the 17-step flow already runs **Program audio (12) → Intercom hub (13) → Janus (14)** with nothing
-  for Janus to precede, and this lane re-applies ONLY the Janus binds/restart/credential onto that
-  layout. The Janus step (14) writes THREE jcfg: the audiobridge room, `janus.transport.websockets.jcfg`
-  (`ws_ip` bound to the LAN IP on :8188 at M3; **since issue 1453 bound to 127.0.0.1**, phones go through the hub's `/janus` relay), and a new `janus.transport.http.jcfg`
-  (**HTTP API bound `ip = "127.0.0.1"` loopback-only** on :8088 — closes the design's loopback-HTTP
-  intent). Ubuntu's `janus` package auto-STARTS the service on install (before the jcfg exists); the
-  step now **`systemctl restart janus` ONLY IF it is already active** (`systemctl is-active --quiet
-  janus &&`), else it stays enable-only. The production `intercom-hub.service` keeps `DynamicUser=yes`
-  and reads the root-owned 0600 room secret via **`LoadCredential=janus-room.secret:/etc/intercom-hub/janus-room.secret`**;
-  the hub prefers `$CREDENTIALS_DIRECTORY/janus-room.secret` over the configured `room_secret_file`
-  (`matrix::resolve_secret_path`, never logs the value).
-- **Gotchas hit wiring the credential + jcfg (this lane, for the M4 cut-over / an Opus-leg swap):**
-  (1) a NEW test/source file with `secret` in its FILENAME is blocked by `block-sensitive-staging.sh`
-  at `git add` — name intercom secret-handling files `*_cred_*` (this lane's test is
-  `hub/tests/janus_cred_path_1345.rs`), the CONTENT may say "secret" freely. (2) A `git
-  commit -m` / heredoc / `Write` whose PROSE puts "secret" next to a path (`room_secret_file`, "secret
-  path") trips `block-vault-store-read.sh` — pass the commit message via `git commit -F <file>` and
-  write scratch files with the `Write` tool (not a Bash heredoc). (3) Janus 1.1.x jcfg bind keys
-  (confirmed from the upstream `conf/*.sample`): WebSockets transport = `ws_ip`/`ws_interface`
-  (single IP), HTTP transport = `ip`/`interface` + `port`/`http`/`https`/`admin_http`.
+- **Gotchas hit wiring a credential (the Janus room secret, removed in 1.9.43; still true for the
+  TURN key):** (1) a NEW test/source file with `secret` in its FILENAME is blocked by
+  `block-sensitive-staging.sh` at `git add` — name intercom secret-handling files `*_cred_*`, the
+  CONTENT may say "secret" freely. (2) A `git commit -m` / heredoc / `Write` whose PROSE puts
+  "secret" next to a path trips `block-vault-store-read.sh` — pass the commit message via
+  `git commit -F <file>` and write scratch files with the `Write` tool (not a Bash heredoc).
 - **Listen-only when the microphone is unavailable/denied** — SUPERSEDED by the 25.9.2026 phone UX
-  rework: every session now STARTS receive-only, the mic is asked only on the first ON, and a denied
+  rework: every session now STARTS with an empty sender, the mic is asked only on the first ON, and a denied
   mic shows `setMicUi("denied")` while the page keeps listening (a later tap asks again). While the
   hub is down the page still logs one Chromium `502`/`404` resource error per poll (network class,
   not a JS error) — expected.
-- **The live M3 test shape that worked:** transient `intercom-hub-m3` unit (NO DynamicUser, so the
-  room-secret file is readable) on a cam1 + cutters + phones(janus) matrix with
+- **The live M3 test shape that worked:** transient `intercom-hub-m3` unit (NO DynamicUser, at M3
+  for the Janus room secret) on a cam1 + cutters + phones matrix with
   `[video].ndi_source_name = "CAM1 (usb)"` (until issue 1347 builds `STRIH-SNV (interkom)`); the PWA
   showed the live cam1 picture through the HTTPS front at ~9.3 fps; stop the transient hub right
   after — it is a second sender of stream `cam1` into cam1's headset.
@@ -1423,12 +1267,10 @@ signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/
 ## The in-hub WebRTC phone leg (intercom#42, phases 1-4)
 
 Owner decision B (20.11.2026): the hub ITSELF is the phones' WebRTC endpoint, no Janus. Design:
-issue 42 comment 7041415746. Per box `adapter = "webrtc"` on the `phones` participant; `janus`
-stays the fallback by config until an event ran clean (phase 4 switches strih-snv; phase 3 added
-the hub-side TURN relay, "The hub's own TURN relay" below; since phase 4 strih-snv is on `webrtc`
-and since v1.9.42 (owner 6.12.2026, no more double track) strih-pp too, pinned by
-`webrtc_signal_42.rs`, "Phase 4 — strih-snv on webrtc" at the end; Janus is removed in the release
-after).
+issue 42 comment 7041415746. `adapter = "webrtc"` on the `phones` participant: strih-snv since
+phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned by
+`webrtc_signal_42.rs`; phase 3 added the hub-side TURN relay ("The hub's own TURN relay" below).
+1.9.43 removed Janus (decision issuecomment-7461154001, "M3a" above): the phones' only leg.
 
 - **Crate:** `str0m = "=0.25.0"`, `default-features = false`, `features = ["rust-crypto"]`
   (sans-IO ICE + DTLS + SRTP; pinned exactly, pre-1.0). No openssl. **But `rust-crypto` is not
@@ -1445,10 +1287,11 @@ after).
   goes to anonymous POSTers, so it must not leak an internal address),
   `max_phones` (default 16, 1..=64), `turn` = `"cloudflare"` | `"off"` (default off; anything
   else fails the load; `WebrtcConfig::turn_mode`, phase 3).
-  `Matrix::from_toml`: `webrtc` only on role `phones`, 2 in / 2 out, at most one, never together
-  with a `janus` participant, and the table iff the adapter.
+  `Matrix::from_toml`: `webrtc` only on role `phones`, 2 in / 2 out, at most one, and the table iff
+  the adapter (a `janus` adapter or `[janus]` table is refused since 1.9.43).
 - **Signalling** (`webrtc_http.rs`, merged next to `http::router`, so `AppState` is unchanged):
-  `GET /api/phone` -> `{"transport":"webrtc"|"janus"}` (a hub without the leg says `janus`);
+  `GET /api/phone` -> `{"transport":"webrtc"}` always (the page stopped asking in 1.9.43; it said
+  `janus` on a hub without the leg before);
   `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}`; `POST /api/phone/<id>/display`
   -> 204 / 404; `DELETE /api/phone/<id>` -> 204 ALWAYS (an id the hub already dropped too, so the
   page never logs a 404). The id is 128 random bits (32 hex) from `/dev/urandom` and is the phone's
@@ -1518,7 +1361,7 @@ after).
   drops the Dante leg first; `Rtc::accepts` demuxes. Every send names its source
   (`pktinfo::try_send_from`, `IP_PKTINFO` `ipi_spec_dst` = str0m's `Transmit::source`), so a
   0.0.0.0 bind with several host IPs answers each phone from the address it talks to. Opus only
-  (`clear_codecs` + `enable_opus`), frame mode; the decoder is `janus_codec::RxDecoder` (FEC + PLC)
+  (`clear_codecs` + `enable_opus`), frame mode; the decoder is `phone_codec::RxDecoder` (FEC + PLC)
   on the packet's seq.
 - **ICE-lite (review round 1 🔴2).** `set_ice_lite(true)`: the hub never sends a connectivity
   check, it only answers the phone's, so an anonymous offer cannot aim it at a third address (full
@@ -1574,10 +1417,10 @@ after).
     `grace_ms`). `webrtc.spec.js` (a crashed page) checks the journal too: the grace line and the
     end line with `grace_ms` >= 10000.
 - **phones-room thread** (`webrtc_room.rs`, "phones-room", `PaceSchedule` 20 ms): takes H from the
-  phones bus ring the block loop feeds (the same `PacedRing` the Janus sender pops; the block loop
-  now feeds `phones_ring = (pid, ring)` whichever leg runs), each phone's mic from its own
+  phones bus ring the block loop feeds (`phones_ring = (pid, ring)`, a `PacedRing`; the Janus
+  sender popped the same ring until 1.9.43), each phone's mic from its own
   `PacedRing` (target 2048, cap 5760, reset after 500 ms without packets), pushes Σ mics into the
-  `phones` jitter buffer (a `janus_capture` leg for both adapters), builds outᵢ = H + Σ_{j≠i} mⱼ
+  `phones` jitter buffer (a `phone_capture` leg), builds outᵢ = H + Σ_{j≠i} mⱼ
   with a skip-self loop (`mix_minus`), encodes Opus FEC no-DTX with `TxEncoder::encode_into` into
   a fixed buffer and `try_send`s it (a full queue counts `room_dropped`). The hub-mix thread only
   pushes the ring (unchanged) and clones the facet's `Arc`.
@@ -1614,21 +1457,20 @@ after).
   at once. Tests: `webrtc.spec.js` "coming back to the page…" and "a page the phone froze…".
   One probe at a time (`probing`), the freeze tick reset by every visibility event (so a return is
   one check, not two), and `sessionLive` (startSession until teardownSession) guards `reconnectNow`
-  against a second session in the window before janus / nativePc exist. A live session is kept
+  against a second session in the window before nativePc exists. A live session is kept
   (pinned: "coming back to the page keeps a session whose audio still flows"). Accepted: on a
   browser with no inbound audio stats a VISIBLE main-thread stall of 5 s+ also rebuilds (~1 s of
   audio, never a loop: it needs a new gap).
 - **PWA test switch (phase 3):** `?relay=1` (exactly) sets `iceTransportPolicy: "relay"` on the
   native PeerConnection (`nativePcConfig`); without it the browser picks any path.
-- **PWA** (`web/app.js`): `fetchTransport()` before EVERY session (a failed read keeps the last
-  answer, default `janus`); `webrtc` -> `startNative`: one `RTCPeerConnection` (the `/api/ice`
+- **PWA** (`web/app.js`): every session is `startNative` (the `fetchTransport()` switch and the
+  Janus path went in 1.9.43): one `RTCPeerConnection` (the `/api/ice`
   servers when TURN is on), one `sendrecv` audio transceiver with an empty sender (or the kept mic
   on a reconnect), offer POSTed after ICE gathering (3 s at most), the answer applied; mic ON =
   `replaceTrack`, OFF = `track.enabled = false`, never a renegotiation; teardown closes the pc and
   `DELETE`s (keepalive), `pagehide` too unless `persisted` (a back/forward-cache page keeps its
-  PeerConnection); the next offer names the last id as `replaces`. The backoff, the generation counter, `MEDIA_STALL_MS` and
-  the UX are shared; the janus path is byte-for-byte the old flow (stub_hub.py answers
-  `/api/phone` janus).
+  PeerConnection); the next offer names the last id as `replaces`. The backoff, the generation
+  counter, `MEDIA_STALL_MS` and the UX are the M3b contract above.
 - **Tests:** `hub/tests/webrtc_signal_42.rs` (config, matrix, ids, limits, slots),
   `webrtc_room_42.rs` (N-1 with a distinct tone per phone graded by a Hann-windowed Goertzel: own
   tone < -90 dB pure / < -50 dB after Opus; the hub hears every phone and never the bus; slot
@@ -1805,7 +1647,7 @@ after).
 - **The switch.** The converter (`WEBRTC`, `render()`) emits for strih-snv the `phones`
   participant `adapter = "webrtc"` and `[webrtc]` `udp_bind = "0.0.0.0:6992"`, `turn =
   "cloudflare"`; `max_phones` and `host_ips` stay the hub's defaults. strih-pp (hand-edited) has the same
-  `[webrtc]` since v1.9.42; both keep `[janus]` as the fallback until Janus is removed. On strih-pp
+  `[webrtc]` since v1.9.42; neither has a `[janus]` table since 1.9.43. On strih-pp
   the hub reads its TURN key from `/etc/intercom-hub/turn.toml` (drop-in `30-turn-credential.conf`,
   camera-box, since 18.10) and the Dante guard drops `enp5s0f1.70` from the host candidates; after
   the deploy check `webrtc.host_candidates` (LAN address only) and `webrtc.turn.state = allocated`
@@ -1818,19 +1660,14 @@ after).
   by name. A literal `host_ips` would pin a DHCP address into a generated file. Check after the
   deploy: `/api/state` `webrtc.host_candidates` lists only `10.77.9.202:6992`.
 - **TURN credentials: nothing new on the box.** `turn = "cloudflare"` takes its credentials from the
-  same `TurnMinter` `/api/ice` and Janus's `/api/turn-rest` already use (`--turn-config`, default
+  same `TurnMinter` `/api/ice` already uses (`--turn-config`, default
   `/etc/intercom-hub/turn.toml`, read through the unit's `turn.toml` systemd credential drop-in that
   camera-box's setup-strih writes). A box without the key reads `webrtc.turn.state = off` with the
   reason; the phones on the venue Wi-Fi still connect on the host candidate.
-- **The `[janus]` table stays, unused.** `Matrix::from_toml` loads it next to a `webrtc` phones
-  participant (only a janus PARTICIPANT is exclusive with webrtc); `main.rs` starts the Janus
-  adapter and the `/janus` relay only with a janus participant AND the table. `--check-config`:
-  `intercom.strih-snv.toml loads (15 participants, 212 points)`.
-- **The fallback:** on the box, set the phones participant back to `adapter = "janus"` in
-  `/etc/intercom-hub/intercom.toml` AND delete its `[webrtc]` table (the matrix refuses a `[webrtc]`
-  table with no webrtc participant), then restart the hub. The Janus service and its room were never
-  removed. The phones' page asks `/api/phone` before every session, so a reload (or its own
-  reconnect) moves it to the other leg.
+- **`--check-config`:** `intercom.strih-snv.toml loads (15 participants, 212 points)`.
+- **The fallback** (the Janus leg) is gone with 1.9.43: going back is camera-box pinning v1.9.42
+  (its TOMLs still carry `[janus]`, its hub still has the leg), never a config edit on this
+  release, which refuses `adapter = "janus"` and a `[janus]` table at load.
 - **Live checks after the deploy (the supervisor, in this order):**
   1. `curl -s http://strih-snv:8790/api/state | jq .webrtc.turn` -> `state: "allocated"` with a
      `relayed` address, `failures` 0, and `.webrtc.host_candidates` = the LAN address only.
