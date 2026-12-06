@@ -48,6 +48,11 @@ pub const DRAIN_INTERVAL: Duration = Duration::from_millis(1);
 pub const WATCH_INTERVAL: Duration = Duration::from_millis(200);
 /// At most one ring-drop warning per this interval.
 pub const DROP_LOG_FLOOR: Duration = Duration::from_secs(10);
+/// A `dlink-rx` pass that starts this long or longer after the pass before it is LATE (the loop
+/// sleeps [`DRAIN_INTERVAL`] between passes).
+pub const LATE_PASS_GAP: Duration = Duration::from_millis(10);
+/// At most one late-pass warning per this interval.
+pub const LATE_PASS_LOG_FLOOR: Duration = Duration::from_secs(10);
 /// A run at least this long resets the restart backoff (as the card leg does).
 pub const STABLE_RUN: Duration = Duration::from_secs(10);
 
@@ -72,6 +77,12 @@ pub struct DlinkConfig {
     /// v0.6.105 latency.
     #[serde(default)]
     pub receive_buffer_ms: Option<f64>,
+    /// W, the pump's work margin in ms, decimals allowed (dlink `Config::work_margin_ns`; whole
+    /// samples at the device's rate): how late dlink's pump may run before it skips blocks. Absent
+    /// = dlink's default for an RX-only device (`dlink::RX_WORK_MARGIN_NS`). Only for the opt-in
+    /// experiment of intercom#56 (dstack#526), not a fix; dlink decides the limits.
+    #[serde(default)]
+    pub work_margin_ms: Option<f64>,
     /// Where dstack keeps the device state.
     #[serde(default = "default_state_file")]
     pub state_file: PathBuf,
@@ -161,6 +172,9 @@ impl DlinkConfig {
         if let Some(ns) = self.receive_buffer_ms.and_then(ms_to_ns) {
             c = c.receive_buffer_ns(ns);
         }
+        if let Some(ns) = self.work_margin_ms.and_then(ms_to_ns) {
+            c = c.work_margin_ns(ns);
+        }
         if let (Some(arc), Some(cmc), Some(flows)) = (self.arc_port, self.cmc_port, self.flows_port)
         {
             c = c.ports(dlink::Ports { arc, cmc, flows });
@@ -214,6 +228,7 @@ impl DlinkConfig {
         for (key, ms) in [
             ("network_latency_ms", self.network_latency_ms),
             ("receive_buffer_ms", self.receive_buffer_ms),
+            ("work_margin_ms", self.work_margin_ms),
         ] {
             if let Some(v) = ms {
                 if ms_to_ns(v).is_none() {
@@ -618,6 +633,65 @@ impl DlinkLeg {
     }
 }
 
+/// What one late-pass warning carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LatePassReport {
+    /// Late passes since the report before this one.
+    pub late_wakes: u64,
+    /// The longest time between two pass starts among them.
+    pub max_gap: Duration,
+    /// Late passes since the thread started.
+    pub total: u64,
+}
+
+/// Measures the late `dlink-rx` passes for the journal, from their start times alone (pure: the
+/// caller passes the time; no allocation, lock or log). The gap between two starts covers the sleep
+/// and the whole pass before it, so it says that a pass was late, never why.
+#[derive(Debug, Default)]
+pub struct LatePasses {
+    last: Option<Instant>,
+    reported: Option<Instant>,
+    /// Late passes not reported yet, and their longest gap.
+    waiting: u64,
+    max_gap: Duration,
+    total: u64,
+}
+
+impl LatePasses {
+    /// A pass starts at `now`. Returns what to log, at most once per [`LATE_PASS_LOG_FLOOR`]: the
+    /// late passes since the last report. Those inside the floor are reported by the first pass
+    /// after it, late or not, so a late pass never waits for another one.
+    pub fn observe(&mut self, now: Instant) -> Option<LatePassReport> {
+        if let Some(last) = self.last.replace(now) {
+            let gap = now.saturating_duration_since(last);
+            if gap >= LATE_PASS_GAP {
+                self.waiting += 1;
+                self.total += 1;
+                self.max_gap = self.max_gap.max(gap);
+            }
+        }
+        let in_floor = |t| now.saturating_duration_since(t) < LATE_PASS_LOG_FLOOR;
+        if self.waiting == 0 || self.reported.is_some_and(in_floor) {
+            return None;
+        }
+        self.reported = Some(now);
+        Some(LatePassReport {
+            late_wakes: std::mem::take(&mut self.waiting),
+            max_gap: std::mem::take(&mut self.max_gap),
+            total: self.total,
+        })
+    }
+}
+
+/// The `dlink-rx` check of the pass that started at `pass_start`: the warning, when
+/// [`LatePasses::observe`] has one.
+pub fn check_late_pass(late: &mut LatePasses, pass_start: Instant, participant: &str) {
+    if let Some(r) = late.observe(pass_start) {
+        let max_gap_ms = r.max_gap.as_micros() as f64 / 1000.0;
+        tracing::warn!(%participant, late_wakes = r.late_wakes, max_gap_ms, total = r.total, "dlink: dlink-rx passes were late");
+    }
+}
+
 /// One drain: every whole hub block queued in the ring, pushed into the participant's buffer.
 /// Returns the blocks pushed.
 pub fn drain_blocks(
@@ -627,6 +701,19 @@ pub fn drain_blocks(
     participant: usize,
     jitter: &Mutex<Vec<JitterBuffer>>,
 ) -> u64 {
+    drain_blocks_at(ring, block_frames, name, participant, jitter, Instant::now)
+}
+
+/// [`drain_blocks`] with the clock each block's arrival time is read from: a simulation passes its
+/// own (intercom#56), the `dlink-rx` thread always [`Instant::now`].
+pub fn drain_blocks_at(
+    ring: &SampleRing,
+    block_frames: usize,
+    name: &str,
+    participant: usize,
+    jitter: &Mutex<Vec<JitterBuffer>>,
+    clock: impl Fn() -> Instant,
+) -> u64 {
     let mut pushed = 0;
     while let Some(channels) = ring.pop_planar(block_frames) {
         let audio = DecodedAudio {
@@ -635,7 +722,7 @@ pub fn drain_blocks(
             frames: block_frames,
         };
         // The arrival time, before the lock: the resampler's rate fit times every block by it.
-        let arrived = Instant::now();
+        let arrived = clock();
         if let Ok(mut jb) = jitter.lock() {
             if let Some(b) = jb.get_mut(participant) {
                 b.push_at(&audio, arrived);
@@ -666,9 +753,13 @@ pub fn spawn_dlink(
             .spawn(move || {
                 let mut logged_drops = 0u64;
                 let mut last_log: Option<Instant> = None;
+                let mut late = LatePasses::default();
                 while !stop.load(Ordering::Relaxed) {
+                    let pass_start = Instant::now();
                     let n = drain_blocks(&ring, block, &name, pid, &jitter);
                     stats.blocks.fetch_add(n, Ordering::Relaxed);
+                    // After the drain, so the line never holds back a late pass's blocks.
+                    check_late_pass(&mut late, pass_start, &name);
                     // A full ring (this thread fell behind the pump) drops frames: one warning at
                     // most every DROP_LOG_FLOOR, carrying the total.
                     let dropped = ring.dropped_frames();

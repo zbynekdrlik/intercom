@@ -302,6 +302,7 @@ async fn main() -> Result<()> {
             rx = ?d.rx,
             network_latency_ms = ?d.network_latency_ms,
             receive_buffer_ms = ?d.receive_buffer_ms,
+            work_margin_ms = ?d.work_margin_ms,
             latency = ?d.latency,
             state_file = %d.state_file.display(),
             arc_port = ?d.arc_port,
