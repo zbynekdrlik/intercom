@@ -192,6 +192,14 @@ pub struct HubConfig {
     /// Where the sliders' values survive a restart (intercom#34): the unit's `StateDirectory`.
     #[serde(default = "default_levels_file")]
     pub levels_file: String,
+    /// The alive pip's start value (intercom#36, owner 6.12.2026: on). A value stored in
+    /// `levels_file` wins at start on a hub with sliders; the live switch is the level page.
+    #[serde(default = "default_alive_pip")]
+    pub alive_pip: bool,
+}
+
+fn default_alive_pip() -> bool {
+    true
 }
 
 fn default_control_bind() -> String {
@@ -809,6 +817,7 @@ impl Matrix {
                 .filter(|p| crate::pip::is_listener(p))
                 .count(),
         );
+        levels.set_pip(raw.hub.alive_pip);
         crate::levels::check_control_bind(&raw.hub.control_bind)?;
 
         Ok(Matrix {

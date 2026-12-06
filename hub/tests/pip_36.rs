@@ -521,3 +521,17 @@ fn the_pip_clock_follows_the_grid_across_lost_ticks() {
     assert_eq!(t, 1878);
     assert_eq!(w.block_slice(t), w.block_slice(3));
 }
+
+#[test]
+fn hub_alive_pip_sets_the_start_value_and_defaults_on() {
+    // The deployed configs leave it out: the pip starts ON (owner 6.12.2026).
+    assert!(snv().levels.pip().is_on(), "default on");
+    // `[hub] alive_pip = false` starts it off: a config with no sliders (no live switch, e.g. a
+    // test hub measuring silence) can still have it off. A value stored in levels_file still wins
+    // at start on a hub with sliders.
+    let off = SNV.replacen("[hub]\n", "[hub]\nalive_pip = false\n", 1);
+    assert_ne!(off, SNV);
+    let m = Matrix::from_toml(&off).unwrap();
+    assert!(!m.levels.pip().is_on(), "alive_pip = false starts it off");
+    assert!(!m.levels.pip().state().enabled);
+}

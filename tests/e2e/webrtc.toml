@@ -9,6 +9,9 @@ bind = "127.0.0.1:@HTTP_PORT@"
 vban_bind = "127.0.0.1:@VBAN_PORT@"
 sample_rate = 48000
 block_frames = 256
+# No sliders here, so no live pip switch: the alive pip (intercom#36) starts off, or its tone would
+# land in the "A never hears its own mic" silence check.
+alive_pip = false
 
 [webrtc]
 udp_bind = "127.0.0.1:@UDP_PORT@"

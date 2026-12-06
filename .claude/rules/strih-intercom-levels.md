@@ -183,6 +183,12 @@ comment 7038129667.
 
 ## The alive pip (intercom#36, owner 6.12.2026: "vyskusajme 1 ale musis do vediet operativne vypnut")
 
+- **Start value: `[hub] alive_pip` (default true).** A value stored in `levels_file` wins at start
+  on a hub with sliders. A hub WITHOUT sliders has no live switch, so the E2E `webrtc.toml` sets
+  `alive_pip = false`: its tone otherwise landed in the "A never hears its own mic" silence check
+  (CI run 47679027875, `meterMax < -70` read the pip). Any new E2E hub that checks for silence on a
+  listener leg needs the same line.
+
 The cameramen could not tell whether the intercom still ran (iPhones suspending the page, cambox
 headphone outputs going silent on cam5/cam6, intercom#59). The hub mixes a short soft tone into
 every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is dead.
