@@ -72,7 +72,8 @@ struct Args {
     bind: Option<String>,
 
     /// The Cloudflare TURN key file (issue 1453). The unit's `turn.toml` credential wins when loaded;
-    /// absent = TURN off (`/api/ice` answers turn=off, `/api/turn-rest` 404), the hub otherwise unchanged.
+    /// absent = TURN off (`/api/ice` answers turn=off, the WebRTC leg has no relay), the hub otherwise
+    /// unchanged.
     #[arg(long, default_value = TURN_CONFIG_DEFAULT)]
     turn_config: PathBuf,
 

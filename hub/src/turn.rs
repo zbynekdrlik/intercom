@@ -297,7 +297,7 @@ pub fn refresh_wait_s(ttl_left: u64, ttl_s: u64) -> u64 {
     }
 }
 
-/// Why `/api/ice` / `/api/turn-rest` have no credentials.
+/// Why `/api/ice` / the WebRTC relay have no credentials.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnError {
     /// The box has no usable TURN key (the reason names the file).
@@ -396,11 +396,11 @@ impl TurnMinter {
         });
         match minter {
             Ok((m, hint)) => {
-                tracing::info!(path = %path.display(), key = %hint, "turn: Cloudflare TURN key loaded -- /api/ice + /api/turn-rest mint credentials");
+                tracing::info!(path = %path.display(), key = %hint, "turn: Cloudflare TURN key loaded -- /api/ice + the WebRTC relay mint credentials");
                 m
             }
             Err(reason) => {
-                tracing::info!(%reason, "turn: off -- /api/ice answers turn=off, /api/turn-rest 404 (issue 1453)");
+                tracing::info!(%reason, "turn: off -- /api/ice answers turn=off, the WebRTC leg has no relay (issue 1453)");
                 Self::off(reason)
             }
         }

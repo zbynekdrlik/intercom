@@ -405,6 +405,11 @@ async fn api_ice_mints_once_and_shares_the_cached_set() {
         .await
         .unwrap();
     assert_eq!(r.status(), 404, "the Janus TURN REST route is gone");
+    // So are the Janus WebSocket relay and the vendored janus.js the page loaded (1.9.43).
+    for gone in ["/janus", "/janus.js"] {
+        let r = c.get(format!("{hub}{gone}")).send().await.unwrap();
+        assert_eq!(r.status(), 404, "{gone} is gone with Janus");
+    }
 
     assert_eq!(hits(&fake), 1, "one mint");
     assert_eq!(
