@@ -1,4 +1,5 @@
-//! intercom#48 phase A: the Leptos UI embedded in the hub binary.
+//! intercom#48 phase A (+ phase B: the phone page, the page heads): the Leptos UI embedded in the
+//! hub binary.
 //!
 //! `hub/build.rs` embeds `ui/dist` (Trunk's output) and FAILS the build when it is missing or
 //! incomplete, never a silent fallback; its logic (`hub/build_ui.rs`) is included here and pinned
@@ -12,9 +13,9 @@ use std::fs;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use intercom_hub::ui_assets::{ui_file, ui_files, ui_shell, PAGE_LEVELS};
+use intercom_hub::ui_assets::{ui_file, ui_files, ui_shell, PAGE_LEVELS, PAGE_PHONE};
 
-const SHELL: &str = r#"<html><body data-page="{{PAGE}}" data-version="{{VERSION}}"></body></html>"#;
+const SHELL: &str = r#"<html><head><!--{{HEAD}}--></head><body data-page="{{PAGE}}" data-version="{{VERSION}}"></body></html>"#;
 
 fn dist_with(files: &[(&str, &str)]) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
@@ -56,7 +57,7 @@ fn an_incomplete_dist_fails_the_build() {
         let err = build_ui::collect(dir.path()).unwrap_err();
         assert!(err.contains(want), "without {drop}: {err}");
     }
-    for placeholder in ["{{PAGE}}", "{{VERSION}}"] {
+    for placeholder in ["{{PAGE}}", "{{VERSION}}", "<!--{{HEAD}}-->"] {
         let shell = SHELL.replace(placeholder, "x");
         let mut files = complete();
         files[0] = ("index.html", Box::leak(shell.into_boxed_str()));
@@ -123,6 +124,7 @@ fn the_hub_carries_the_trunk_build() {
         "/intercom-ui.js",
         "/intercom-ui_bg.wasm",
         "/levels.css",
+        "/phone.css",
     ] {
         assert!(routes.contains(&want), "{want} in {routes:?}");
     }
@@ -146,16 +148,38 @@ fn the_hub_carries_the_trunk_build() {
 #[test]
 fn the_shell_names_its_page_and_the_hub_version() {
     let html = ui_shell(PAGE_LEVELS);
-    assert!(!html.contains("{{PAGE}}") && !html.contains("{{VERSION}}"));
+    assert!(
+        !html.contains("{{PAGE}}") && !html.contains("{{VERSION}}") && !html.contains("{{HEAD}}")
+    );
     assert!(html.contains(r#"data-page="levels""#), "{html}");
     assert!(html.contains(&format!(r#"data-version="{}""#, env!("CARGO_PKG_VERSION"))));
     assert!(html.contains(r#"lang="sk""#));
     assert!(html.contains("/intercom-ui.js"));
-    assert!(html.contains("/levels.css"));
+    assert!(html.contains(r#"<link rel="stylesheet" href="/levels.css" />"#));
+    assert!(html.contains("<title>Interkom — hlasitosti strihača</title>"));
+    assert!(
+        !html.contains("/phone.css") && !html.contains(r#"rel="manifest""#),
+        "the phone's rules and PWA files stay off the loopback page (no manifest route there)"
+    );
     assert!(
         !html.contains(r#"rel="preload" href="/intercom-ui_bg.wasm""#),
         "no WASM preload: WebKit warns about it in the console"
     );
+    // The head comes before the script, so the stylesheet loads before the app mounts.
+    assert!(html.find("/levels.css").unwrap() < html.find("/intercom-ui.js").unwrap());
+}
+
+// intercom#48 phase B: the phone page is the same shell with the phone's head.
+#[test]
+fn the_phone_shell_carries_the_pwa_head() {
+    let html = ui_shell(PAGE_PHONE);
+    assert!(html.contains(r#"data-page="phone""#), "{html}");
+    assert!(html.contains(r#"<link rel="stylesheet" href="/phone.css" />"#));
+    assert!(html.contains(r#"<link rel="manifest" href="/manifest.webmanifest" />"#));
+    assert!(html.contains(r#"<link rel="apple-touch-icon" href="/icon-192.png" />"#));
+    assert!(html.contains("viewport-fit=cover"));
+    assert!(!html.contains("/levels.css"));
+    assert!(html.find("/phone.css").unwrap() < html.find("/intercom-ui.js").unwrap());
 }
 
 // Review of #48 phase A: a dist file at a route the hub serves itself (the favicon, the API) would
@@ -164,6 +188,9 @@ fn the_shell_names_its_page_and_the_hub_version() {
 fn a_dist_file_on_a_route_the_hub_serves_fails_the_build() {
     for (name, route) in [
         ("favicon.svg", "/favicon.svg"),
+        ("sw.js", "/sw.js"),
+        ("manifest.webmanifest", "/manifest.webmanifest"),
+        ("icon-192.png", "/icon-192.png"),
         ("api/levels.json", "/api/levels.json"),
         ("api/version", "/api/version"),
     ] {

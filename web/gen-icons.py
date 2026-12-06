@@ -20,7 +20,7 @@ import os
 import struct
 import zlib
 
-# Palette (matches style.css): bg #14171c, accent #4f9dff, ear cup #262c36, highlight #e7ecf2.
+# Palette (matches ui/phone.css): bg #14171c, accent #4f9dff, ear cup #262c36, highlight #e7ecf2.
 BG = (20, 23, 28)
 BAND = (79, 157, 255)
 CUP = (38, 44, 54)

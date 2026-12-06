@@ -234,7 +234,11 @@ async fn moving_the_fader_shows_it_and_throttles_the_send() {
 #[wasm_bindgen_test]
 async fn the_root_picks_the_page_from_the_shell() {
     assert_eq!(Page::from_attr("levels"), Some(Page::Levels));
-    assert_eq!(Page::from_attr("phone"), None, "phase B");
+    assert_eq!(
+        Page::from_attr("phone"),
+        Some(Page::Phone),
+        "phase B: the phone PWA"
+    );
     assert_eq!(Page::from_attr("{{PAGE}}"), None);
     let root = container();
     let _m = leptos::mount::mount_to(root.clone(), || {

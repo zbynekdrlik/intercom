@@ -21,12 +21,24 @@ pub struct DistFile {
     pub content_type: &'static str,
 }
 
-/// The placeholders the hub fills in the shell when it serves it.
-pub const SHELL_PLACEHOLDERS: [&str; 2] = ["{{PAGE}}", "{{VERSION}}"];
+/// The placeholders the hub fills in the shell when it serves it: the page's name and the hub's
+/// version on the `<body>`, the page's own head (`ui/head/<page>.html`, intercom#48 phase B).
+pub const SHELL_PLACEHOLDERS: [&str; 3] = ["{{PAGE}}", "{{VERSION}}", "<!--{{HEAD}}-->"];
 
-/// Routes the hub's own handlers serve next to the UI files (`levels_http::control_router`): a dist
+/// Routes the hub's own handlers serve next to the UI files (`levels_http::control_router` and the
+/// phone listener's `http::router`: the PWA's manifest, worker, icons, the picture, `/ws`): a dist
 /// file there would be a duplicate route, which panics axum's router at start. `/api/` is a prefix.
-pub const HUB_ROUTES: [&str; 2] = ["/", "/favicon.svg"];
+pub const HUB_ROUTES: [&str; 9] = [
+    "/",
+    "/favicon.svg",
+    "/manifest.webmanifest",
+    "/sw.js",
+    "/icon-192.png",
+    "/icon-512.png",
+    "/interkom.mjpeg",
+    "/interkom.jpg",
+    "/ws",
+];
 pub const HUB_ROUTE_PREFIX: &str = "/api/";
 
 /// The command that makes `ui/dist`.
@@ -90,8 +102,8 @@ fn walk(dir: &Path, prefix: &str, out: &mut Vec<DistFile>) -> Result<(), String>
     Ok(())
 }
 
-/// Every file of `dist`, or why it cannot be embedded: missing, no shell (`index.html` with both
-/// placeholders), no WASM module, no script, or a file of an unknown type.
+/// Every file of `dist`, or why it cannot be embedded: missing, no shell (`index.html` with every
+/// placeholder), no WASM module, no script, or a file of an unknown type.
 pub fn collect(dist: &Path) -> Result<Vec<DistFile>, String> {
     if !dist.is_dir() {
         return Err(format!("{} is missing: {BUILD_HINT}", dist.display()));
@@ -109,7 +121,7 @@ pub fn collect(dist: &Path) -> Result<Vec<DistFile>, String> {
     for p in SHELL_PLACEHOLDERS {
         if !html.contains(p) {
             return Err(format!(
-                "{}: the shell lacks {p} (ui/index.html's <body> must carry it)",
+                "{}: the shell lacks {p} (ui/index.html must carry it)",
                 shell.file.display()
             ));
         }

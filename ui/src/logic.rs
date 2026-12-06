@@ -155,7 +155,7 @@ pub fn js_round(v: f64) -> f64 {
 }
 
 /// JavaScript's `n.toFixed(1)` for these magnitudes (a `-0.0` reads `0.0`).
-fn fixed1(v: f64) -> String {
+pub(crate) fn fixed1(v: f64) -> String {
     let s = format!("{v:.1}");
     if s == "-0.0" {
         "0.0".into()

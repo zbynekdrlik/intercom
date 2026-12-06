@@ -1,0 +1,12 @@
+<!-- Pinch-zoom stays allowed (the viewport never disables scaling): the cameraman may zoom into
+       the picture. -->
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Interkom — telefón kameramana</title>
+  <link rel="stylesheet" href="/phone.css" />
+  <!-- issue 1345: installable phone web app (PWA). The manifest + service worker (registered by
+       the page) let the phone install this page as a windowed app with its own icon. -->
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <meta name="theme-color" content="#101318" />
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png" />
+  <link rel="apple-touch-icon" href="/icon-192.png" />
