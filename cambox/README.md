@@ -89,7 +89,7 @@ configured one is therefore silent in the headset and gets no microphone audio.
   `playback_lead_primes`). A card whose capture runs 540 ppm
   off its playback (cam1's ADC was that far off the hub) is held too; for about half a minute after
   a start its lead is up to 1.7 ms deeper (a fast capture) or shallower (a slow one, which then
-  covers a late wake-up of only about 0.7 ms). These are no measurements on a camera:
+  covers a late wake-up of only about 3.3 ms). These are no measurements on a camera:
   `card.playback_queue_frames` shows the real lead.
 - **The audio thread is real-time** (intercom#55). It asks for SCHED_FIFO 10 for itself only (the
   threads it starts stay SCHED_OTHER); 10 is under every real-time thread of the camera program.

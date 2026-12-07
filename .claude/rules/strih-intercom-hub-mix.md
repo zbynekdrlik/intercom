@@ -43,7 +43,9 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
   HTTP, the WebRTC network task and the VBAN receive; the picture thread is unchanged; the snapshot goes
   out through the same `watch::Sender`.
 - **SCHED_FIFO 10 on that thread only** (`set_realtime_fifo` = `sched_setscheduler(0, ..)`, the
-  calling thread). Above every SCHED_OTHER task, below dantesync (50) and PipeWire's own real-time
+  calling thread; since intercom#55 it, `current_sched_class`, `SchedClass` and the
+  `apply_realtime` decision live in `intercom_audio::realtime`, re-exported by `mix_thread`, and the
+  cambox `audio` thread uses them too). Above every SCHED_OTHER task, below dantesync (50) and PipeWire's own real-time
   threads.
   - The unit grants it: `LimitRTPRIO=10` in `systemd/intercom-hub.service` `[Service]`; the
     setup-strih step-12 drop-in leaves it alone. Pinned by `hub/tests/hub_unit_provisioning_1345.rs`

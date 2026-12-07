@@ -44,7 +44,9 @@ use crate::return_queue::BLOCK_FRAMES;
 pub const LEAD_MARGIN_FRAMES: i64 = 256;
 /// The smallest `playback_lead_frames` the config takes (1.3 ms).
 pub const LEAD_MARGIN_MIN_FRAMES: i64 = 64;
-/// The largest `playback_lead_frames` the config takes (21.3 ms, the whole 4-period ring).
+/// The largest `playback_lead_frames` the config takes (21.3 ms). `snd_pcm_delay` on the USB card
+/// counts the 1024-frame ring AND the frames already in URBs (cam7 read up to 768 with an unheld
+/// lead), so a lead this deep is not the ring alone; only the default 256 is benched and measured.
 pub const LEAD_MARGIN_MAX_FRAMES: i64 = 1024;
 /// `snd_pcm_delay` on a USB card counts the played frames in whole 1 ms USB frames
 /// (`snd_usb_pcm_delay`), so a reading is 0..47 frames high, 23.5 on average: the 1 s mean of the

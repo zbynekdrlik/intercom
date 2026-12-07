@@ -12,6 +12,13 @@
 //! Priority 10 is the hub's `hub-mix` value, and under every real-time thread of the camera
 //! program (camera-box: capture and emit at 90, the painter at 40), so the picture always goes
 //! first. The thread sleeps in the card's reads between blocks, so it never holds a core.
+//!
+//! **Residual: the `HubLink` mutex.** The thread takes it once per block (the mic send and the
+//! return queue's pop). `vban-rx`, `monitor` and `dns` take it too and run SCHED_OTHER at nice 10;
+//! std mutexes have no priority inheritance, so one of them preempted inside its (µs-short, no I/O,
+//! no logging: the locks rule) section still delays the audio thread until it runs again. The
+//! hub's `hub-mix` has the same residual with its jitter buffers. The 256-frame margin covers it
+//! as long as such a wait stays under ~5 ms; the live check is `playback_underruns` flat.
 
 use std::io;
 
@@ -24,17 +31,14 @@ pub const AUDIO_RT_PRIORITY: i32 = 10;
 /// Ask for [`AUDIO_RT_PRIORITY`] through `set` and decide what the thread runs as: SCHED_FIFO when
 /// granted, else SCHED_OTHER plus the ONE warning to log, naming the missing unit grant.
 pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
-    match set(AUDIO_RT_PRIORITY) {
-        Ok(()) => (SchedClass::Fifo(AUDIO_RT_PRIORITY), None),
-        Err(e) => (
-            SchedClass::Other,
-            Some(format!(
-                "audio: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the audio thread runs \
-                 SCHED_OTHER, so a late wake-up can let the headset playback run dry (an underrun, \
-                 a gap in the headset); the unit needs LimitRTPRIO={AUDIO_RT_PRIORITY}"
-            )),
-        ),
-    }
+    intercom_audio::realtime::apply_realtime(AUDIO_RT_PRIORITY, set, |e| {
+        format!(
+            "audio: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the audio thread runs \
+             SCHED_OTHER, so a late wake-up can let the headset playback run dry (an underrun, a \
+             gap in the headset); the unit needs LimitRTPRIO={AUDIO_RT_PRIORITY} (or the service's \
+             cgroup has no real-time runtime)"
+        )
+    })
 }
 
 /// Run on the `audio` thread once, before its first run: ask, log the outcome once, and return
@@ -72,6 +76,10 @@ mod tests {
         let warning = warning.expect("one warning");
         assert!(warning.contains("LimitRTPRIO=10"), "{warning}");
         assert!(warning.contains("SCHED_OTHER"), "{warning}");
+        assert!(
+            warning.contains("Operation not permitted"),
+            "the errno: {warning}"
+        );
     }
 
     /// dev1 and CI have `ulimit -r` 0, so this takes the refused path there and the granted one on

@@ -54,6 +54,20 @@ fn set_fifo(priority: i32, policy: libc::c_int) -> io::Result<()> {
     }
 }
 
+/// Ask for SCHED_FIFO `priority` through `set` and decide what the thread runs as: SCHED_FIFO when
+/// granted, else SCHED_OTHER plus the ONE warning to log, `refused` worded by the caller (it names
+/// the thread, what a late wake-up costs and the missing grant).
+pub fn apply_realtime(
+    priority: i32,
+    set: impl FnOnce(i32) -> io::Result<()>,
+    refused: impl FnOnce(&io::Error) -> String,
+) -> (SchedClass, Option<String>) {
+    match set(priority) {
+        Ok(()) => (SchedClass::Fifo(priority), None),
+        Err(e) => (SchedClass::Other, Some(refused(&e))),
+    }
+}
+
 /// The calling thread's scheduling class (a `SCHED_RESET_ON_FORK` flag does not change it).
 pub fn current_sched_class() -> io::Result<SchedClass> {
     // SAFETY: no pointer is passed; pid 0 = the calling thread.
@@ -76,6 +90,26 @@ pub fn current_sched_class() -> io::Result<SchedClass> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_is_other_with_the_callers_warning() {
+        let (class, warning) = apply_realtime(
+            7,
+            |p| {
+                assert_eq!(p, 7);
+                Err(io::Error::from_raw_os_error(libc::EPERM))
+            },
+            |e| format!("refused: {e}"),
+        );
+        assert_eq!(class, SchedClass::Other);
+        assert!(warning
+            .unwrap()
+            .starts_with("refused: Operation not permitted"));
+        assert_eq!(
+            apply_realtime(7, |_| Ok(()), |_| unreachable!()),
+            (SchedClass::Fifo(7), None)
+        );
+    }
 
     #[test]
     fn the_labels_are_chrts() {

@@ -49,17 +49,13 @@ pub use intercom_audio::realtime::{current_sched_class, set_realtime_fifo, Sched
 /// Ask for [`MIX_RT_PRIORITY`] through `set` and decide what the thread runs as: SCHED_FIFO when
 /// granted, else SCHED_OTHER plus the ONE warning to log (it names the missing unit grant).
 pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
-    match set(MIX_RT_PRIORITY) {
-        Ok(()) => (SchedClass::Fifo(MIX_RT_PRIORITY), None),
-        Err(e) => (
-            SchedClass::Other,
-            Some(format!(
-                "intercom-hub: {MIX_THREAD_NAME}: SCHED_FIFO {MIX_RT_PRIORITY} refused ({e}) -- the \
-                 block loop runs SCHED_OTHER, so contention on the box can make it miss ticks \
-                 (lost blocks on every output); the unit needs LimitRTPRIO={MIX_RT_PRIORITY}"
-            )),
-        ),
-    }
+    intercom_audio::realtime::apply_realtime(MIX_RT_PRIORITY, set, |e| {
+        format!(
+            "intercom-hub: {MIX_THREAD_NAME}: SCHED_FIFO {MIX_RT_PRIORITY} refused ({e}) -- the \
+             block loop runs SCHED_OTHER, so contention on the box can make it miss ticks \
+             (lost blocks on every output); the unit needs LimitRTPRIO={MIX_RT_PRIORITY}"
+        )
+    })
 }
 
 /// The hub-mix stack the thread touches at its start ([`prefault_stack`]): 256 KiB, an eighth of

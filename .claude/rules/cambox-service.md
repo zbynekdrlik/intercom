@@ -64,7 +64,9 @@ value with it first.
   capture/emit 90 and painter 40), the unit grants `LimitRTPRIO=10` (pinned in `tests/package.rs`),
   a refusal is ONE warning naming the grant, and status `audio_thread_sched` shows the real class;
   AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th block)
-  reproduces the live rate: 186 underruns in 120 s at 128, 0 at 256. The request/read-back is the
+  is a model tuned to the live range: 186 underruns in 120 s at 128, 0 at 256 (the 0 rests on its
+  assumed 4 ms tail, so the live 1 h check decides). Residual: the `HubLink` std mutex has no
+  priority inheritance, so a nice-10 holder preempted inside it still delays `audio`. The request/read-back is the
   hub's, moved to `intercom_audio::realtime` (the hub re-exports it from `mix_thread`). No
   `mlockall`: it needs `LimitMEMLOCK=infinity` and pins every thread stack on the camera. Live
   check (camera-box installs the unit): `audio_thread_sched` = `SCHED_FIFO 10`, `ps -L -o

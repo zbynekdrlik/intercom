@@ -264,8 +264,7 @@ const STEADY: Scenario = Scenario {
 };
 
 #[test]
-fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_where_the_start_left_12_to_17()
-{
+fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_and_never_drifts() {
     // cam7's median, and the two ends of its 300 reads.
     let mut before = Vec::new();
     for start_lead in [576.0, 256.0 + P, 768.0] {
@@ -289,7 +288,8 @@ fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_where_the_st
     );
     // Before (the model of the old loop, printed above): whatever the start left, for good. It
     // only shows the comparison; nothing of the old code runs. The 256-frame lead (intercom#55,
-    // 7.12.2026; 128 underran on cam7) sits under cam7's median start, and it does not drift.
+    // 7.12.2026; 128 underran on cam7) sits under cam7's median start (13.0 ms); the old loop's
+    // shallowest start (512, 11.7 ms) was lower, but it drifts (the test below), this does not.
     assert!(before[0].mean > after.mean, "{:?} vs {after:?}", before[0]);
 }
 
