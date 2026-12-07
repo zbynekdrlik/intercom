@@ -1,0 +1,640 @@
+//! `GET /api/status` (intercom#69): the hub on the av-rig contract (airuleset
+//! `rules/av-rig-services.md`), so dcontroller draws the intercom on its Map without knowing the
+//! hub's own `/api/state`.
+//!
+//! `{app, version, run_id, health, problems, links}`. The hub judges its health itself; dcontroller
+//! never guesses a threshold. `links` = one map edge per connection the hub holds: one per
+//! participant leg (a cambox, a program feed, the card, the HDMI leg, the Dante device, a PipeWire
+//! sink) and one per phone on the WebRTC leg.
+//!
+//! What colours what:
+//! - The HUB's `health` comes from the hub's own problems only: blocks lost on every output, the
+//!   mix thread without its real-time grant, memory not locked, traffic refused on the Dante leg,
+//!   the picture source failing, the hub's own Dante device down. A link's problem stays on its
+//!   link: a cambox is silent whenever its cameraman is muted or the box is off between events,
+//!   so a silent link is `warn` on that link at most and never colours the hub.
+//! - A LINK is `bad` only when the hub's own end of it is broken (a card not on the box, an HDMI
+//!   connector that does not resolve, the Dante device not running); a peer that is quiet or
+//!   connecting is `warn`.
+//!
+//! `/api/state` counters are cumulative since the hub started, so "rising" needs history: a
+//! [`StatusWatch`] keeps each counter's last value, when it last rose and its rate. A counter's
+//! first sight is its baseline (no warning: an old count says nothing about now). The history
+//! lives as long as the process; keys of a phone that left are dropped at the next call.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+
+use crate::matrix::{
+    ADAPTER_ALSA, ADAPTER_ALSA_HDMI, ADAPTER_DLINK, ADAPTER_NONE, ADAPTER_PIPEWIRE, ADAPTER_VBAN,
+    ADAPTER_WEBRTC,
+};
+use crate::state::{HubState, ParticipantState};
+use crate::webrtc_leg::PhoneFacet;
+
+/// The contract's `app`.
+pub const APP_NAME: &str = "intercom-hub";
+
+/// A counter that rose within this window is "rising" (a warning). One minute: dcontroller polls
+/// every few seconds, so a single dropout stays visible long enough to be seen on the Map, and a
+/// leg that recovered turns green again within a minute.
+pub const RISE_WINDOW: Duration = Duration::from_secs(60);
+
+/// A source leg with no packet for longer than this reads silent (a warning on its link). 5 s:
+/// far above any jitter or a stalled sender's 500 ms (`STALE_STREAM_MS`), so only a muted or off
+/// sender trips it, never a network hiccup.
+pub const LINK_SILENT_MS: u64 = 5_000;
+
+/// A rate (packets per second) is computed over at least this much time, so two polls in a row
+/// never divide by a few ms.
+pub const RATE_MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The contract's health levels; ordered, so the worst of a set is its `max`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Health {
+    Ok,
+    Warn,
+    Bad,
+}
+
+/// A link's direction, seen from the hub: `up` = only into the hub (a program feed), `down` =
+/// only out of it, `both`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Up,
+    Down,
+    Both,
+}
+
+/// One map edge.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Link {
+    /// Stable within the run: the participant name, or `phone-<8 hex>` for a phone.
+    pub id: String,
+    /// The map name at the other end: the participant (`cam7`, `fohabl`, `cutters`) or the
+    /// phone's display name.
+    pub to: String,
+    /// `vban` / `dante` / `alsa` / `hdmi` / `pipewire` / `webrtc`.
+    pub kind: String,
+    pub direction: Direction,
+    pub health: Health,
+    pub problems: Vec<String>,
+    /// One short line for the edge's tooltip (address, rates, device).
+    pub detail: String,
+}
+
+/// The `/api/status` body.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HubStatus {
+    pub app: &'static str,
+    pub version: String,
+    /// Random per process start: a change tells the reader the hub restarted.
+    pub run_id: String,
+    pub health: Health,
+    pub problems: Vec<String>,
+    pub links: Vec<Link>,
+}
+
+/// A health level and its problems, built up check by check.
+#[derive(Debug, Default)]
+struct Judge {
+    health: Option<Health>,
+    problems: Vec<String>,
+}
+
+impl Judge {
+    fn flag(&mut self, level: Health, problem: String) {
+        self.health = Some(self.health.map_or(level, |h| h.max(level)));
+        self.problems.push(problem);
+    }
+    fn warn(&mut self, problem: String) {
+        self.flag(Health::Warn, problem);
+    }
+    fn bad(&mut self, problem: String) {
+        self.flag(Health::Bad, problem);
+    }
+    fn health(&self) -> Health {
+        self.health.unwrap_or(Health::Ok)
+    }
+}
+
+/// What [`StatusWatch::observe`] says about one counter.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Observed {
+    /// It rose within [`RISE_WINDOW`] (between two reads that lie at most that far apart).
+    pub rising: bool,
+    /// Its rate per second, once two observations lie [`RATE_MIN_INTERVAL`] apart.
+    pub per_s: Option<f64>,
+}
+
+#[derive(Debug, Clone)]
+struct Seen {
+    value: u64,
+    /// The last read.
+    at: Instant,
+    rose_at: Option<Instant>,
+    rate_from: (u64, Instant),
+    per_s: Option<f64>,
+    pass: u64,
+}
+
+/// The counters' history between two `/api/status` calls.
+#[derive(Debug, Default)]
+pub struct StatusWatch {
+    seen: HashMap<String, Seen>,
+    pass: u64,
+}
+
+impl StatusWatch {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record `value` for `key` at `now`. The first sight is the baseline: not rising, no rate. So
+    /// is a read more than [`RISE_WINDOW`] after the previous one: a rise across that gap may be
+    /// long over, so it is never reported as "within the last minute".
+    pub fn observe(&mut self, key: &str, value: u64, now: Instant) -> Observed {
+        let pass = self.pass;
+        let fresh = Seen {
+            value,
+            at: now,
+            rose_at: None,
+            rate_from: (value, now),
+            per_s: None,
+            pass,
+        };
+        let s = self
+            .seen
+            .entry(key.to_string())
+            .or_insert_with(|| fresh.clone());
+        if now.saturating_duration_since(s.at) > RISE_WINDOW {
+            *s = fresh;
+        }
+        if value > s.value {
+            s.rose_at = Some(now);
+        }
+        s.at = now;
+        if value < s.rate_from.0 {
+            // A counter that went back (a new phone session reusing nothing; never in-process for
+            // the hub's own counters): start its rate again from here.
+            s.rate_from = (value, now);
+            s.per_s = None;
+        }
+        s.value = value;
+        s.pass = pass;
+        let dt = now.saturating_duration_since(s.rate_from.1);
+        if dt >= RATE_MIN_INTERVAL {
+            s.per_s = Some((value - s.rate_from.0) as f64 / dt.as_secs_f64());
+            s.rate_from = (value, now);
+        }
+        Observed {
+            rising: s
+                .rose_at
+                .is_some_and(|t| now.saturating_duration_since(t) <= RISE_WINDOW),
+            per_s: s.per_s,
+        }
+    }
+
+    /// Keys the watch holds (tests: a phone that left is forgotten).
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
+    fn begin(&mut self) {
+        self.pass += 1;
+    }
+
+    /// Forget every key this pass did not observe (a phone that left, a refusal port no longer
+    /// listed), so the history stays bounded by what the hub holds now.
+    fn end(&mut self) {
+        let pass = self.pass;
+        self.seen.retain(|_, s| s.pass == pass);
+    }
+}
+
+fn rate(per_s: Option<f64>) -> String {
+    per_s.map_or_else(|| "?".to_string(), |r| format!("{r:.0}"))
+}
+
+/// The contract's `kind` for an adapter.
+fn link_kind(adapter: &str) -> &str {
+    match adapter {
+        ADAPTER_DLINK => "dante",
+        ADAPTER_ALSA_HDMI => "hdmi",
+        // vban, alsa, pipewire and anything newer keep their adapter name.
+        other => other,
+    }
+}
+
+/// The edge's direction from the participant's channels: a source only sends into the hub (`up`),
+/// an output only receives from it (`down`). `None` for a declared but unrouted participant (no
+/// channel either way): it holds no connection.
+fn link_direction(p: &ParticipantState) -> Option<Direction> {
+    match (p.in_channels > 0, p.out_channels > 0) {
+        (true, true) => Some(Direction::Both),
+        (true, false) => Some(Direction::Up),
+        (false, true) => Some(Direction::Down),
+        (false, false) => None,
+    }
+}
+
+/// Build `/api/status` from one `/api/state` snapshot (pure apart from the counters' history).
+pub fn hub_status(
+    state: &HubState,
+    run_id: &str,
+    watch: &mut StatusWatch,
+    now: Instant,
+) -> HubStatus {
+    watch.begin();
+    let mut hub = Judge::default();
+
+    if watch
+        .observe("hub/lost_ticks", state.lost_ticks, now)
+        .rising
+    {
+        hub.warn(format!(
+            "the hub lost blocks on every output within the last {} s (lost_ticks {})",
+            RISE_WINDOW.as_secs(),
+            state.lost_ticks
+        ));
+    }
+    if let Some(sched) = state
+        .mix_thread_sched
+        .as_deref()
+        .filter(|s| !s.starts_with("SCHED_FIFO"))
+    {
+        hub.warn(format!(
+            "the mix thread runs {sched}: its real-time grant (LimitRTPRIO) was refused"
+        ));
+    }
+    if state.memory_locked == Some(false) {
+        hub.warn(
+            "the hub's memory is not locked in RAM: its unit lacks LimitMEMLOCK=infinity"
+                .to_string(),
+        );
+    }
+    for (port, n) in &state.dante_refusals {
+        if watch
+            .observe(&format!("hub/dante_refusals/{port}"), *n, now)
+            .rising
+        {
+            hub.warn(format!(
+                "traffic on the Dante leg refused on port {port} ({n} since the start)"
+            ));
+        }
+    }
+    // Only an error: a receiver between two connects (no error) is not a problem.
+    if let Some((v, e)) = state
+        .video
+        .as_ref()
+        .and_then(|v| v.last_error.as_ref().map(|e| (v, e)))
+    {
+        hub.warn(format!("picture from {}: {e}", v.source));
+    }
+
+    let mut links = Vec::new();
+    for p in &state.participants {
+        if p.adapter == ADAPTER_NONE || p.adapter == ADAPTER_WEBRTC {
+            continue; // nothing held / one link per phone below
+        }
+        let Some(direction) = link_direction(p) else {
+            continue;
+        };
+        let link = participant_link(p, direction, watch, now);
+        if p.adapter == ADAPTER_DLINK && p.dlink.as_ref().is_some_and(|d| !d.facet.running) {
+            hub.bad(format!(
+                "the hub's Dante device {} is not running",
+                p.dlink.as_ref().map_or("", |d| d.device.as_str())
+            ));
+        }
+        links.push(link);
+    }
+    if let Some(w) = &state.webrtc {
+        for phone in w.0.phones() {
+            links.push(phone_link(&phone, watch, now));
+        }
+    }
+
+    watch.end();
+    HubStatus {
+        app: APP_NAME,
+        version: state.version.clone(),
+        run_id: run_id.to_string(),
+        health: hub.health(),
+        problems: hub.problems,
+        links,
+    }
+}
+
+fn participant_link(
+    p: &ParticipantState,
+    direction: Direction,
+    watch: &mut StatusWatch,
+    now: Instant,
+) -> Link {
+    let mut j = Judge::default();
+    let name = &p.name;
+    let key = |c: &str| format!("p/{name}/{c}");
+    let rx = watch.observe(&key("rx_packets"), p.rx_packets, now);
+    let tx = watch.observe(&key("tx_packets"), p.tx_packets, now);
+
+    if watch.observe(&key("underruns"), p.underruns, now).rising {
+        j.warn(format!("dropouts: underruns rising ({})", p.underruns));
+    }
+    if let Some(jit) = p.jitter {
+        if watch.observe(&key("resyncs"), jit.resyncs, now).rising {
+            j.warn(format!(
+                "the buffer overflowed and was resynced ({})",
+                jit.resyncs
+            ));
+        }
+    }
+    if watch.observe(&key("tx_dropped"), p.tx_dropped, now).rising {
+        j.warn(format!(
+            "packets to {name} dropped on a backed-up socket ({})",
+            p.tx_dropped
+        ));
+    }
+    if let Some(n) = p.rate_rejects {
+        if watch.observe(&key("rate_rejects"), n, now).rising {
+            j.warn(format!(
+                "packets at an unsupported sample rate refused ({n})"
+            ));
+        }
+    }
+    if let Some(n) = p.decode_rejects {
+        if watch.observe(&key("decode_rejects"), n, now).rising {
+            j.warn(format!("packets that do not decode refused ({n})"));
+        }
+    }
+
+    let detail = match p.adapter.as_str() {
+        ADAPTER_VBAN => {
+            if p.in_channels > 0 {
+                match p.last_rx_age_ms {
+                    None => j.warn(format!("no audio from {name} since the hub started")),
+                    Some(ms) if ms > LINK_SILENT_MS => {
+                        j.warn(format!("no audio from {name} for {} s", ms / 1000))
+                    }
+                    Some(_) => {}
+                }
+            }
+            if p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none()) {
+                j.warn(format!("no address to send {name}'s mix to"));
+            }
+            let addr = p
+                .return_addr
+                .as_ref()
+                .and_then(|r| r.addr)
+                .map(|a| a.to_string())
+                .or_else(|| p.host.clone())
+                .unwrap_or_else(|| "any sender".to_string());
+            format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s))
+        }
+        ADAPTER_ALSA => match &p.alsa {
+            Some(a) => {
+                if !a.present {
+                    j.bad(format!("card {} is not on the box", a.card));
+                }
+                for (side, s) in [("playback", &a.playback), ("capture", &a.capture)] {
+                    let Some(s) = s else { continue };
+                    if a.present && !s.running {
+                        let why = if s.state == "ready" {
+                            "not running"
+                        } else {
+                            s.state
+                        };
+                        j.bad(format!("{side}: {why}"));
+                    }
+                    if watch
+                        .observe(&key(&format!("{side}_xruns")), s.xruns, now)
+                        .rising
+                    {
+                        j.warn(format!("{side} xruns rising ({})", s.xruns));
+                    }
+                }
+                format!("card {} ({})", a.card, a.pcm)
+            }
+            None => String::new(),
+        },
+        ADAPTER_ALSA_HDMI => match &p.hdmi {
+            Some(h) => {
+                if !h.resolved {
+                    j.bad(format!("HDMI {}: {}", h.connector, h.reason));
+                } else if !h.running {
+                    j.bad(format!(
+                        "aplay is not playing on {}",
+                        h.hw.as_deref().unwrap_or("?")
+                    ));
+                }
+                if watch.observe(&key("xruns"), h.xruns, now).rising {
+                    j.warn(format!("xruns rising ({})", h.xruns));
+                }
+                match &h.hw {
+                    Some(hw) => format!("{} on {hw}", h.connector),
+                    None => h.connector.clone(),
+                }
+            }
+            None => String::new(),
+        },
+        ADAPTER_DLINK => match &p.dlink {
+            Some(d) => {
+                if !d.facet.running {
+                    j.bad(format!("the Dante device {} is not running", d.device));
+                }
+                if watch
+                    .observe(&key("ring_dropped"), d.facet.ring_dropped_frames, now)
+                    .rising
+                {
+                    j.warn(format!(
+                        "frames dropped on a full ring ({})",
+                        d.facet.ring_dropped_frames
+                    ));
+                }
+                format!(
+                    "device {} on {}, {} rx channels",
+                    d.device, d.iface, d.rx_channels
+                )
+            }
+            None => String::new(),
+        },
+        ADAPTER_PIPEWIRE => match &p.local_audio {
+            Some(l) => {
+                if watch
+                    .observe(&key("pipe_refills"), l.pipe_refills, now)
+                    .rising
+                {
+                    j.warn(format!(
+                        "the pw-cat pipe ran dry and was refilled ({})",
+                        l.pipe_refills
+                    ));
+                }
+                if watch.observe(&key("exits"), l.exits, now).rising {
+                    j.warn(format!("pw-cat exited and was respawned ({})", l.exits));
+                }
+                format!("pw-cat, {} spawns", l.spawns)
+            }
+            None => String::new(),
+        },
+        _ => String::new(),
+    };
+
+    Link {
+        id: name.clone(),
+        to: name.clone(),
+        kind: link_kind(&p.adapter).to_string(),
+        direction,
+        health: j.health(),
+        problems: j.problems,
+        detail,
+    }
+}
+
+fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link {
+    let mut j = Judge::default();
+    let key = |c: &str| format!("phone/{}/{c}", phone.id);
+    let rx = watch.observe(&key("rx_packets"), phone.rx_packets, now);
+    let tx = watch.observe(&key("tx_packets"), phone.tx_packets, now);
+    if !phone.connected {
+        j.warn(format!("connecting (ICE {})", phone.ice_state));
+    } else if phone.ice_state == "disconnected" {
+        j.warn("ICE disconnected: the session is held for the grace".to_string());
+    }
+    if watch
+        .observe(&key("rx_lost_frames"), phone.rx_lost_frames, now)
+        .rising
+    {
+        j.warn(format!(
+            "audio frames lost on the way from the phone ({})",
+            phone.rx_lost_frames
+        ));
+    }
+    let to = if phone.display.is_empty() {
+        phone.id.clone()
+    } else {
+        phone.display.clone()
+    };
+    Link {
+        id: format!("phone-{}", phone.id),
+        to,
+        kind: ADAPTER_WEBRTC.to_string(),
+        direction: Direction::Both,
+        health: j.health(),
+        problems: j.problems,
+        detail: format!(
+            "{} rx {}/s tx {}/s, mic {}",
+            phone.pair.unwrap_or("no path yet"),
+            rate(rx.per_s),
+            rate(tx.per_s),
+            if phone.mic_active { "on" } else { "off" }
+        ),
+    }
+}
+
+/// A fresh run id: 16 random bytes from the kernel as 32 hex characters (the same source and
+/// form as a phone's id).
+pub fn new_run_id() -> std::io::Result<String> {
+    crate::webrtc_signal::PhoneId::random().map(|id| id.to_string())
+}
+
+/// What the board remembers between reads.
+#[derive(Debug, Default)]
+struct BoardState {
+    watch: StatusWatch,
+    /// The hub's health at the last read (`None` before the first).
+    hub: Option<Health>,
+    /// Each link's health at the last read, by link id (pruned to the links of that read).
+    links: HashMap<String, Health>,
+}
+
+/// The process's `/api/status` source: its run id, the counters' history and the last health of
+/// the hub and of every link (a change is logged once, never per request).
+#[derive(Debug)]
+pub struct StatusBoard {
+    run_id: String,
+    inner: Mutex<BoardState>,
+}
+
+impl StatusBoard {
+    /// A board with a fresh run id. Without `/dev/urandom` (never on a Linux box) the id falls back
+    /// to the start time and pid, with a warning: still unique per start, just not random.
+    pub fn new() -> Self {
+        let run_id = new_run_id().unwrap_or_else(|e| {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            tracing::warn!(error = %e, "status: /dev/urandom unreadable, run_id from the start time");
+            format!("{nanos:x}-{:x}", std::process::id())
+        });
+        Self::with_run_id(run_id)
+    }
+
+    pub fn with_run_id(run_id: String) -> Self {
+        StatusBoard {
+            run_id,
+            inner: Mutex::new(BoardState::default()),
+        }
+    }
+
+    pub fn run_id(&self) -> &str {
+        &self.run_id
+    }
+
+    /// The status of `state` now. The first read logs the hub's health; after that a changed
+    /// health of the hub or of a link is logged once with its problems.
+    pub fn status(&self, state: &HubState, now: Instant) -> HubStatus {
+        let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let b = &mut *guard;
+        let status = hub_status(state, &self.run_id, &mut b.watch, now);
+        match b.hub {
+            None => tracing::info!(
+                health = ?status.health,
+                problems = ?status.problems,
+                links = status.links.len(),
+                "status: hub health"
+            ),
+            Some(last) if last != status.health => tracing::info!(
+                from = ?last,
+                to = ?status.health,
+                problems = ?status.problems,
+                "status: hub health changed"
+            ),
+            Some(_) => {}
+        }
+        b.hub = Some(status.health);
+        for l in &status.links {
+            // A link first seen healthy is not news; one first seen unhealthy is.
+            let last = b.links.get(&l.id).copied().unwrap_or(Health::Ok);
+            if last != l.health {
+                tracing::info!(
+                    link = %l.id,
+                    from = ?last,
+                    to = ?l.health,
+                    problems = ?l.problems,
+                    "status: link health changed"
+                );
+            }
+        }
+        b.links = status
+            .links
+            .iter()
+            .map(|l| (l.id.clone(), l.health))
+            .collect();
+        status
+    }
+}
+
+impl Default for StatusBoard {
+    fn default() -> Self {
+        Self::new()
+    }
+}

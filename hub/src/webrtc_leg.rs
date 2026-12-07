@@ -244,6 +244,14 @@ impl WebrtcShared {
         }
     }
 
+    /// The phones alone, without building the rest of the facet (`/api/status`, intercom#69).
+    pub fn phones(&self) -> Vec<PhoneFacet> {
+        self.phones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     /// The phones bus ring's numbers (the room thread, every tick).
     pub fn publish_bus(&self, underflows: u64, trims: u64, ring: &NetworkFillStats) {
         self.bus_underflows.store(underflows, Ordering::Relaxed);
@@ -262,7 +270,8 @@ impl WebrtcShared {
             .store(ms_to_us(intervals.max_ms()), Ordering::Relaxed);
     }
 
-    fn publish_phones(&self, phones: Vec<PhoneFacet>) {
+    /// Publish the phones (the network task; `/api/status` tests seed it the same way).
+    pub fn publish_phones(&self, phones: Vec<PhoneFacet>) {
         *self.phones.lock().unwrap_or_else(|e| e.into_inner()) = phones;
     }
 

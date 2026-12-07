@@ -31,6 +31,7 @@ use tokio_stream::wrappers::ReceiverStream;
 
 use crate::ndi_video::VideoState;
 use crate::state::HubState;
+use crate::status::{HubStatus, StatusBoard};
 use crate::turn::{ice_servers_json, ice_servers_unavailable_json, TurnError, TurnMinter};
 
 // issue 1345 M3c: the Interkom MJPEG picture. `/interkom.mjpeg` streams `multipart/x-mixed-replace`
@@ -172,6 +173,8 @@ pub struct AppState {
     /// The box's TURN credentials (issue 1453): `/api/ice` for the PWA (and, through the same
     /// minter, the WebRTC leg's own relay).
     pub turn: Arc<TurnMinter>,
+    /// `/api/status` (intercom#69): the run id and the counters' history.
+    pub status: Arc<StatusBoard>,
 }
 
 /// The phone listener's routes: the Leptos UI (`/` = the shell for page `phone`, every UI file at
@@ -187,6 +190,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.svg", get(favicon_svg))
         .route("/api/version", get(version))
         .route("/api/state", get(api_state))
+        .route("/api/status", get(api_status))
         .route("/api/ice", get(api_ice))
         .route("/interkom.mjpeg", get(interkom_mjpeg))
         .route("/interkom.jpg", get(interkom_jpg))
@@ -230,6 +234,14 @@ async fn version() -> Json<serde_json::Value> {
 
 async fn api_state(State(state): State<AppState>) -> Json<Arc<HubState>> {
     Json(state.live.borrow().clone())
+}
+
+/// `GET /api/status` (intercom#69): the hub on the av-rig contract, judged from the latest
+/// snapshot (`crate::status`). `no-store`: every read is the live state.
+async fn api_status(State(state): State<AppState>) -> impl IntoResponse {
+    let snapshot = state.live.borrow().clone();
+    let body: HubStatus = state.status.status(&snapshot, std::time::Instant::now());
+    ([(header::CACHE_CONTROL, "no-store")], Json(body))
 }
 
 /// `GET /api/ice` -- the PWA's ICE servers (issue 1453). ALWAYS 200 (a 4xx/5xx would be a console

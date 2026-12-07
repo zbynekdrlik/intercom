@@ -32,8 +32,39 @@ the M1 core (the VBAN leg + engine + converter). Design: issue 1345 comment "Des
   `cargo test`.
 - **`hub` (`intercom-hub`, bin `intercom-hub`)** — the tokio + axum daemon (the bkshading
   service skeleton): `matrix` (declarative `Matrix::from_toml`), `engine` (the N-1 mixer), `vban_io`
-  (recv/jitter/demux/send), `state` + `http` (`/api/state` + `/ws` + `/api/version`). Its own heavier
+  (recv/jitter/demux/send), `state` + `http` (`/api/state` + `/ws` + `/api/version`), `status`
+  (`/api/status`, below). Its own heavier
   deps (tokio/axum/toml) live only in its manifest, NOT the appliance tree.
+
+## `/api/status` — the hub on the av-rig contract (intercom#69)
+
+dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/av-rig-services.md`):
+`{app: "intercom-hub", version, run_id, health, problems, links}`, built by
+`status::hub_status` from the `/api/state` snapshot (`hub/src/status.rs`; tests
+`hub/tests/api_status_69.rs`). `/api/state` is unchanged (the snapshot's `in_channels` /
+`out_channels` are `#[serde(skip)]`, only for the link direction).
+
+- **Hub health = the hub's own problems only:** lost ticks rising, the mix thread not
+  `SCHED_FIFO`, `memory_locked: false`, Dante-leg refusals rising, a picture `last_error` (`warn`; a
+  receiver merely between connects is fine), the
+  hub's Dante device not running (`bad`). A link's problem stays on its link: a silent cambox is
+  normal between events, so it is `warn` on its link and never colours the hub.
+- **Links:** one per participant that holds a connection (not `adapter = "none"`, not a 0/0
+  unrouted one like `mbc`), `kind` = the adapter (`dlink` -> `dante`, `alsa_hdmi` -> `hdmi`),
+  `direction` from the channels (in only = `up`, out only = `down`, both = `both`); the `phones`
+  participant becomes one `webrtc` link per phone (`phone-<8 hex>`, `to` = its display name). A link
+  is `bad` only when the hub's own end is broken (card absent / a side down, HDMI unresolved or
+  aplay not playing, the Dante device down); silent > `LINK_SILENT_MS` (5 s), a rising counter
+  (underruns, resyncs, tx_dropped, rate/decode rejects, xruns, pipe refills, pw-cat exits, a phone's
+  lost frames) or a connecting phone is `warn`.
+- **"Rising" = rose within `RISE_WINDOW` (60 s)** by the process's own `StatusWatch` (last value,
+  last rise, rate per key; keys of a phone that left are pruned). A counter's FIRST sight is its
+  baseline, so one curl of a long-running hub never warns about an old count; so is a read more
+  than 60 s after the previous one (a rise across that gap may be long over). `detail` carries the
+  peer address and rx/tx rates (`?` until two reads 1 s apart).
+- `run_id` = 32 random hex from `/dev/urandom` per process (a change = the hub restarted). A change
+  of the hub's or a link's health is logged once (`status: hub health changed` / `status: link
+  health changed`); the first read logs `status: hub health`.
 
 ## The cambox wire contract (keep byte-identical — never break it)
 
