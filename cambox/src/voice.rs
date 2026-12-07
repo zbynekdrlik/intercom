@@ -7,7 +7,6 @@ use std::collections::VecDeque;
 use crate::config::Config;
 use crate::gate::{MicAudio, MIC_PACKET_FRAMES};
 use crate::limiter::PeakLimiter;
-use crate::return_queue::BLOCK_FRAMES;
 use crate::wire::SAMPLE_RATE;
 
 /// Samples near full scale are plug/unplug garbage: clipped before the gain multiplies them.
@@ -65,17 +64,21 @@ impl Voice {
     }
 
     /// What the headset plays (interleaved stereo, as long as `returns`): the hub's return audio
-    /// plus the sidetone. The right channel takes the NEXT sidetone sample, as before.
+    /// plus the sidetone. The right channel takes the NEXT sidetone sample, as before; at the end
+    /// of a write, where the next one is not captured yet, it repeats the left one (intercom#55:
+    /// 0 there was a one-sample dip per write).
     pub fn headset(&mut self, returns: &[i16], muted: bool, out: &mut [i16]) {
+        let mut left = 0;
         for (i, (out, &sample)) in out.iter_mut().zip(returns).enumerate() {
             let ret = (sample as f32 * self.headphone_gain) as i32;
             let sidetone = if muted {
                 0
             } else {
                 let mono = if i % 2 == 0 {
-                    self.sidetone.pop_front().unwrap_or(0)
+                    left = self.sidetone.pop_front().unwrap_or(0);
+                    left
                 } else {
-                    self.sidetone.front().copied().unwrap_or(0)
+                    self.sidetone.front().copied().unwrap_or(left)
                 };
                 (mono as f32 * self.sidetone_gain) as i32
             };
@@ -88,6 +91,7 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::gate::ReturnGate;
+    use crate::return_queue::BLOCK_FRAMES;
     use std::time::Instant;
 
     fn config(extra: &str) -> Config {

@@ -49,7 +49,8 @@ pub struct Config {
     #[serde(default = "default_limiter_threshold")]
     pub limiter_threshold: f32,
     /// The playback lead held before each write, in frames at 48 kHz (intercom#55): what covers
-    /// the audio thread waking late. The sidetone is about this plus 330 frames (7 ms).
+    /// the audio thread waking late. The sidetone is about this plus 205 frames (4.3 ms: one
+    /// 128-frame write, the 1 ms capture packet and the resampler's look-ahead).
     #[serde(default = "default_playback_lead_frames")]
     pub playback_lead_frames: i64,
 }

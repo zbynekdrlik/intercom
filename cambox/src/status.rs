@@ -76,8 +76,8 @@ pub struct CardView {
     /// Writes the card took only part of (the rest was written right after).
     pub short_writes: u64,
     /// The playback lead held just before each write (`snd_pcm_delay`, the ring and the USB
-    /// URBs): the config's `playback_lead_frames`. The sidetone plays this plus one block after it
-    /// was captured.
+    /// URBs): the config's `playback_lead_frames`. The sidetone plays this plus one 128-frame
+    /// write (a card period, intercom#55) plus the 1 ms capture packet after it was captured.
     pub playback_lead_target_frames: i64,
     /// Silence put in front of a block because the playback was not playing (a start, an underrun).
     pub playback_lead_primes: u64,

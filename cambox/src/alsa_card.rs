@@ -9,7 +9,8 @@ use crate::card::{Capture, Card, CardError, Playback, PERIOD_FRAMES, RING_FRAMES
 use crate::playback_stall::{card_index_from_link, CardIdentity, IdentityRead};
 use crate::wire::SAMPLE_RATE;
 
-/// The period: what one read or write moves, and the playback's start threshold.
+/// The period: what one read or write moves, and the playback's start threshold. 128 frames
+/// since intercom#55 (the sidetone): the ring stays 1024, now 8 periods.
 const PERIOD: i64 = PERIOD_FRAMES as i64;
 /// The ring: 1024 frames, about 21 ms.
 const BUFFER: i64 = RING_FRAMES as i64;

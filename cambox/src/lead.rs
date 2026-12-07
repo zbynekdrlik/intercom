@@ -1,8 +1,8 @@
 //! How far ahead of the headset the playback is written (intercom#55, owner 6.12.2026: the
 //! sidetone, the cameraman's own voice in his headphones, must be fast).
 //!
-//! **Why the lead is the sidetone's latency.** The loop reads one capture period and writes one
-//! block. Sample `i` of a block was captured `P - i` frames before the read returned, and it plays
+//! **Why the lead is the sidetone's latency.** The loop reads one capture period and writes it.
+//! Sample `i` of a period was captured `P - i` frames before the read returned, and it plays
 //! `D - P + i` frames after the write, where `D` is `snd_pcm_delay` right after the write. So EVERY
 //! sample's sidetone latency is `D` plus the time between the read and the write plus the capture's
 //! USB transport (at most one 1 ms packet: snd-usb-audio makes capture URBs at most 1 ms,
@@ -21,9 +21,9 @@
 //! arrive). [`PlaybackLead`] steers the 1 s mean of those troughs to [`LEAD_MARGIN_FRAMES`] by the
 //! RATIO of [`OutputResampler`], the hub's own resampler
 //! (`intercom_audio::asrc`, issue 1461: a crossing between two clocks is a resampler, never a
-//! dropped or repeated frame). A write is then 255, 256 or 257 frames because the ratio says so.
-//! A stream that is not playing (just opened, or prepared again after an underrun: `D` = 0) gets
-//! the margin as silence in front of the block. At ratio 1 the resampler is the identity, 16 frames
+//! dropped or repeated frame). A 128-frame write is then 127, 128 or 129 frames because the ratio
+//! says so. A stream that is not playing (just opened, or prepared again after an underrun: `D` = 0) gets
+//! the margin as silence in front of the write. At ratio 1 the resampler is the identity, 16 frames
 //! (0.33 ms, [`asrc::ASRC_LOOKAHEAD`]) late.
 //!
 //! The margin covers the audio thread waking late. It is the config's `playback_lead_frames`
@@ -31,9 +31,11 @@
 //! [`LEAD_MARGIN_MIN_FRAMES`]..=[`LEAD_MARGIN_MAX_FRAMES`]). 1.9.45 held 128 (2.7 ms) with the
 //! thread at SCHED_OTHER nice 10, and cam7 underran 0..50 times per 10 s (7.12.2026): a held lead
 //! needs a real-time writer ([`crate::audio_sched`]) AND a margin above the wake-ups that remain.
-//! After the write `D` = margin + one block = 512 frames = 10.7 ms; with the 1 ms capture packet
-//! and the 16-frame look-ahead the sidetone is about 12 ms before the converters
-//! (`tests/sidetone_bench.rs`, simulated; the ADC and DAC add about 1 ms).
+//! A write is one card period, [`PERIOD_FRAMES`] = 128 (half a block, intercom#55: the sidetone
+//! must stay under 10 ms). After the write `D` = margin + one period = 384 frames = 8 ms; with the
+//! 1 ms capture packet and the 16-frame look-ahead the sidetone is about 9.6 ms before the
+//! converters (`tests/sidetone_bench.rs`, simulated; the ADC and DAC add about 1 ms). With
+//! 256-frame writes it was 512 frames after the write, 12.3 ms (cam7 1.9.46: 519..551).
 
 use intercom_audio::asrc::{self, ReadPoint, ASRC_HISTORY, ASRC_LOOKAHEAD};
 
@@ -47,9 +49,10 @@ pub const LEAD_MARGIN_FRAMES: i64 = 256;
 /// The smallest `playback_lead_frames` the config takes (1.3 ms).
 pub const LEAD_MARGIN_MIN_FRAMES: i64 = 64;
 /// The largest `playback_lead_frames` the config takes (16 ms): the 1024-frame ring minus one
-/// 256-frame block written on top, so the held lead plus a write always fits the ring and the
-/// controller never sits at a limit (review of the underrun fix). cam7 read up to 768 with an
-/// unheld lead; only the default 256 is benched and measured.
+/// 256-frame block (two writes of 128 since intercom#55's sidetone cut, so it leaves room), so the
+/// held lead plus a write always fits the ring and the controller never sits at a limit (review of
+/// the underrun fix). cam7 read up to 768 with an unheld lead; only the default 256 is benched and
+/// measured.
 pub const LEAD_MARGIN_MAX_FRAMES: i64 = 768;
 /// `snd_pcm_delay` on a USB card counts the played frames in whole 1 ms USB frames
 /// (`snd_usb_pcm_delay`), so a reading is 0..47 frames high, 23.5 on average: the 1 s mean of the
