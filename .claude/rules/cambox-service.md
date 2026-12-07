@@ -43,16 +43,33 @@ value with it first.
   no_feed after 12 s, starved < 99 %. `healthy` is NOT changed by them (camera-box's contract).
 - **The playback lead (intercom#55, `lead.rs`).** Sidetone latency = `snd_pcm_delay` after the
   write + the 1 ms capture packet (the capture period cancels out). `PlaybackLead` is a PI
-  controller on the 1 s mean of the pre-write delay (goal 128 + 23.5: the USB estimate counts played
-  frames per 1 ms USB frame, so a reading is 0..47 high) whose output is the RATIO of
+  controller on the 1 s mean of the pre-write delay (goal margin + 23.5: the USB estimate counts
+  played frames per 1 ms USB frame, so a reading is 0..47 high) whose output is the RATIO of
   `OutputResampler` (the hub's `asrc`, issue 1461: never a dropped or repeated frame); a stopped
-  stream is primed with 128 frames of silence. The min-of-8 + integral variant wandered to -120 ppm
+  stream is primed with the margin of silence. The margin is config `playback_lead_frames`
+  (default `LEAD_MARGIN_FRAMES` 256, refused outside 64..1024), shown as
+  `card.playback_lead_target_frames`. The min-of-8 + integral variant wandered to -120 ppm
   on the quantized readings (bench), so keep the mean.
   cam7's in-program intercom (same 256/1024 settings) read 256..768, median 576; a capture
   clock slower than the playback's drains an unheld lead into underruns. `cargo test -p intercom-cambox --test
-  sidetone_bench -- --nocapture`: 9.6 ms after (+ ~1 ms converters), 11.7..17 before (a model
-  of the old loop), a late wake-up up to 2.4 ms; +-540 ppm settles in ~30 s, 1.7 ms off meanwhile
-  covered. Fake cards return the margin as their delay, so they are never primed.
+  sidetone_bench -- --nocapture` at 256: 12.3 ms after (+ ~1 ms converters), 11.7..17 before (a
+  model of the old loop, drifting to 31 ms at +30 ppm), a late wake-up up to 5.0 ms covered (2.4 ms
+  at 128); +-540 ppm settles in ~30 s. Fake cards return `LEAD_MARGIN_FRAMES` as their delay, so
+  they are never primed at the default.
+- **A held lead needs a real-time writer (intercom#55, cam7 1.9.45, 7.12.2026).** At 128 frames
+  (2.7 ms) and the `audio` thread SCHED_OTHER nice 10 (`LimitRTPRIO=0`), cam7's `levels 10 s` lines
+  showed 0..50 underruns per 10 s for an hour (most 1..46, consumed 47640..48387 frames/s), each a
+  gap in the headset. Fix, both halves: the thread asks SCHED_FIFO 10 with `SCHED_RESET_ON_FORK`
+  (`audio_sched.rs`; the `vban-rx` thread it starts stays SCHED_OTHER; 10 is under camera-box's
+  capture/emit 90 and painter 40), the unit grants `LimitRTPRIO=10` (pinned in `tests/package.rs`),
+  a refusal is ONE warning naming the grant, and status `audio_thread_sched` shows the real class;
+  AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th block)
+  reproduces the live rate: 186 underruns in 120 s at 128, 0 at 256. The request/read-back is the
+  hub's, moved to `intercom_audio::realtime` (the hub re-exports it from `mix_thread`). No
+  `mlockall`: it needs `LimitMEMLOCK=infinity` and pins every thread stack on the camera. Live
+  check (camera-box installs the unit): `audio_thread_sched` = `SCHED_FIFO 10`, `ps -L -o
+  tid,cls,rtprio,comm -p $(pidof intercom-cambox)` shows `audio` `FF 10` and every other row `TS`,
+  and `levels 10 s` underruns 0 over >= 1 h.
 - **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
   minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides
   about added latency before any install.
