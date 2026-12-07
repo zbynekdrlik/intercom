@@ -340,11 +340,13 @@ def build_model(xml_text):
 
     # intercom#5 cut-over (3.11.2026, FOH turned its VBAN fohabl-strih off): fohabl's points read the
     # Dante device, the same channel/output/gain (its rx order is fohabl-strih's channel order). Done
-    # after the channel counts, so the fohabl leg keeps its 4 channels: a returning stream is
-    # decoded and routed nowhere.
+    # after the channel counts, so foh_dante's counts come from fohabl's points.
     for pt in points:
         if pt["src"] == DANTE_REPLACES:
             pt["src"] = DLINK_PARTICIPANT["name"]
+    # intercom#69 (owner 7.12.2026: nothing leaves FOH over VBAN any more): the routed-nowhere VBAN
+    # leg is dropped, so its permanent "no audio" warn never shows on dcontroller's Map.
+    participants.pop(DANTE_REPLACES, None)
 
     # issue 1461: the fixed target of every ingress resampler leg.
     for p in participants.values():
