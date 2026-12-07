@@ -102,6 +102,10 @@ struct Outcome {
     primes: u64,
     /// The lead's ratio at the end.
     rate_ppm: f64,
+    /// The ratio's mean over the writes after the first 30 s. It wobbles a few ppm from second
+    /// to second on the quantized delay readings (P 6 ppm per frame of the 1 s mean), so the
+    /// value at one instant says little.
+    rate_mean_ppm: f64,
     /// The extremes from the start on (the others leave out the first 30 s).
     start_min: f64,
     start_max: f64,
@@ -175,6 +179,7 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
         ..Outcome::default()
     };
     let mut measured = 0u64;
+    let mut rate_writes = 0u64;
     // The first sample of each period still to be written: its input frame and its capture time.
     let mut pending: VecDeque<(f64, f64)> = VecDeque::new();
     let blocks = (s.seconds * 48_000.0 / write) as u64;
@@ -183,7 +188,14 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
         let now = captured_end + TRANSPORT + s.wake.late(k);
         stream.advance(now);
         let (plan, ratio) = match how {
-            Loop::After => (lead.plan(stream.delay(now)), lead.ratio()),
+            Loop::After => {
+                let plan = lead.plan(stream.delay(now));
+                if now >= 30.0 * 48_000.0 {
+                    out.rate_mean_ppm += lead.rate_ppm();
+                    rate_writes += 1;
+                }
+                (plan, lead.ratio())
+            }
             // The start left this lead: silence in front of the first block.
             Loop::Before { start_lead } if k == 0 => {
                 (LeadPlan::Prime((start_lead - P) as usize), 1.0)
@@ -244,13 +256,14 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
     }
     out.rate_ppm = lead.rate_ppm();
     out.mean /= measured as f64;
+    out.rate_mean_ppm /= rate_writes.max(1) as f64;
     out
 }
 
 fn report(scenario: &str, how: &str, o: &Outcome) {
     println!(
         "SIDETONE {scenario} | {how}: mean {:.1} ms, min {:.1}, max {:.1}, at the end {:.1}; \
-         underruns {}, primes after the start {}, the ratio at the end {:+.1} ppm; \
+         underruns {}, primes after the start {}, the ratio at the end {:+.1} ppm (mean {:+.2}); \
          from the start {:.1}..{:.1} ms",
         ms(o.mean),
         ms(o.min),
@@ -259,6 +272,7 @@ fn report(scenario: &str, how: &str, o: &Outcome) {
         o.underruns,
         o.primes,
         o.rate_ppm,
+        o.rate_mean_ppm,
         ms(o.start_min),
         ms(o.start_max)
     );
@@ -297,7 +311,7 @@ fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_and_never_drift
     // 256-frame block written on top of the lead).
     assert!(ms(after.max) < SIDETONE_TARGET_MS, "{after:?}");
     assert!(
-        after.rate_ppm.abs() < 2.0,
+        after.rate_mean_ppm.abs() < 1.0,
         "equal clocks: the ratio stays near 1: {after:?}"
     );
     // Before (the model of the old loop, printed above): whatever the start left, for good. It
