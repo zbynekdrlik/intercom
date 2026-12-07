@@ -412,6 +412,20 @@ impl Levels {
     /// Set slider `i`. Refuses a value that is not finite or lies outside the slider's range. The
     /// caller holds [`Levels::writer`] when it also saves the file.
     pub fn set(&self, i: usize, db: f32, muted: bool) -> Result<LevelChange> {
+        self.check(i, db)?;
+        let (old_db, old_muted) = self.current(i);
+        self.store(i, db, muted);
+        Ok(LevelChange {
+            old_db,
+            old_muted,
+            db,
+            muted,
+        })
+    }
+
+    /// Would [`Levels::set`] take `db` for slider `i`? (Not finite or outside the range: no.)
+    /// `PUT /api/config` checks every slider before it sets any (intercom#69).
+    pub fn check(&self, i: usize, db: f32) -> Result<()> {
         let spec = self
             .specs
             .get(i)
@@ -424,14 +438,7 @@ impl Levels {
                 spec.max_db
             );
         }
-        let (old_db, old_muted) = self.current(i);
-        self.store(i, db, muted);
-        Ok(LevelChange {
-            old_db,
-            old_muted,
-            db,
-            muted,
-        })
+        Ok(())
     }
 
     /// Every slider's current value.
@@ -595,6 +602,19 @@ impl Levels {
         Ok(format!(
             "# intercom-hub level sliders (intercom#34) and the alive pip (intercom#36); written by the hub on every change.\n{body}"
         ))
+    }
+
+    /// After a change (the caller holds [`Levels::writer`]): write the state file; a failure is
+    /// a warn naming the path and `false` (the value holds until the hub restarts). The one save
+    /// path of every control: the loopback sliders and pip, and `PUT /api/config` (intercom#69).
+    pub fn save_after_change(&self, path: &Path) -> bool {
+        match self.save_file(path) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "levels: the state file write failed; the change holds until the hub restarts");
+                false
+            }
+        }
     }
 
     /// Write the state file atomically: a temp file beside it, fsync, rename over it, fsync the

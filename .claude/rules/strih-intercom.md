@@ -62,9 +62,66 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   baseline, so one curl of a long-running hub never warns about an old count; so is a read more
   than 60 s after the previous one (a rise across that gap may be long over). `detail` carries the
   peer address and rx/tx rates (`?` until two reads 1 s apart).
+- **`to` and `detail` per the agreement with dcontroller (issue comment 7493270161):**
+  - `to` = the participant's optional TOML `map_node` (a name on dcontroller's Map: non-empty, no
+    surrounding spaces, else the load fails), default its name. `fohabl` -> `ABLETON-FOH-dsend`
+    on strih-snv (the converter's `MAP_NODES`, dcontroller's value; the FOH Ableton PC is that
+    Dante device on the Map); `lv1` none. A new value comes from dcontroller, never guessed.
+    `map_node` is `#[serde(skip)]` on `/api/state`.
+  - **The Dante leg = one link per FAR-END Dante device**, `id` `foh_dante/<device>`, `to` = the
+    device's Dante name exactly (from the live RX subscriptions, `DlinkRxFacet.tx_device`, which
+    Dante Controller may have changed; while the hub's device is down, from the declared
+    `[[dlink.subscribe]]`, `DlinkState.declared_tx_devices`; with neither, the one participant link
+    on its `map_node` / name). dlink exposes no TX subscribers and the leg is input only, so every
+    one is `up`. A channel of that device not `connected` warns its link (`rx 4 (GUIDE) from
+    Guide: Tx fail`); the device down stays `bad` on every one and on the hub.
+  - `detail` = the leg's line, then ` · <level> dBFS · <latency> · loss <x>%`, only what the hub
+    measures: the level = `level_dbfs` (the input peak; an output-only leg its `out_level_dbfs`),
+    left out on a Dante link when several devices share the one participant level; the latency =
+    a resampler leg's fixed `target_frames` in ms, or the Dante latency (`latency_ns`); loss = a
+    phone's `rx_lost_frames` over its session. Example: `cam7.lan rx 375/s tx 187/s · -18 dBFS ·
+    16 ms`.
 - `run_id` = 32 random hex from `/dev/urandom` per process (a change = the hub restarted). A change
   of the hub's or a link's health is logged once (`status: hub health changed` / `status: link
   health changed`); the first read logs `status: hub health`.
+
+## `/api/config` + `/api/schema` + `/api/sources` — dcontroller sets the sliders and the pip (intercom#69)
+
+`hub/src/config_api.rs`, merged into the main listener (`:8790`) in `main.rs`; tests
+`hub/tests/config_api_69.rs`. The settings half of the av-rig contract.
+
+- `GET /api/config` = `{levels: {<slider>: {db, muted}}, pip: {enabled}}` (`pip` absent with no
+  listener leg; a stream box reads `{levels: {}}`), `ETag` = a quoted FNV-1a 64 of that JSON (the
+  same values, the same tag, also across restarts), `no-store`.
+- `PUT /api/config`, in this order: the TCP peer (`ConnectInfo`, never `X-Forwarded-For` /
+  `CF-Connecting-IP`) must be a site controller, else 403 (logged once a minute per address,
+  `RefusalLog`); `If-Match` required (428), a list is fine, `*` and weak tags never match;
+  the WHOLE object checked field by field (400 `{"error": "levels.cam3.db -61 is outside -60 ..
+  12 dB"}`, `levels.<x> is not a slider`, `... is missing`, `pip ...`; nothing changes); then
+  under `Levels::writer` the ETag compared (412 + the current `ETag` when stale), every slider set
+  with `Levels::set`, the pip with `set_pip`, the file written with `Levels::save_after_change`:
+  exactly the loopback controls' calls and file, so a PUT persists like a slider move and a
+  loopback move makes a dcontroller tag stale. Answers the applied config + its new `ETag`.
+  Logged at info: `config: PUT applied` with `peer`, `user_agent`, `dcontroller_user`
+  (`X-Dcontroller-User`), `before`, `after` (both JSON).
+- `GET /api/schema` = JSON Schema 2020-12: per slider an object titled with its label, `db` a
+  number (`unit: "dB"`, `minimum` / `maximum` = its range), `muted` a boolean; `pip.enabled` a
+  boolean. `GET /api/sources` = `{"errors": []}`.
+- **The allowlist is a SITE file, never a shipped TOML (the repo is public).** `[hub] site_file`
+  (default `/etc/intercom-hub/site.toml`), written per site by camera-box:
+
+  ```toml
+  [control]
+  controllers = ["10.77.x.y"]   # dcontroller's server(s) at this site, one IP each
+  ```
+
+  Read once at start, one line: `config: site file read, ... N controller(s)` / `no site file` /
+  `site file refused` (error). Missing, unreadable or invalid = NO controller (every PUT 403).
+  Refused: a name, a range, an unknown `[control]` key, and loopback / unspecified addresses (the
+  box's nginx and cloudflared reach the hub FROM loopback, so listing it opens the PUT to the
+  internet). Other tables are ignored (camera-box's). A change needs a hub restart. Under the unit's
+  `ProtectSystem=strict` `/etc` stays readable; the file must be readable by the hub's user (0644).
+- The loopback `:8791` controls are unchanged; `/api/state` is unchanged.
 
 ## The cambox wire contract (keep byte-identical — never break it)
 

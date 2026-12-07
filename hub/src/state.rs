@@ -226,6 +226,11 @@ pub struct DlinkState {
     pub rx_channels: usize,
     #[serde(flatten)]
     pub facet: crate::dlink_leg::DlinkFacet,
+    /// The far-end Dante devices of the declared `[[dlink.subscribe]]`, in order, once each
+    /// (intercom#69: `/api/status` draws them while the device is down and its live RX channels
+    /// are unknown). Not part of `/api/state`.
+    #[serde(skip)]
+    pub declared_tx_devices: Vec<String>,
 }
 
 impl DlinkState {
@@ -236,6 +241,12 @@ impl DlinkState {
             latency: d.latency,
             rx_channels: d.rx.len(),
             facet,
+            declared_tx_devices: d.subscribe.iter().fold(Vec::new(), |mut acc, sub| {
+                if !acc.contains(&sub.tx_device) {
+                    acc.push(sub.tx_device.clone());
+                }
+                acc
+            }),
         }
     }
 }
@@ -304,6 +315,10 @@ pub struct ParticipantState {
     /// The matrix's output channel count (see `in_channels`).
     #[serde(skip)]
     pub out_channels: usize,
+    /// The TOML `map_node` (intercom#69): the `/api/status` link's `to`, else the name. Not part
+    /// of `/api/state`.
+    #[serde(skip)]
+    pub map_node: Option<String>,
 }
 
 /// The whole hub state (the `/api/state` body + each `/ws` push).
@@ -407,6 +422,7 @@ impl HubState {
                     return_addr: None,
                     in_channels: p.in_channels,
                     out_channels: p.out_channels,
+                    map_node: p.map_node.clone(),
                 }
             })
             .collect();

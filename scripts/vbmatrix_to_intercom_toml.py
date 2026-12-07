@@ -184,6 +184,11 @@ TARGET_MS_CAMBOX = "16.0"
 TARGET_MS_PROGRAM = "37.33"
 TARGET_MS_CARD = "42.67"
 
+# intercom#69: the node a participant's /api/status link ends on in dcontroller's Map, when it is
+# not the participant's name (a site fact dcontroller supplies). fohabl.lan is the FOH Ableton PC;
+# on the Map that PC is the Dante device ABLETON-FOH-dsend. lv1 has no Map node (not on Dante).
+MAP_NODES = {"fohabl": "ABLETON-FOH-dsend"}
+
 _TALKBACK_DST_ROLES = ("cambox", "phones")
 
 
@@ -461,6 +466,8 @@ def render(model):
         out.append(f'adapter = "{p["adapter"]}"')
         if "host" in p:
             out.append(f'host = "{p["host"]}"')
+        if p["name"] in MAP_NODES:
+            out.append(f'map_node = "{MAP_NODES[p["name"]]}"')
         if "in_stream" in p:
             out.append(f'in_stream = "{p["in_stream"]}"')
         if "out_stream" in p:

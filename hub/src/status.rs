@@ -76,8 +76,8 @@ pub enum Direction {
 pub struct Link {
     /// Stable within the run: the participant name, or `phone-<8 hex>` for a phone.
     pub id: String,
-    /// The map name at the other end: the participant (`cam7`, `fohabl`, `cutters`) or the
-    /// phone's display name.
+    /// The map name at the other end: the participant's TOML `map_node`, else its name (`cam7`,
+    /// `cutters`); a far-end Dante device's name for the Dante leg; the phone's display name.
     pub to: String,
     /// `vban` / `dante` / `alsa` / `hdmi` / `pipewire` / `webrtc`.
     pub kind: String,
@@ -309,14 +309,18 @@ pub fn hub_status(
         let Some(direction) = link_direction(p) else {
             continue;
         };
-        let link = participant_link(p, direction, watch, now);
-        if p.adapter == ADAPTER_DLINK && p.dlink.as_ref().is_some_and(|d| !d.facet.running) {
-            hub.bad(format!(
-                "the hub's Dante device {} is not running",
-                p.dlink.as_ref().map_or("", |d| d.device.as_str())
-            ));
+        let link = participant_link(p, direction, state.sample_rate, watch, now);
+        if p.adapter == ADAPTER_DLINK {
+            if p.dlink.as_ref().is_some_and(|d| !d.facet.running) {
+                hub.bad(format!(
+                    "the hub's Dante device {} is not running",
+                    p.dlink.as_ref().map_or("", |d| d.device.as_str())
+                ));
+            }
+            links.extend(dante_links(p, link));
+        } else {
+            links.push(link);
         }
-        links.push(link);
     }
     if let Some(w) = &state.webrtc {
         for phone in w.0.phones() {
@@ -335,9 +339,128 @@ pub fn hub_status(
     }
 }
 
+/// A level as the Map's tooltip shows it (`-18 dBFS`).
+fn fmt_dbfs(db: f32) -> String {
+    format!("{db:.0} dBFS")
+}
+
+/// A latency in ms: whole ms when it is one (`37 ms`), else one decimal (`1.5 ms`).
+fn fmt_ms(ms: f64) -> String {
+    if (ms - ms.round()).abs() < 0.05 {
+        format!("{ms:.0} ms")
+    } else {
+        format!("{ms:.1} ms")
+    }
+}
+
+/// The level and latency the hub measures for a leg (intercom#69, agreed with dcontroller: "the
+/// level (dBFS) and the latency or loss when the hub has them"). The level is what arrives from
+/// the peer (the input's peak), or for an output-only leg what the hub sends it; `with_level` is
+/// false where one participant level would be passed off as one device's (a Dante leg fed by
+/// several devices). The latency is the leg's fixed receive buffer (a resampler leg's target), or
+/// the Dante latency the hub's device plays out at. Nothing the hub does not measure.
+fn level_latency(p: &ParticipantState, sample_rate: u32, with_level: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    if with_level {
+        let level = if p.in_channels > 0 {
+            Some(p.level_dbfs)
+        } else {
+            p.out_level_dbfs
+        };
+        if let Some(db) = level.filter(|d| d.is_finite()) {
+            out.push(fmt_dbfs(db));
+        }
+    }
+    let latency_ms = match (&p.dlink, &p.jitter) {
+        (Some(d), _) => d.latency.map(|l| l.latency_ns as f64 / 1e6),
+        (None, Some(j)) if sample_rate > 0 => {
+            Some(j.target_frames as f64 * 1000.0 / f64::from(sample_rate))
+        }
+        _ => None,
+    };
+    if let Some(ms) = latency_ms {
+        out.push(fmt_ms(ms));
+    }
+    out
+}
+
+/// `detail` = the leg's own line, then its level / latency / loss, joined by ` · `.
+fn join_detail(head: String, extras: Vec<String>) -> String {
+    std::iter::once(head)
+        .filter(|h| !h.is_empty())
+        .chain(extras)
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// The Dante leg as map edges (intercom#69, agreed with dcontroller): one link per FAR-END Dante
+/// device, `to` = that device's Dante name exactly as Dante shows it, so the edge ends on the
+/// device's node on the Map. The devices come from the hub's live RX subscriptions (what Dante
+/// Controller set, which wins over the TOML); while the device is down (no live channels) from
+/// the declared `[[dlink.subscribe]]`; with neither, the one participant link stays (`to` = its
+/// `map_node` or name). Each device's link carries the participant's own judgement (the hub's
+/// device down = `bad`, a full ring) plus its channels' subscription state. dlink lists no TX
+/// subscribers, and the leg is an input only (`Matrix::from_toml`), so every link is `up`.
+fn dante_links(p: &ParticipantState, base: Link) -> Vec<Link> {
+    let Some(d) = &p.dlink else {
+        return vec![base];
+    };
+    let mut devices: Vec<&str> = Vec::new();
+    for row in &d.facet.rx {
+        if let Some(dev) = row.tx_device.as_deref().filter(|s| !s.is_empty()) {
+            if !devices.contains(&dev) {
+                devices.push(dev);
+            }
+        }
+    }
+    let live = !devices.is_empty();
+    if !live {
+        devices = d.declared_tx_devices.iter().map(String::as_str).collect();
+    }
+    if devices.is_empty() {
+        return vec![base];
+    }
+    let single = devices.len() == 1;
+    devices
+        .into_iter()
+        .map(|dev| {
+            let mut link = base.clone();
+            link.id = format!("{}/{dev}", p.name);
+            link.to = dev.to_string();
+            let rows: Vec<_> = d
+                .facet
+                .rx
+                .iter()
+                .filter(|r| r.tx_device.as_deref() == Some(dev))
+                .collect();
+            for r in &rows {
+                if r.state != Some("connected") {
+                    link.health = link.health.max(Health::Warn);
+                    link.problems.push(format!(
+                        "rx {} ({}) from {}: {}",
+                        r.rx,
+                        r.name,
+                        r.tx_channel.as_deref().unwrap_or("?"),
+                        r.status.or(r.state).unwrap_or("not subscribed")
+                    ));
+                }
+            }
+            let head = if live {
+                let chans: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+                format!("{} -> device {} on {}", chans.join(", "), d.device, d.iface)
+            } else {
+                format!("declared -> device {} on {}", d.device, d.iface)
+            };
+            link.detail = join_detail(head, level_latency(p, 0, single));
+            link
+        })
+        .collect()
+}
+
 fn participant_link(
     p: &ParticipantState,
     direction: Direction,
+    sample_rate: u32,
     watch: &mut StatusWatch,
     now: Instant,
 ) -> Link {
@@ -490,12 +613,12 @@ fn participant_link(
 
     Link {
         id: name.clone(),
-        to: name.clone(),
+        to: p.map_node.clone().unwrap_or_else(|| name.clone()),
         kind: link_kind(&p.adapter).to_string(),
         direction,
         health: j.health(),
         problems: j.problems,
-        detail,
+        detail: join_detail(detail, level_latency(p, sample_rate, true)),
     }
 }
 
@@ -530,14 +653,29 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
         direction: Direction::Both,
         health: j.health(),
         problems: j.problems,
-        detail: format!(
-            "{} rx {}/s tx {}/s, mic {}",
-            phone.pair.unwrap_or("no path yet"),
-            rate(rx.per_s),
-            rate(tx.per_s),
-            if phone.mic_active { "on" } else { "off" }
+        detail: join_detail(
+            format!(
+                "{} rx {}/s tx {}/s, mic {}",
+                phone.pair.unwrap_or("no path yet"),
+                rate(rx.per_s),
+                rate(tx.per_s),
+                if phone.mic_active { "on" } else { "off" }
+            ),
+            phone_loss(phone).into_iter().collect(),
         ),
     }
+}
+
+/// The share of the phone's audio frames lost on the way to the hub over its session (FEC / PLC
+/// concealed them), `None` before the first frame. One packet carries one 20 ms frame.
+fn phone_loss(phone: &PhoneFacet) -> Option<String> {
+    let total = phone.rx_packets + phone.rx_lost_frames;
+    (total > 0).then(|| {
+        format!(
+            "loss {:.1}%",
+            phone.rx_lost_frames as f64 * 100.0 / total as f64
+        )
+    })
 }
 
 /// A fresh run id: 16 random bytes from the kernel as 32 hex characters (the same source and

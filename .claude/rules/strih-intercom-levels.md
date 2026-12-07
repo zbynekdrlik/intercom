@@ -1,6 +1,7 @@
 ---
 paths:
   - "hub/src/levels.rs"
+  - "hub/src/config_api.rs"
   - "hub/src/levels_http.rs"
   - "hub/src/engine.rs"
   - "hub/src/http_serve.rs"
@@ -108,6 +109,14 @@ comment 7038129667.
   sliders) and per participant with outputs `out_level_dbfs` (the max of `OutputBlock::peak_abs`
   over the status second, on the hub-mix thread, into a vector allocated once). No existing field
   changed.
+
+## dcontroller's `/api/config` (intercom#69)
+
+The same sliders and pip are also set from dcontroller's Map through `PUT /api/config` on the main
+listener, allowed only from the site file's `[control] controllers` (`.claude/rules/strih-intercom.md`,
+the `/api/config` section). It goes through `Levels::check` / `Levels::set` / `set_pip` and
+`Levels::save_after_change` under the same writer lock and into the same `levels_file`: one set
+path, never a second. A change from either side changes the config's ETag.
 
 ## The state file
 

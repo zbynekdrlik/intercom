@@ -171,13 +171,14 @@ fn rising_underruns_warn_the_link_and_rates_show_in_the_detail() {
     s.participants[0].rx_packets = 1000;
     s.participants[0].tx_packets = 500;
     let st = hub_status(&s, "r", &mut w, t0);
-    assert_eq!(link(&st, "cam7").detail, "cam7.lan rx ?/s tx ?/s");
+    // The agreed detail (dcontroller): the leg's line, then the level it hears (healthy() = 0 dBFS).
+    assert_eq!(link(&st, "cam7").detail, "cam7.lan rx ?/s tx ?/s · 0 dBFS");
     s.participants[0].rx_packets = 1375;
     s.participants[0].tx_packets = 687;
     s.participants[0].underruns = 2;
     let st = hub_status(&s, "r", &mut w, t0 + Duration::from_secs(1));
     let cam = link(&st, "cam7");
-    assert_eq!(cam.detail, "cam7.lan rx 375/s tx 187/s");
+    assert_eq!(cam.detail, "cam7.lan rx 375/s tx 187/s · 0 dBFS");
     assert_eq!(cam.health, Health::Warn);
     assert_eq!(cam.problems, ["dropouts: underruns rising (2)"]);
     assert_eq!(st.health, Health::Ok);
@@ -190,12 +191,16 @@ fn the_dante_device_down_makes_the_hub_bad() {
     s.mix_thread_sched = Some("SCHED_FIFO 10".to_string());
     s.memory_locked = Some(true);
     let st = status(&s);
-    let dante = link(&st, "foh_dante");
-    assert_eq!(
-        (dante.kind.as_str(), dante.direction),
-        ("dante", Direction::Up)
-    );
-    assert_eq!(dante.health, Health::Bad);
+    // intercom#69 agreement: one link per far-end Dante device; with the device down (no live RX
+    // channels) the devices of the declared [[dlink.subscribe]].
+    for dev in ["master-asio-dante", "band-asio-dante"] {
+        let dante = link(&st, &format!("foh_dante/{dev}"));
+        assert_eq!(
+            (dante.kind.as_str(), dante.direction, dante.to.as_str()),
+            ("dante", Direction::Up, dev)
+        );
+        assert_eq!(dante.health, Health::Bad);
+    }
     assert_eq!(st.health, Health::Bad);
     assert!(
         st.problems
@@ -220,8 +225,12 @@ fn the_dante_device_down_makes_the_hub_bad() {
         ("fohabl", "vban", Direction::Up),
         ("lv1", "vban", Direction::Up),
         ("cutters", "alsa", Direction::Both),
-        ("foh_dante", "dante", Direction::Up),
+        ("foh_dante/master-asio-dante", "dante", Direction::Up),
+        ("foh_dante/band-asio-dante", "dante", Direction::Up),
     ]);
+    // fohabl ends on its Map node (the TOML's map_node), lv1 on its own name.
+    assert_eq!(link(&st, "fohabl").to, "ABLETON-FOH-dsend");
+    assert_eq!(link(&st, "lv1").to, "lv1");
     assert_eq!(edges, want);
     // The card never seen on the box: the card leg is bad.
     let cutters = link(&st, "cutters");
@@ -580,7 +589,7 @@ fn the_hubs_own_device_ends_are_bad_on_their_link() {
     let l = link(&st, "cam7");
     assert_eq!((l.kind.as_str(), l.health), ("alsa", Health::Bad));
     assert_eq!(l.problems, ["capture: card busy"]);
-    assert_eq!(l.detail, "card M4 (hw:CARD=M4,DEV=0)");
+    assert_eq!(l.detail, "card M4 (hw:CARD=M4,DEV=0) · 0 dBFS");
 
     // An HDMI connector that does not resolve.
     let mut s = healthy();
@@ -610,4 +619,262 @@ fn the_hubs_own_device_ends_are_bad_on_their_link() {
     let l = link(&st, "cam7");
     assert_eq!((l.kind.as_str(), l.health), ("pipewire", Health::Warn));
     assert!(l.problems[0].contains("ran dry"), "{:?}", l.problems);
+}
+
+// --- intercom#69 line A: the Dante links, map_node, the level / latency / loss detail ---
+
+fn rx_row(
+    rx: usize,
+    name: &str,
+    tx_channel: &str,
+    tx_device: &str,
+    state: &'static str,
+) -> intercom_hub::dlink_leg::DlinkRxFacet {
+    intercom_hub::dlink_leg::DlinkRxFacet {
+        rx,
+        name: name.to_string(),
+        tx_channel: Some(tx_channel.to_string()),
+        tx_device: Some(tx_device.to_string()),
+        status: Some(if state == "connected" {
+            "Receiving"
+        } else {
+            "Tx fail"
+        }),
+        state: Some(state),
+        flow: Some(1),
+        packets: 10,
+        written: 10,
+    }
+}
+
+/// strih-snv's matrix with the Dante device up and Dante Controller's live subscriptions.
+fn snv_running(rows: Vec<intercom_hub::dlink_leg::DlinkRxFacet>) -> HubState {
+    let m = Matrix::from_toml(include_str!("../../intercom.strih-snv.toml")).unwrap();
+    let mut s = HubState::snapshot(&m, "v", &[]);
+    s.mix_thread_sched = Some("SCHED_FIFO 10".to_string());
+    s.memory_locked = Some(true);
+    let p = s
+        .participants
+        .iter_mut()
+        .find(|p| p.adapter == "dlink")
+        .unwrap();
+    let d = p.dlink.as_mut().unwrap();
+    d.facet.running = true;
+    d.facet.rx = rows;
+    p.level_dbfs = -18.4;
+    s
+}
+
+#[test]
+fn the_dante_leg_is_one_link_per_far_end_device_named_as_dante_shows_it() {
+    // The live subscriptions win over the TOML's: Dante Controller moved GUIDE to another device.
+    let s = snv_running(vec![
+        rx_row(
+            1,
+            "REPRO L",
+            "Repro 0db L",
+            "master-asio-dante",
+            "connected",
+        ),
+        rx_row(
+            2,
+            "REPRO R",
+            "Repro 0db R",
+            "master-asio-dante",
+            "connected",
+        ),
+        rx_row(
+            3,
+            "CLICK 3doba",
+            "Click 3doba",
+            "band-asio-dante",
+            "connected",
+        ),
+        rx_row(4, "GUIDE", "Guide", "foh-abl-yamaha-accelerator", "error"),
+    ]);
+    let st = status(&s);
+    let dante: Vec<(&str, &str)> = st
+        .links
+        .iter()
+        .filter(|l| l.kind == "dante")
+        .map(|l| (l.id.as_str(), l.to.as_str()))
+        .collect();
+    assert_eq!(
+        dante,
+        [
+            ("foh_dante/master-asio-dante", "master-asio-dante"),
+            ("foh_dante/band-asio-dante", "band-asio-dante"),
+            (
+                "foh_dante/foh-abl-yamaha-accelerator",
+                "foh-abl-yamaha-accelerator"
+            ),
+        ],
+        "never the participant name"
+    );
+    assert_eq!(st.health, Health::Ok, "{:?}", st.problems);
+    let master = link(&st, "foh_dante/master-asio-dante");
+    assert_eq!(master.health, Health::Ok);
+    // Several devices feed one participant: its one level is no single device's, so no dBFS;
+    // the latency is the Dante latency the device plays out at.
+    assert!(
+        master
+            .detail
+            .starts_with("REPRO L, REPRO R -> device strih-snv-intercom on enp7s0.70 · "),
+        "{}",
+        master.detail
+    );
+    assert!(master.detail.ends_with(" ms"), "{}", master.detail);
+    assert!(!master.detail.contains("dBFS"), "{}", master.detail);
+    let guide = link(&st, "foh_dante/foh-abl-yamaha-accelerator");
+    assert_eq!(guide.health, Health::Warn);
+    assert_eq!(guide.problems, ["rx 4 (GUIDE) from Guide: Tx fail"]);
+}
+
+#[test]
+fn one_far_end_device_carries_the_legs_level_and_dante_latency() {
+    let s = snv_running(vec![rx_row(
+        1,
+        "REPRO L",
+        "Repro 0db L",
+        "master-asio-dante",
+        "connected",
+    )]);
+    let latency_ms = s
+        .participants
+        .iter()
+        .find(|p| p.adapter == "dlink")
+        .and_then(|p| p.dlink.as_ref())
+        .and_then(|d| d.latency)
+        .unwrap()
+        .latency_ns as f64
+        / 1e6;
+    let st = status(&s);
+    let l = link(&st, "foh_dante/master-asio-dante");
+    let ms = if (latency_ms - latency_ms.round()).abs() < 0.05 {
+        format!("{latency_ms:.0} ms")
+    } else {
+        format!("{latency_ms:.1} ms")
+    };
+    assert_eq!(
+        l.detail,
+        format!("REPRO L -> device strih-snv-intercom on enp7s0.70 · -18 dBFS · {ms}")
+    );
+}
+
+#[test]
+fn a_dante_device_with_no_subscription_keeps_one_link_on_its_map_node() {
+    let toml = include_str!("../../intercom.strih-snv.toml");
+    // No declared subscription and no live one: the participant link stays, `to` = map_node.
+    let mut cut = String::new();
+    let mut skip = false;
+    for line in toml.lines() {
+        if line.starts_with("[[dlink.subscribe]]") {
+            skip = true;
+            continue;
+        }
+        if skip && line.starts_with('[') {
+            skip = false;
+        }
+        if skip {
+            continue;
+        }
+        cut.push_str(line);
+        cut.push('\n');
+        if line == r#"adapter = "dlink""# {
+            cut.push_str("map_node = \"strih-snv-intercom\"\n");
+        }
+    }
+    let m = Matrix::from_toml(&cut).unwrap();
+    let s = HubState::snapshot(&m, "v", &[]);
+    let st = status(&s);
+    let l = link(&st, "foh_dante");
+    assert_eq!(
+        (l.kind.as_str(), l.to.as_str()),
+        ("dante", "strih-snv-intercom")
+    );
+}
+
+#[test]
+fn map_node_sets_the_links_to_and_defaults_to_the_name() {
+    let toml = TOML.replace(
+        "host = \"fohabl.lan\"",
+        "host = \"fohabl.lan\"\nmap_node = \"ABLETON-FOH-dsend\"",
+    );
+    let m = Matrix::from_toml(&toml).unwrap();
+    let live = RuntimeStats {
+        last_rx_age_ms: Some(1),
+        ..Default::default()
+    };
+    let s = HubState::snapshot(&m, "v", &[live.clone(), live, Default::default()]);
+    let st = status(&s);
+    assert_eq!(link(&st, "fohabl").to, "ABLETON-FOH-dsend");
+    assert_eq!(
+        link(&st, "fohabl").id,
+        "fohabl",
+        "the id stays the participant"
+    );
+    assert_eq!(link(&st, "cam7").to, "cam7");
+    // /api/state does not carry it (camera-box reads that unchanged).
+    let v = serde_json::to_value(&s).unwrap();
+    assert!(v["participants"][1].get("map_node").is_none());
+}
+
+#[test]
+fn a_blank_or_padded_map_node_fails_the_load() {
+    for bad in ["\"\"", "\"  \"", "\" cam7\"", "\"cam7 \""] {
+        let toml = TOML.replace(
+            "host = \"fohabl.lan\"",
+            &format!("host = \"fohabl.lan\"\nmap_node = {bad}"),
+        );
+        let e = Matrix::from_toml(&toml).unwrap_err().to_string();
+        assert!(e.contains("fohabl") && e.contains("map_node"), "{bad}: {e}");
+    }
+}
+
+#[test]
+fn the_detail_carries_level_dbfs_the_buffer_latency_and_a_phones_loss() {
+    use intercom_hub::state::JitterFacet;
+    let mut s = healthy();
+    s.participants[0].level_dbfs = -18.2;
+    s.participants[0].jitter = Some(JitterFacet {
+        target_frames: 768,
+        depth_frames: 0,
+        depth_min_frames: 0,
+        rate_ppm: 0.0,
+        rate_fit_ppm: None,
+        asrc_phase_frames: 0.0,
+        resyncs: 0,
+        stalls: 0,
+        primed: true,
+    });
+    let st = status(&s);
+    assert_eq!(
+        link(&st, "cam7").detail,
+        "cam7.lan rx ?/s tx ?/s · -18 dBFS · 16 ms"
+    );
+    // An output-only leg shows what the hub sends it; nothing measured = nothing shown.
+    let mut s = healthy();
+    s.participants[0].in_channels = 0;
+    s.participants[0].out_level_dbfs = Some(-24.0);
+    assert_eq!(
+        status(&s).links[0].detail,
+        "cam7.lan rx ?/s tx ?/s · -24 dBFS"
+    );
+    s.participants[0].out_level_dbfs = None;
+    assert_eq!(status(&s).links[0].detail, "cam7.lan rx ?/s tx ?/s");
+
+    // A phone: its lost frames over its session.
+    let shared = Arc::new(WebrtcShared::new("0.0.0.0:6992".into(), vec![], 16));
+    let mut p = phone("aaaaaaaa", "Jozef", true, "connected");
+    p.rx_packets = 995;
+    p.rx_lost_frames = 5;
+    shared.publish_phones(vec![p]);
+    let mut s = healthy();
+    s.webrtc = Some(WebrtcStateRef(shared));
+    let st = status(&s);
+    assert!(
+        link(&st, "phone-aaaaaaaa").detail.ends_with(" · loss 0.5%"),
+        "{}",
+        link(&st, "phone-aaaaaaaa").detail
+    );
 }
