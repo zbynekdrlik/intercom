@@ -1212,6 +1212,9 @@ event, every outage explained, three events in a row with none hub/network-side.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
   `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
+- **Gotcha (tests):** a pytest loading a script with `@dataclass` through `importlib` must put the
+  module into `sys.modules` before `exec_module` (dataclasses look their module up by name;
+  `AttributeError: 'NoneType' object has no attribute '__dict__'` otherwise).
 - **E2E** (`webrtc.spec.js`, the hub's `hub.log`): a page hidden past its session reports
   `hidden` with its hidden time and `reconnect_of`; an offline page `network`; the killed-hub test
   `hub_unreachable` (a restarted hub knows no claim: no `reconnect_of`).
