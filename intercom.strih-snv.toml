@@ -127,16 +127,6 @@ in_channels = 2
 out_channels = 2
 
 [[participant]]
-name = "fohabl"
-role = "program_ref"
-adapter = "vban"
-host = "fohabl.lan"
-in_stream = "fohabl-strih"
-target_ms = 37.33
-in_channels = 4
-out_channels = 0
-
-[[participant]]
 name = "lv1"
 role = "program_ref"
 adapter = "vban"

@@ -155,7 +155,10 @@ fn the_deployed_matrix_gives_program_feeds_the_larger_target_and_camboxes_the_sm
         }
     }
     assert_eq!(camboxes, 7);
-    assert_eq!(program_feeds, 3, "fohabl, lv1, mbc");
+    assert_eq!(
+        program_feeds, 2,
+        "lv1, mbc (the dead fohabl leg dropped, intercom#69)"
+    );
 }
 
 #[test]

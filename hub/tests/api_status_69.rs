@@ -221,15 +221,14 @@ fn the_dante_device_down_makes_the_hub_bad() {
             .iter()
             .map(|c| (*c, "vban", Direction::Both))
             .collect();
+    // intercom#69: the dead VBAN fohabl leg is no longer shipped (no permanent warn on the Map).
     want.extend([
-        ("fohabl", "vban", Direction::Up),
         ("lv1", "vban", Direction::Up),
         ("cutters", "alsa", Direction::Both),
         ("foh_dante/master-asio-dante", "dante", Direction::Up),
         ("foh_dante/band-asio-dante", "dante", Direction::Up),
     ]);
-    // No shipped map_node: fohabl and lv1 end on their own names.
-    assert_eq!(link(&st, "fohabl").to, "fohabl");
+    // No shipped map_node: lv1 ends on its own name.
     assert_eq!(link(&st, "lv1").to, "lv1");
     assert_eq!(edges, want);
     // The card never seen on the box: the card leg is bad.

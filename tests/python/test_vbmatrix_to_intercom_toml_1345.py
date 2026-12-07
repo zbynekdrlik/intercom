@@ -52,11 +52,11 @@ def test_parity_regenerates_checked_in_toml_byte_for_byte():
     )
 
 
-def test_ten_vban_inputs_seven_vban_outputs():
+def test_nine_vban_inputs_seven_vban_outputs():
     _hub, parts, _points = _model()
     vin = [p for p in parts if p["adapter"] == "vban" and p.get("in_stream")]
     vout = [p for p in parts if p["adapter"] == "vban" and p.get("out_stream")]
-    assert len(vin) == 10, [p["name"] for p in vin]
+    assert len(vin) == 9, [p["name"] for p in vin]
     assert len(vout) == 7, [p["name"] for p in vout]
     assert {p["name"] for p in vout} == _CAMS
 
@@ -89,7 +89,6 @@ def test_model_shape_and_roles():
     for want in (
         "cam1",
         "cam7",
-        "fohabl",
         "lv1",
         "mbc",
         "cutters",
@@ -169,7 +168,7 @@ def test_vasio8_is_not_carried_into_the_hub():
     assert not any(pt["dst"] == "program_out" for pt in points)
     # the program references keep their channel counts from their remaining (cutters / speakers) points
     by_name = {p["name"]: p for p in parts}
-    assert (by_name["fohabl"]["in_channels"], by_name["lv1"]["in_channels"]) == (4, 2)
+    assert by_name["lv1"]["in_channels"] == 2
 
 
 def test_cutters_open_the_minifuse_through_alsa_by_its_card_id_1438():
@@ -284,8 +283,9 @@ def test_the_dlink_device_is_declared_and_carries_fohabl_s_points():
         (4, "speakers", 2, None),
     ]
     assert not [pt for pt in data["point"] if pt["dst"] == "foh_dante"]
-    # The VBAN fohabl leg stays declared (a returning stream is decoded), routed nowhere.
+    # intercom#69: the dead VBAN fohabl leg is not declared at all (no permanent warn on the Map).
     assert not [pt for pt in data["point"] if pt["src"] == "fohabl"]
+    assert "fohabl" not in {p["name"] for p in data["participant"]}
 
 
 def test_a_dlink_subscription_must_name_one_of_the_device_s_rx_channels(monkeypatch):

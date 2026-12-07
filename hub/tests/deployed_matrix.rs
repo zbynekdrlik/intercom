@@ -17,8 +17,8 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     // issue 1439 phase 2: the VB-Matrix grid minus VASIO8 (the old OBS program capture) and its 4 points.
     assert_eq!(
         m.participants.len(),
-        15,
-        "expected 14 participants + the dlink device (intercom#5)"
+        14,
+        "expected 13 participants + the dlink device (intercom#5; the dead VBAN fohabl leg dropped, #69)"
     );
     assert_eq!(
         m.points.len(),
@@ -63,14 +63,14 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
         ]
     );
 
-    // 10 VBAN inputs (cam1..7 + fohabl/lv1/mbc), 7 active VBAN outputs (cam1..7).
+    // 9 VBAN inputs (cam1..7 + lv1/mbc), 7 active VBAN outputs (cam1..7).
     let vban_in = m
         .participants
         .iter()
         .filter(|p| p.adapter == ADAPTER_VBAN && p.in_stream.is_some())
         .count();
     let vban_out = m.vban_outputs().len();
-    assert_eq!(vban_in, 10, "expected 10 VBAN inputs");
+    assert_eq!(vban_in, 9, "expected 9 VBAN inputs");
     assert_eq!(vban_out, 7, "expected 7 active VBAN outputs");
 
     // The mix-minus invariant is upheld structurally (from_toml would have refused a self-route).
@@ -82,12 +82,10 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     // Spot-check the −8 dB FOH program ref into the cutters survived into the resolved matrix. Since
     // the intercom#5 cut-over the FOH feed is the Dante device, which took every fohabl point.
     let fohabl = m.id_of("foh_dante").expect("foh_dante participant");
-    let vban_fohabl = m
-        .id_of("fohabl")
-        .expect("the VBAN fohabl leg stays declared");
+    // intercom#69: the dead VBAN fohabl leg is not declared at all (no permanent warn on the Map).
     assert!(
-        !m.points.iter().any(|pt| pt.src == vban_fohabl),
-        "the VBAN fohabl leg is routed nowhere after the cut-over"
+        m.id_of("fohabl").is_none(),
+        "the dead VBAN fohabl leg is not shipped"
     );
     let cutters = m.id_of("cutters").expect("cutters participant");
     let cams: Vec<usize> = (1..=7)
