@@ -178,14 +178,28 @@ struct OfferBody<'a> {
     display: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     replaces: Option<&'a str>,
+    /// intercom#36: why the page was gone (a reconnect's offer only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    away: Option<&'a crate::phone_away::AwayReport>,
 }
 
 /// `POST /api/phone/offer`'s body: `{sdp, display, replaces?}` (the last CONNECTED id).
 pub fn offer_body(sdp: &str, display: &str, replaces: Option<&str>) -> String {
+    offer_body_with_away(sdp, display, replaces, None)
+}
+
+/// The offer body with the page's away report (intercom#36): `{sdp, display, replaces?, away?}`.
+pub fn offer_body_with_away(
+    sdp: &str,
+    display: &str,
+    replaces: Option<&str>,
+    away: Option<&crate::phone_away::AwayReport>,
+) -> String {
     serde_json::to_string(&OfferBody {
         sdp,
         display,
         replaces,
+        away,
     })
     .expect("strings serialize")
 }

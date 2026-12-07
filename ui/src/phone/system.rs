@@ -373,7 +373,9 @@ impl Phone {
             if my != me.gen() {
                 return;
             }
-            if !resume_keeps(first, second) {
+            if resume_keeps(first, second) {
+                me.away.borrow_mut().end(); // the session lived through it: nothing was lost
+            } else {
                 me.rebuild_after_resume(my);
             }
         });
@@ -383,6 +385,9 @@ impl Phone {
         if my != self.gen() {
             return;
         }
+        self.away
+            .borrow_mut()
+            .lost(js::now(), crate::phone_away::Trigger::ResumeProbe);
         self.set_conn(Conn::Reconnecting, "obnovujem spojenie…");
         self.teardown_session();
         self.start_session();
@@ -396,6 +401,9 @@ impl Phone {
             y.last_tick = now;
             if !js::page_visible() {
                 y.hidden_at = now;
+                drop(y);
+                self.away.borrow_mut().hidden(now);
+                self.store_alive(Some(now));
                 return;
             }
             let away = if y.hidden_at != 0.0 {
@@ -406,6 +414,11 @@ impl Phone {
             y.hidden_at = 0.0;
             away
         };
+        self.away.borrow_mut().visible(now);
+        self.store_alive(None);
+        if !returns_with_probe(away) && self.conn() == Conn::Connected {
+            self.away.borrow_mut().end(); // a short absence the session lived through
+        }
         resume_if_suspended(self.audio_ctx().as_ref());
         self.acquire_wake_lock(); // the browser dropped it when the page was hidden
         if returns_with_probe(away) {
@@ -419,13 +432,15 @@ impl Phone {
     /// ticks.
     fn freeze_tick(self: &Rc<Self>) {
         let now = js::now();
-        let gap = {
+        let (gap, hidden_at) = {
             let mut y = self.y.borrow_mut();
             let gap = now - y.last_tick;
             y.last_tick = now;
-            gap
+            (gap, y.hidden_at)
         };
+        self.store_alive((hidden_at != 0.0).then_some(hidden_at));
         if gap >= RESUME_CHECK_MS && js::page_visible() {
+            self.away.borrow_mut().frozen(now, gap);
             self.confirm_media_or_rebuild();
         }
     }
@@ -482,7 +497,11 @@ impl Phone {
             me.fullscreen_changed()
         });
         let me = self.clone();
-        listen(&window, "online", move |_| me.reconnect_now());
+        listen(&window, "online", move |_| {
+            me.away.borrow_mut().online(js::now());
+            me.reconnect_now()
+        });
+        self.install_away_listeners();
         let me = self.clone();
         listen(&document, "visibilitychange", move |_| {
             me.on_visibility_change()

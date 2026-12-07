@@ -21,10 +21,13 @@
 //! - `mod.rs`: [`Phone`] (the page's state + its signals), the session, the watchdogs, boot;
 //! - `audio.rs`: the meters, the room audio + the autoplay unlock, the alarm, the mic;
 //! - `picture.rs`: the MJPEG picture, fullscreen, the iPhone native player mirror;
+//! - `away.rs`: why the page was gone (intercom#36): the network listeners, the last sign of
+//!   life for a reload;
 //! - `system.rs`: wake lock, Media Session, the hub poll, the version, coming back, the E2E hooks;
 //! - `view.rs`: the components ([`PhonePage`], [`PhoneView`]) and the page's signals.
 
 mod audio;
+mod away;
 mod picture;
 mod system;
 mod view;
@@ -49,10 +52,11 @@ pub use view::{Act, PhonePage, PhoneRefs, PhoneUi, PhoneView};
 
 use crate::js;
 use crate::net;
+use crate::phone_away::{Away, Trigger};
 use crate::phone_logic::{
-    countdown_text, media_check, offer_body, parse_offer_answer, reconnect_delay_ms, relay_forced,
-    usable_ice_servers, Conn, MediaCheck, MediaSeen, ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS,
-    ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS,
+    countdown_text, media_check, offer_body_with_away, parse_offer_answer, reconnect_delay_ms,
+    relay_forced, usable_ice_servers, Conn, MediaCheck, MediaSeen, ANSWER_TIMEOUT_MS,
+    CONNECT_TIMEOUT_MS, ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS,
 };
 
 /// One session's PeerConnection and the handlers it holds (removed at teardown, so a closed
@@ -110,6 +114,8 @@ pub struct Phone {
     a: RefCell<audio::AudioState>,
     p: RefCell<picture::PictureState>,
     y: RefCell<system::SystemState>,
+    /// Why the page was gone (intercom#36): reported with the reconnect's offer.
+    away: RefCell<Away>,
 }
 
 impl Phone {
@@ -123,6 +129,7 @@ impl Phone {
             a: RefCell::new(audio::AudioState::default()),
             p: RefCell::new(picture::PictureState::default()),
             y: RefCell::new(system::SystemState::default()),
+            away: RefCell::new(Away::default()),
         })
     }
 
@@ -142,6 +149,7 @@ impl Phone {
         self.set_mic_ui(crate::phone_logic::Mic::Off);
         self.show_name();
         self.paint_meter(audio::Which::In, crate::phone_logic::SILENCE_DB);
+        self.note_reload(); // a page that comes back after a reload / an iOS kill (intercom#36)
         if js::load(crate::phone_logic::NAME_KEY).is_empty() {
             self.open_name_sheet(); // asked once; the connection does not wait for it
         }
@@ -203,7 +211,7 @@ impl Phone {
                     my == s.gen && !s.media_up
                 };
                 if stale {
-                    me.schedule_reconnect();
+                    me.lose(Trigger::ConnectTimeout);
                 }
             },
             Duration::from_millis(CONNECT_TIMEOUT_MS),
@@ -226,7 +234,7 @@ impl Phone {
     async fn start_native(self: &Rc<Self>, my: u32, ice: Option<JsValue>) {
         let Ok(pc) = RtcPeerConnection::new_with_configuration(&pc_config(ice).unchecked_into())
         else {
-            self.schedule_reconnect();
+            self.lose(Trigger::PcFailed);
             return;
         };
         // ONE sendrecv audio transceiver from the start: the mic goes on its sender later (or at
@@ -270,7 +278,7 @@ impl Phone {
             _handlers: handlers,
         });
         if self.offer(my, &pc, gathered).await.is_err() && my == self.gen() {
-            self.schedule_reconnect();
+            self.lose(Trigger::OfferFailed);
         }
     }
 
@@ -289,10 +297,11 @@ impl Phone {
                 if let Some(t) = ice {
                     t.clear();
                 }
+                self.away.borrow_mut().end(); // back: the episode went with this offer
                 self.on_connected();
             }
             RtcPeerConnectionState::Failed | RtcPeerConnectionState::Closed => {
-                self.schedule_reconnect();
+                self.lose(Trigger::PcFailed);
             }
             RtcPeerConnectionState::Disconnected => {
                 self.set_conn(Conn::Connecting, "sieť sa zasekla…");
@@ -300,7 +309,7 @@ impl Phone {
                 let timer = set_timeout_with_handle(
                     move || {
                         if my == me.gen() {
-                            me.schedule_reconnect();
+                            me.lose(Trigger::IceGrace);
                         }
                     },
                     Duration::from_millis(ICE_GRACE_MS),
@@ -333,8 +342,19 @@ impl Phone {
         }
         let sdp = pc.local_description().map(|d| d.sdp()).unwrap_or_default();
         let replaces = self.s.borrow().last_phone_id.clone();
-        let body = offer_body(&sdp, &self.display_name(), replaces.as_deref());
+        let net_type = away::net_type();
+        let away = self.away.borrow().report(js::now(), net_type.as_deref());
+        let body = offer_body_with_away(
+            &sdp,
+            &self.display_name(),
+            replaces.as_deref(),
+            away.as_ref(),
+        );
         let answer = post_offer(&body).await;
+        if answer.is_err() {
+            // The hub did not take the offer: counted while the page is visible (intercom#36).
+            self.away.borrow_mut().offer_failed(js::page_visible());
+        }
         if my != self.gen() {
             // This session was torn down while the answer was on its way: the hub holds a slot
             // for it, so free it (app.js did so when the teardown landed while it read the body;
@@ -403,6 +423,13 @@ impl Phone {
         }
     }
 
+    /// The page saw its session lost (`trigger`): note it on the away episode (intercom#36), then
+    /// tear down and retry after the backoff.
+    pub fn lose(self: &Rc<Self>, trigger: Trigger) {
+        self.away.borrow_mut().lost(js::now(), trigger);
+        self.schedule_reconnect();
+    }
+
     /// The bar's "ďalší pokus o N s" while a retry is scheduled.
     pub fn render_reconnect_countdown(self: &Rc<Self>) {
         let at = self.s.borrow().reconnect_at;
@@ -424,6 +451,7 @@ impl Phone {
                 return; // an attempt is already in flight
             }
         }
+        self.away.borrow_mut().lost(js::now(), Trigger::PageReturn);
         self.teardown_session();
         self.start_session();
     }
@@ -483,7 +511,7 @@ impl Phone {
                 }
                 MediaCheck::Stalled => {
                     me.set_conn(Conn::Reconnecting, "zvuk sa zastavil…");
-                    me.schedule_reconnect();
+                    me.lose(Trigger::MediaStall);
                 }
             }
         });

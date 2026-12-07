@@ -11,6 +11,8 @@
 //!   with `wasm-bindgen-test` and end to end by `tests/e2e/levels.spec.js`.
 //! - [`phone_logic`]: the phone page's plain logic (texts, backoff, meters, the watchdog's
 //!   decisions), tested on the host.
+//! - [`phone_away`]: the phone page's away episode (why it was gone, sent with a reconnect's
+//!   offer, intercom#36), tested on the host.
 //! - [`phone`]: the phone page (WebRTC session, WebAudio meters, picture, wake lock), tested with
 //!   `wasm-bindgen-test` and end to end by `tests/e2e/phone.spec.js`, `webrtc*.spec.js`,
 //!   `ice.spec.js` and `picture-sw*.spec.js`.
@@ -20,6 +22,7 @@ pub mod levels;
 pub mod logic;
 mod net;
 pub mod phone;
+pub mod phone_away;
 pub mod phone_logic;
 
 use leptos::prelude::*;
