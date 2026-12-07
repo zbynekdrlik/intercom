@@ -20,11 +20,34 @@ pub(super) fn net_type() -> Option<String> {
     js::get(&conn, "type").as_string()
 }
 
+/// The page load's navigation type (`navigate` / `reload` / `back_forward`), when the browser says.
+fn navigation_type() -> Option<String> {
+    let window: JsValue = web_sys::window()?.into();
+    let perf = js::get(&window, "performance");
+    if perf.is_undefined() || perf.is_null() {
+        return None;
+    }
+    let entries = js::call(
+        &perf,
+        "getEntriesByType",
+        &[&JsValue::from_str("navigation")],
+    )
+    .ok()?;
+    let first = js_sys::Reflect::get(&entries, &JsValue::from_f64(0.0)).ok()?;
+    if first.is_undefined() || first.is_null() {
+        return None;
+    }
+    js::get(&first, "type").as_string()
+}
+
 impl Phone {
     /// At boot: a previous page of this phone alive within the reload window opens the episode.
     pub(super) fn note_reload(&self) {
         if let Some((alive_at, hidden)) = parse_alive(&js::load(ALIVE_KEY)) {
-            self.away.borrow_mut().reloaded(js::now(), alive_at, hidden);
+            let nav_reload = navigation_type().as_deref() == Some("reload");
+            self.away
+                .borrow_mut()
+                .reloaded(js::now(), alive_at, hidden, nav_reload);
         }
         self.store_alive(None);
     }
@@ -53,9 +76,16 @@ impl Phone {
         let Ok(target) = conn.dyn_into::<web_sys::EventTarget>() else {
             return;
         };
+        // `change` also fires on rtt / downlink / effectiveType moves: only a TYPE change (Wi-Fi
+        // <-> mobile data) is a network change (review round 1).
         let me = self.clone();
+        let mut last = net_type();
         let change = Closure::<dyn FnMut(web_sys::Event)>::new(move |_e: web_sys::Event| {
-            me.away.borrow_mut().net_change(js::now());
+            let now_type = net_type();
+            if now_type != last {
+                last = now_type;
+                me.away.borrow_mut().net_change(js::now());
+            }
         });
         let _ = target.add_event_listener_with_callback("change", change.as_ref().unchecked_ref());
         change.forget();

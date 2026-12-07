@@ -19,7 +19,7 @@ VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA's own files (`web/`: 
 ## Playbook router
 
 - CI / release / version / local test notes -> `.claude/rules/release-ci.md`
-- hub mix / VBAN / phones' WebRTC leg / egress -> `.claude/rules/strih-intercom.md`, `strih-intercom-hub-mix.md`
+- hub mix / VBAN / phones' WebRTC leg / egress / the per-event phone report (`scripts/phone_report.py`) -> `.claude/rules/strih-intercom.md`, `strih-intercom-hub-mix.md`
 - HDMI audio leg -> `.claude/rules/strih-intercom-hdmi-leg.md`
 - the cutters' level sliders (loopback `:8791`, `[[level]]`, `levels_file`) -> `.claude/rules/strih-intercom-levels.md`
 - the Leptos web UI (`ui/`: the level page + the phone PWA, Trunk -> `ui/dist`, embedded by `hub/build.rs`) -> `.claude/rules/web-ui.md`

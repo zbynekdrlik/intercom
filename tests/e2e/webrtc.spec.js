@@ -521,6 +521,13 @@ test("a page that went offline reports the network on the reconnect", async ({ p
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.waitForTimeout(2000);
+  // ... so the next rebuild (the test's own, which the page does not count as a loss) carries no
+  // report: had the kept return left its hidden episode open, this offer would report "hidden".
+  const started = await sessionsStarted();
+  await page.evaluate(() => scheduleReconnect());
+  await expect.poll(sessionsStarted, { timeout: 10000 }).toBeGreaterThan(started);
+  await expectConnected(page);
+  await page.waitForTimeout(1000);
   expect(hubLines("Kamera N", "webrtc: phone back").length, "nothing was lost: no report").toBe(1);
 
   const outside = [...seen.slice(0, outageFrom), ...seen.slice(outageTo)];

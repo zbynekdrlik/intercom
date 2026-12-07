@@ -351,12 +351,6 @@ impl Phone {
             away.as_ref(),
         );
         let answer = post_offer(&body).await;
-        if answer.is_err() {
-            // The hub did not take the offer: counted while the page is visible (intercom#36).
-            self.away
-                .borrow_mut()
-                .offer_failed(js::now(), js::page_visible());
-        }
         if my != self.gen() {
             // This session was torn down while the answer was on its way: the hub holds a slot
             // for it, so free it (app.js did so when the teardown landed while it read the body;
@@ -366,6 +360,13 @@ impl Phone {
                 leave_hub(&id);
             }
             return Ok(());
+        }
+        if answer.is_err() {
+            // The hub did not take this session's offer: counted while the page is visible
+            // (intercom#36); a torn-down session's answer returned above, never counted.
+            self.away
+                .borrow_mut()
+                .offer_failed(js::now(), js::page_visible());
         }
         let (id, sdp) = parse_offer_answer(&answer?).ok_or(())?;
         self.s.borrow_mut().phone_id = Some(id);

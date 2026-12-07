@@ -149,7 +149,7 @@ fn the_network_wins_over_the_hub() {
 fn a_reload_after_a_hidden_phase_is_hidden_and_marked_reload() {
     let mut a = Away::default();
     // The previous page was hidden at 100 s and seen alive last at 160 s (iOS then killed it).
-    a.reloaded(400_000.0, 160_000.0, Some(100_000.0));
+    a.reloaded(400_000.0, 160_000.0, Some(100_000.0), false);
     let r = a.report(401_000.0, None).unwrap();
     assert_eq!(r.cause, "hidden");
     assert!(r.reload);
@@ -160,7 +160,7 @@ fn a_reload_after_a_hidden_phase_is_hidden_and_marked_reload() {
 #[test]
 fn a_plain_reload_is_reload_from_the_last_sign_of_life() {
     let mut a = Away::default();
-    a.reloaded(10_000.0, 8000.0, None);
+    a.reloaded(10_000.0, 8000.0, None, true);
     let r = a.report(11_000.0, None).unwrap();
     assert_eq!(r.cause, "reload");
     assert!(r.reload);
@@ -170,11 +170,11 @@ fn a_plain_reload_is_reload_from_the_last_sign_of_life() {
 #[test]
 fn an_old_or_future_previous_page_is_a_fresh_join() {
     let mut a = Away::default();
-    a.reloaded(RELOAD_WINDOW_MS + 2.0, 1.0, None);
+    a.reloaded(RELOAD_WINDOW_MS + 2.0, 1.0, None, true);
     assert!(!a.open());
-    a.reloaded(1000.0, 5000.0, None); // a clock that went back: no claim
+    a.reloaded(1000.0, 5000.0, None, true); // a clock that went back: no claim
     assert!(!a.open());
-    a.reloaded(1000.0, 0.0, None);
+    a.reloaded(1000.0, 0.0, None, true);
     assert!(!a.open());
 }
 
@@ -256,4 +256,36 @@ fn every_cause_and_trigger_name_is_one_the_hub_accepts() {
     ] {
         assert!(triggers.contains(&t.as_str()), "{t:?}");
     }
+}
+
+#[test]
+fn a_page_closed_on_purpose_and_opened_again_is_no_comeback() {
+    // Visible when it went, and this load is a plain navigation: a fresh join, nothing to report.
+    let mut a = Away::default();
+    a.reloaded(10_000.0, 8000.0, None, false);
+    assert!(!a.open());
+}
+
+#[test]
+fn a_loss_while_the_page_is_still_hidden_stays_the_hidden_phase() {
+    let mut a = Away::default();
+    a.hidden(0.0);
+    a.lost(20_000.0, Trigger::PcFailed);
+    a.end(); // it reconnected while still hidden
+    a.lost(50_000.0, Trigger::MediaStall); // and lost it again, still hidden
+    let r = a.report(52_000.0, None).unwrap();
+    assert_eq!(r.cause, "hidden");
+    // Counted from this loss: the session was up from its reconnect until then.
+    assert_eq!((r.away_ms, r.hidden_ms), (2000, 2000));
+}
+
+#[test]
+fn a_freeze_on_a_hidden_page_is_not_counted_twice() {
+    let mut a = Away::default();
+    a.hidden(0.0);
+    a.frozen(9000.0, 8000.0);
+    a.visible(10_000.0);
+    a.frozen(20_000.0, 6000.0); // a hidden episode: still the hidden phase's time
+    let r = a.report(21_000.0, None).unwrap();
+    assert_eq!((r.cause, r.frozen_ms, r.hidden_ms), ("hidden", 0, 10_000));
 }

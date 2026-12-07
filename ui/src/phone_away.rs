@@ -167,6 +167,14 @@ impl Away {
         let recent_net = self
             .last_net_change
             .is_some_and(|t| at - t <= NET_RECENT_MS);
+        // A loss while the page is STILL hidden (it reconnected hidden, then lost it again) is
+        // the hidden phase's, never the network's (review round 1). It starts at the loss: the
+        // session was up until then.
+        let start = if self.hidden_at.is_some() {
+            Start::Hidden
+        } else {
+            start
+        };
         self.episode.get_or_insert_with(|| {
             let mut e = Episode::new(at, start);
             if recent_net {
@@ -194,7 +202,15 @@ impl Away {
     }
 
     /// The page froze for `gap` ms while visible (a gap in its own 1 s ticks).
+    /// Ignored on a hidden page or a hidden episode: that time is already `hidden_ms`.
     pub fn frozen(&mut self, now: f64, gap: f64) {
+        let hidden_episode = self
+            .episode
+            .as_ref()
+            .is_some_and(|e| e.start == Start::Hidden);
+        if self.hidden_at.is_some() || hidden_episode {
+            return;
+        }
         let e = self.begin(now - gap, Start::Frozen);
         e.frozen_ms += gap.max(0.0);
     }
@@ -254,9 +270,20 @@ impl Away {
     }
 
     /// A page loaded after a previous page of this phone was alive at `alive_at` (hidden since
-    /// `hidden_since`): a comeback when within [`RELOAD_WINDOW_MS`].
-    pub fn reloaded(&mut self, now: f64, alive_at: f64, hidden_since: Option<f64>) {
+    /// `hidden_since`): a comeback when within [`RELOAD_WINDOW_MS`] AND either the previous page
+    /// was hidden (iOS killed it in the background) or this load is a reload (`nav_reload`, the
+    /// navigation timing's type). A page closed on purpose and opened again is neither.
+    pub fn reloaded(
+        &mut self,
+        now: f64,
+        alive_at: f64,
+        hidden_since: Option<f64>,
+        nav_reload: bool,
+    ) {
         if !(alive_at > 0.0 && now >= alive_at && now - alive_at <= RELOAD_WINDOW_MS) {
+            return;
+        }
+        if hidden_since.is_none() && !nav_reload {
             return;
         }
         let e = match hidden_since {
