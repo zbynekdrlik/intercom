@@ -359,6 +359,7 @@ async fn spawn_hub(turn: TurnMinter) -> String {
         live: rx,
         video: None,
         turn: Arc::new(turn),
+        status: Arc::new(intercom_hub::status::StatusBoard::new()),
     }))
     .await
 }

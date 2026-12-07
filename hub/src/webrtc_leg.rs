@@ -262,7 +262,8 @@ impl WebrtcShared {
             .store(ms_to_us(intervals.max_ms()), Ordering::Relaxed);
     }
 
-    fn publish_phones(&self, phones: Vec<PhoneFacet>) {
+    /// Publish the phones (the network task; `/api/status` tests seed it the same way).
+    pub fn publish_phones(&self, phones: Vec<PhoneFacet>) {
         *self.phones.lock().unwrap_or_else(|e| e.into_inner()) = phones;
     }
 

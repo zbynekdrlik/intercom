@@ -386,6 +386,7 @@ async fn main() -> Result<()> {
         live: live_rx,
         video: video_state,
         turn,
+        status: Arc::new(intercom_hub::status::StatusBoard::new()),
     };
     let listener = tokio::net::TcpListener::bind(http_addr)
         .await

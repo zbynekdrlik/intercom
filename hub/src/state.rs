@@ -297,6 +297,13 @@ pub struct ParticipantState {
     /// sends a VBAN stream to. Set by the daemon after the snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub return_addr: Option<ReturnAddrState>,
+    /// The matrix's input channel count (intercom#69: `/api/status` draws a link's direction from
+    /// it). Not part of `/api/state`, whose fields camera-box reads unchanged.
+    #[serde(skip)]
+    pub in_channels: usize,
+    /// The matrix's output channel count (see `in_channels`).
+    #[serde(skip)]
+    pub out_channels: usize,
 }
 
 /// The whole hub state (the `/api/state` body + each `/ws` push).
@@ -398,6 +405,8 @@ impl HubState {
                         .flatten()
                         .map(|d| DlinkState::new(d, s.dlink.clone().unwrap_or_default())),
                     return_addr: None,
+                    in_channels: p.in_channels,
+                    out_channels: p.out_channels,
                 }
             })
             .collect();
