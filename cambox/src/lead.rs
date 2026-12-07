@@ -26,17 +26,26 @@
 //! the margin as silence in front of the block. At ratio 1 the resampler is the identity, 16 frames
 //! (0.33 ms, [`asrc::ASRC_LOOKAHEAD`]) late.
 //!
-//! The margin covers the audio thread waking late (it runs at nice 10, no real-time priority).
-//! After the write `D` = margin + one block = 384 frames = 8.0 ms; with the 1 ms capture packet
-//! and the 16-frame look-ahead the sidetone is about 9.3..9.6 ms before the converters
+//! The margin covers the audio thread waking late. It is the config's `playback_lead_frames`
+//! (default [`LEAD_MARGIN_FRAMES`], 256 = 5.3 ms, refused outside
+//! [`LEAD_MARGIN_MIN_FRAMES`]..=[`LEAD_MARGIN_MAX_FRAMES`]). 1.9.45 held 128 (2.7 ms) with the
+//! thread at SCHED_OTHER nice 10, and cam7 underran 0..50 times per 10 s (7.12.2026): a held lead
+//! needs a real-time writer ([`crate::audio_sched`]) AND a margin above the wake-ups that remain.
+//! After the write `D` = margin + one block = 512 frames = 10.7 ms; with the 1 ms capture packet
+//! and the 16-frame look-ahead the sidetone is about 12 ms before the converters
 //! (`tests/sidetone_bench.rs`, simulated; the ADC and DAC add about 1 ms).
 
 use intercom_audio::asrc::{self, ReadPoint, ASRC_HISTORY, ASRC_LOOKAHEAD};
 
 use crate::return_queue::BLOCK_FRAMES;
 
-/// The lead kept in the ring and the URBs just before a write: 2.7 ms for the thread to wake late.
-pub const LEAD_MARGIN_FRAMES: i64 = 128;
+/// The default lead kept in the ring and the URBs just before a write (the config's
+/// `playback_lead_frames`): 5.3 ms for the thread to wake late. 128 (2.7 ms) underran on cam7.
+pub const LEAD_MARGIN_FRAMES: i64 = 256;
+/// The smallest `playback_lead_frames` the config takes (1.3 ms).
+pub const LEAD_MARGIN_MIN_FRAMES: i64 = 64;
+/// The largest `playback_lead_frames` the config takes (21.3 ms, the whole 4-period ring).
+pub const LEAD_MARGIN_MAX_FRAMES: i64 = 1024;
 /// `snd_pcm_delay` on a USB card counts the played frames in whole 1 ms USB frames
 /// (`snd_usb_pcm_delay`), so a reading is 0..47 frames high, 23.5 on average: the 1 s mean of the
 /// readings is steered to the margin plus that.
@@ -66,15 +75,39 @@ pub enum LeadPlan {
 }
 
 /// A PI controller on the 1 s mean of the pre-write `snd_pcm_delay`; its output is the ratio.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PlaybackLead {
+    /// The lead held before each write, in frames.
+    margin: i64,
     sum: f64,
     count: u32,
     integral_ppm: f64,
     ppm: f64,
 }
 
+impl Default for PlaybackLead {
+    /// The default margin, [`LEAD_MARGIN_FRAMES`].
+    fn default() -> Self {
+        PlaybackLead::new(LEAD_MARGIN_FRAMES)
+    }
+}
+
 impl PlaybackLead {
+    /// Hold `margin` frames before each write (a checked config's `playback_lead_frames`).
+    pub fn new(margin: i64) -> Self {
+        PlaybackLead {
+            margin,
+            sum: 0.0,
+            count: 0,
+            integral_ppm: 0.0,
+            ppm: 0.0,
+        }
+    }
+
+    pub fn margin(&self) -> i64 {
+        self.margin
+    }
+
     /// Forget the readings of this second (a new playback stream). The ratio and its integral
     /// stay: the clocks did not change.
     pub fn restart(&mut self) {
@@ -100,12 +133,12 @@ impl PlaybackLead {
         };
         if delay <= 0 {
             self.restart();
-            return LeadPlan::Prime(LEAD_MARGIN_FRAMES as usize);
+            return LeadPlan::Prime(self.margin as usize);
         }
         self.sum += delay as f64;
         self.count += 1;
         if self.count >= STEER_WRITES {
-            let goal = LEAD_MARGIN_FRAMES as f64 + DELAY_READ_BIAS_FRAMES;
+            let goal = self.margin as f64 + DELAY_READ_BIAS_FRAMES;
             let err = self.sum / f64::from(self.count) - goal;
             self.restart();
             let lim = LEAD_MAX_PPM;
@@ -183,6 +216,13 @@ pub struct OutputResampler {
 
 impl Default for OutputResampler {
     fn default() -> Self {
+        OutputResampler::new(LEAD_MARGIN_FRAMES)
+    }
+}
+
+impl OutputResampler {
+    /// Room for a prime of `margin` frames plus the blocks, so a write never allocates.
+    pub fn new(margin: i64) -> Self {
         // The polyphase table is built here, never on the first real-time write.
         asrc::warm();
         let mut queue = Vec::with_capacity((ASRC_HISTORY + ASRC_LOOKAHEAD + 4 * BLOCK_FRAMES) * 2);
@@ -190,12 +230,10 @@ impl Default for OutputResampler {
         OutputResampler {
             clock: OutputClock::default(),
             queue,
-            out: Vec::with_capacity((LEAD_MARGIN_FRAMES as usize + 4 * BLOCK_FRAMES) * 2),
+            out: Vec::with_capacity((margin.max(0) as usize + 4 * BLOCK_FRAMES) * 2),
         }
     }
-}
 
-impl OutputResampler {
     /// What to write for `block` (interleaved stereo): the silence of `plan`, then every frame the
     /// queue renders at `ratio`. Nothing is allocated once the buffers have their size.
     pub fn frames(&mut self, block: &[i16], plan: LeadPlan, ratio: f64) -> &[i16] {
@@ -224,9 +262,25 @@ mod tests {
         }
     }
 
+    /// The in-file tests below hold the 1.9.45 margin, 128 (their delays are written for it); the
+    /// default and any configured margin take the same code.
+    #[test]
+    fn the_margin_is_the_configured_one_and_256_by_default() {
+        assert_eq!(PlaybackLead::default().margin(), 256);
+        let mut lead = PlaybackLead::new(512);
+        assert_eq!(lead.plan(Some(0)), LeadPlan::Prime(512));
+        // 512 + 23.5 is the goal: exactly there for 5 s leaves the ratio at 1.
+        steer(&mut lead, 535, STEER_WRITES * 5);
+        assert!(lead.rate_ppm().abs() < 6.0, "{}", lead.rate_ppm());
+        let mut lead = PlaybackLead::default();
+        // 128 + 23.5 under the default's goal: the ratio goes down to deepen the lead.
+        steer(&mut lead, 152, STEER_WRITES);
+        assert!(lead.rate_ppm() < -600.0, "{}", lead.rate_ppm());
+    }
+
     #[test]
     fn a_stream_that_is_not_playing_is_primed_with_the_margin() {
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         assert_eq!(lead.plan(Some(0)), LeadPlan::Prime(128));
         assert_eq!(lead.plan(Some(-3)), LeadPlan::Prime(128));
         assert_eq!(lead.plan(None), LeadPlan::Keep);
@@ -234,7 +288,7 @@ mod tests {
 
     #[test]
     fn the_ratio_is_a_pi_controller_on_the_one_second_mean() {
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         // Exactly the goal (the margin plus the reading's half USB frame): ratio 1.
         steer(&mut lead, 152, STEER_WRITES * 5);
         assert!(
@@ -242,7 +296,7 @@ mod tests {
                 < 1e-9,
             "152 is 0.5 over 151.5"
         );
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         // 10.5 frames too deep for one second: P and one second of I.
         steer(&mut lead, 162, STEER_WRITES - 1);
         assert_eq!(lead.rate_ppm(), 0.0, "a whole second first");
@@ -256,7 +310,7 @@ mod tests {
         steer(&mut lead, 1, STEER_WRITES);
         assert!(lead.rate_ppm() < -600.0, "{}", lead.rate_ppm());
         // The mean, not the lowest: one low reading in a second moves it by little.
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         steer(&mut lead, 152, STEER_WRITES - 1);
         steer(&mut lead, 1, 1);
         assert!(lead.rate_ppm().abs() < 3.0, "{}", lead.rate_ppm());
@@ -266,7 +320,7 @@ mod tests {
     /// the integral wound up for the fresh stream.
     #[test]
     fn a_full_ring_does_not_wind_up_the_integral() {
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         steer(&mut lead, 900, STEER_WRITES * 3);
         assert_eq!(lead.rate_ppm(), LEAD_MAX_PPM, "P alone, at the limit");
         lead.restart();
@@ -281,7 +335,7 @@ mod tests {
 
     #[test]
     fn a_restart_starts_the_second_over_and_keeps_the_ratio() {
-        let mut lead = PlaybackLead::default();
+        let mut lead = PlaybackLead::new(128);
         steer(&mut lead, 200, STEER_WRITES);
         let ppm = lead.rate_ppm();
         steer(&mut lead, 900, STEER_WRITES - 1);

@@ -18,13 +18,15 @@ fn the_unit_has_the_agreed_values() {
         "StartLimitIntervalSec=0",
         "TimeoutStopSec=5",
         "Nice=10",
-        "LimitRTPRIO=0",
+        // The audio thread's SCHED_FIFO grant (intercom#55), exactly its priority.
+        "LimitRTPRIO=10",
         "DynamicUser=yes",
         "SupplementaryGroups=audio input",
         "CapabilityBoundingSet=",
     ] {
         assert!(lines.contains(&line), "{line}");
     }
+    assert_eq!(intercom_cambox::audio_sched::AUDIO_RT_PRIORITY, 10);
     let exit = intercom_cambox::service::EXIT_CONFIG;
     assert_eq!(exit, 78);
     let prevent = format!("RestartPreventExitStatus={exit}");

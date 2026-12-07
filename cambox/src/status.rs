@@ -14,7 +14,6 @@ use crate::button_reader::{ButtonShared, ButtonStatus};
 use crate::config::Config;
 use crate::gate::GateState;
 use crate::hub::{active, HubView};
-use crate::lead::LEAD_MARGIN_FRAMES;
 use crate::levels::{self, dbfs, HeadsetWatch, Second, Window};
 use crate::mute::Cause;
 use crate::return_queue::TARGET_FRAMES;
@@ -77,7 +76,8 @@ pub struct CardView {
     /// Writes the card took only part of (the rest was written right after).
     pub short_writes: u64,
     /// The playback lead held just before each write (`snd_pcm_delay`, the ring and the USB
-    /// URBs). The sidetone plays this plus one block after it was captured.
+    /// URBs): the config's `playback_lead_frames`. The sidetone plays this plus one block after it
+    /// was captured.
     pub playback_lead_target_frames: i64,
     /// Silence put in front of a block because the playback was not playing (a start, an underrun).
     pub playback_lead_primes: u64,
@@ -170,6 +170,9 @@ pub struct Status {
     pub mute: MuteStatus,
     pub button: ButtonView,
     pub card: CardView,
+    /// The `audio` thread's scheduling class as `chrt` names it: `SCHED_FIFO 10` (the unit's
+    /// `LimitRTPRIO=10` grant) or `SCHED_OTHER` (refused: late wake-ups can underrun the lead).
+    pub audio_thread_sched: Measured<String>,
     /// The fixed depth of the return queue. It never changes while the service runs.
     pub return_target_frames: usize,
     pub return_target_ms: f64,
@@ -202,6 +205,7 @@ struct Previous {
 pub struct StatusBuilder {
     stream_name: String,
     card: String,
+    playback_lead_frames: i64,
     run_id: String,
     started: Instant,
     started_unix_s: u64,
@@ -254,6 +258,7 @@ impl StatusBuilder {
         StatusBuilder {
             stream_name: config.stream_name.clone(),
             card: config.card.clone(),
+            playback_lead_frames: config.playback_lead_frames,
             run_id: run_id(started_unix_s),
             started: Instant::now(),
             started_unix_s,
@@ -389,7 +394,7 @@ impl StatusBuilder {
             playback_reopens: load(&audio.reopens),
             playback_reopens_refused: load(&audio.reopens_refused),
             short_writes: current.short_writes,
-            playback_lead_target_frames: LEAD_MARGIN_FRAMES,
+            playback_lead_target_frames: self.playback_lead_frames,
             playback_lead_primes: load(&audio.lead_primes),
             playback_lead_rate_ppm: audio.lead_rate_ppm_tenths.load(Ordering::Relaxed) as f64
                 / 10.0,
@@ -464,6 +469,10 @@ impl StatusBuilder {
             mute: MuteStatus { muted, reason },
             button,
             card,
+            audio_thread_sched: Measured::new(
+                shared.audio_sched.get().cloned(),
+                "the audio thread has not started",
+            ),
             return_target_frames: TARGET_FRAMES,
             return_target_ms: TARGET_FRAMES as f64 * 1000.0 / f64::from(SAMPLE_RATE),
             hub,
@@ -619,6 +628,7 @@ mod tests {
             &hub["last_valid_packet_age_ms"],
             &hub["queue_depth_frames"],
             &hub["clock_ppm"],
+            &status["audio_thread_sched"],
         ] {
             assert!(value["value"].is_null(), "{value}");
             let reason = value["reason"].as_str();
@@ -634,6 +644,26 @@ mod tests {
         assert_eq!(status["return_target_ms"], 16.0);
         assert_eq!(status["version"], env!("CARGO_PKG_VERSION"));
         assert!(!status["commit"].as_str().unwrap().is_empty());
+    }
+
+    /// intercom#55: the lead target is the configured one, the audio thread's class is what it
+    /// read back.
+    #[test]
+    fn the_lead_target_and_the_audio_threads_class_are_shown() {
+        let mut f = Fixture::new();
+        assert_eq!(
+            f.build(Instant::now()).card.playback_lead_target_frames,
+            256
+        );
+        f.shared.audio_sched.set("SCHED_FIFO 10".into()).unwrap();
+        let status = serde_json::to_value(f.build(Instant::now())).unwrap();
+        assert_eq!(status["audio_thread_sched"]["value"], "SCHED_FIFO 10");
+        assert!(status["audio_thread_sched"]["reason"].is_null());
+        let text = "stream_name = \"cam7\"\nhub = \"a\"\nstatus_bind = \"127.0.0.1:1\"\n\
+                    playback_lead_frames = 384";
+        let mut builder = StatusBuilder::new(&Config::parse(text).unwrap());
+        let status = builder.build(&f.shared, &f.button, Instant::now());
+        assert_eq!(status.card.playback_lead_target_frames, 384);
     }
 
     #[test]

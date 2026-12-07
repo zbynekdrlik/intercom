@@ -16,9 +16,13 @@ RestartPreventExitStatus=78
 # A stop normally takes less than a second. After this, systemd sends SIGKILL.
 TimeoutStopSec=5
 
-# Never in the way of the camera program: low priority and no real-time thread.
+# Never in the way of the camera program: low priority. The one exception is the `audio` thread,
+# which asks for SCHED_FIFO 10 for itself only (intercom#55: at nice 10 it woke later than the
+# playback lead and the headset dropped out). 10 is under every real-time thread of the camera
+# program (capture and emit 90, the painter 40). Without this grant it runs SCHED_OTHER and
+# warns once.
 Nice=10
-LimitRTPRIO=0
+LimitRTPRIO=10
 OOMScoreAdjust=500
 # The CPU set belongs to the box: camera-box's drop-in sets it off the capture core, for example
 #   CPUAffinity=0-2

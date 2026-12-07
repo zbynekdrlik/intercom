@@ -9,9 +9,10 @@
 
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::audio_sched;
 use crate::card::{self, Capture, Card, Playback};
 use crate::config::Config;
 use crate::hub::HubLink;
@@ -84,6 +85,9 @@ pub struct Shared {
     pub mute: Arc<Mute>,
     pub stop: Arc<AtomicBool>,
     pub audio: AudioStats,
+    /// The `audio` thread's real scheduling class (`SCHED_FIFO 10` / `SCHED_OTHER`), set once when
+    /// it starts ([`audio_sched::enter_realtime`]).
+    pub audio_sched: OnceLock<String>,
     run: Mutex<(RunState, Option<String>)>,
 }
 
@@ -94,6 +98,7 @@ impl Shared {
             mute: Arc::default(),
             stop: Arc::default(),
             audio: AudioStats::default(),
+            audio_sched: OnceLock::new(),
             run: Mutex::new((RunState::Waiting, None)),
         }
     }
@@ -126,8 +131,10 @@ pub struct Ports {
     pub hub_port: u16,
 }
 
-/// The audio thread: one run after the other until the stop.
+/// The audio thread: one run after the other until the stop. It first asks for its real-time
+/// class (one warning when refused, never fatal).
 pub fn run<C: Card>(shared: &Shared, config: &Config, ports: Ports, card: &C) {
+    let _ = shared.audio_sched.set(audio_sched::enter_realtime());
     let mut heal = Heal::new();
     let mut logged = None;
     while !shared.stopping() {
@@ -181,8 +188,8 @@ fn run_once<C: Card>(
         stall: stall_detector(&playback),
         heal,
         window: Window::start(shared),
-        lead: PlaybackLead::default(),
-        output: OutputResampler::default(),
+        lead: PlaybackLead::new(config.playback_lead_frames),
+        output: OutputResampler::new(config.playback_lead_frames),
     };
     let result = run.play(capture, playback, || receiver.is_running());
     if let Err(error) = &result {

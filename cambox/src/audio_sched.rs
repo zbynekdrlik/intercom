@@ -1,0 +1,97 @@
+//! The `audio` thread's real-time class (intercom#55, cam7 7.12.2026).
+//!
+//! The playback lead ([`crate::lead`]) is what the card plays while the thread is away: a write
+//! that comes later than the lead lets the card run dry, an audible gap in the headset. On 1.9.45
+//! the thread ran SCHED_OTHER at nice 10 and woke later than its 2.7 ms lead many times a minute
+//! (0..50 underruns per 10 s on cam7). A held lead needs a real-time writer, so the thread asks for
+//! SCHED_FIFO [`AUDIO_RT_PRIORITY`] for itself only, with `SCHED_RESET_ON_FORK` (the `vban-rx`
+//! thread it starts on every run stays SCHED_OTHER). The unit grants it with `LimitRTPRIO=10`.
+//! Refused, the thread logs ONE warning naming that grant and runs on as SCHED_OTHER; the service
+//! never fails over it. The status shows the class the thread really has (`audio_thread_sched`).
+//!
+//! Priority 10 is the hub's `hub-mix` value, and under every real-time thread of the camera
+//! program (camera-box: capture and emit at 90, the painter at 40), so the picture always goes
+//! first. The thread sleeps in the card's reads between blocks, so it never holds a core.
+
+use std::io;
+
+pub use intercom_audio::realtime::SchedClass;
+use intercom_audio::realtime::{current_sched_class, set_realtime_fifo_reset_on_fork};
+
+/// The `audio` thread's SCHED_FIFO priority. The unit's `LimitRTPRIO` must allow it.
+pub const AUDIO_RT_PRIORITY: i32 = 10;
+
+/// Ask for [`AUDIO_RT_PRIORITY`] through `set` and decide what the thread runs as: SCHED_FIFO when
+/// granted, else SCHED_OTHER plus the ONE warning to log, naming the missing unit grant.
+pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
+    match set(AUDIO_RT_PRIORITY) {
+        Ok(()) => (SchedClass::Fifo(AUDIO_RT_PRIORITY), None),
+        Err(e) => (
+            SchedClass::Other,
+            Some(format!(
+                "audio: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the audio thread runs \
+                 SCHED_OTHER, so a late wake-up can let the headset playback run dry (an underrun, \
+                 a gap in the headset); the unit needs LimitRTPRIO={AUDIO_RT_PRIORITY}"
+            )),
+        ),
+    }
+}
+
+/// Run on the `audio` thread once, before its first run: ask, log the outcome once, and return
+/// the class the thread really has, as the status shows it.
+pub fn enter_realtime() -> String {
+    match apply_realtime(set_realtime_fifo_reset_on_fork) {
+        (_, Some(warning)) => tracing::warn!("{warning}"),
+        (_, None) => {
+            tracing::info!("audio: the audio thread runs SCHED_FIFO {AUDIO_RT_PRIORITY}")
+        }
+    }
+    current_sched_class().map_or_else(|e| format!("unknown ({e})"), |class| class.label())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_granted_request_is_fifo_10_and_quiet() {
+        let mut asked = None;
+        let (class, warning) = apply_realtime(|p| {
+            asked = Some(p);
+            Ok(())
+        });
+        assert_eq!(asked, Some(10));
+        assert_eq!(class, SchedClass::Fifo(10));
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_refusal_is_one_warning_naming_the_grant_and_never_fatal() {
+        let (class, warning) = apply_realtime(|_| Err(io::Error::from_raw_os_error(libc::EPERM)));
+        assert_eq!(class, SchedClass::Other);
+        let warning = warning.expect("one warning");
+        assert!(warning.contains("LimitRTPRIO=10"), "{warning}");
+        assert!(warning.contains("SCHED_OTHER"), "{warning}");
+    }
+
+    /// dev1 and CI have `ulimit -r` 0, so this takes the refused path there and the granted one on
+    /// a box with the grant: either way the label is the thread's real class, and a thread the
+    /// audio thread starts afterwards is never real-time.
+    #[test]
+    fn the_status_label_is_the_threads_real_class() {
+        let (label, child) = std::thread::spawn(|| {
+            let label = enter_realtime();
+            let child = std::thread::spawn(|| current_sched_class().unwrap())
+                .join()
+                .unwrap();
+            (label, child)
+        })
+        .join()
+        .unwrap();
+        assert!(
+            label == "SCHED_FIFO 10" || label == "SCHED_OTHER",
+            "{label}"
+        );
+        assert_eq!(child, SchedClass::Other);
+    }
+}

@@ -5,6 +5,7 @@
 
 pub mod alsa_card;
 pub mod audio_loop;
+pub mod audio_sched;
 pub mod button;
 pub mod button_reader;
 pub mod card;
