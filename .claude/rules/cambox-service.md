@@ -47,15 +47,29 @@ value with it first.
   played frames per 1 ms USB frame, so a reading is 0..47 high) whose output is the RATIO of
   `OutputResampler` (the hub's `asrc`, issue 1461: never a dropped or repeated frame); a stopped
   stream is primed with the margin of silence. The margin is config `playback_lead_frames`
-  (default `LEAD_MARGIN_FRAMES` 256, refused outside 64..1024), shown as
+  (default `LEAD_MARGIN_FRAMES` 256, refused outside 64..768), shown as
   `card.playback_lead_target_frames`. The min-of-8 + integral variant wandered to -120 ppm
-  on the quantized readings (bench), so keep the mean.
+  on the quantized readings (bench), so keep the mean. The ratio wobbles +-5 ppm from second to
+  second on those readings (P 6 ppm per frame of the 1 s mean): judge it by its mean, never one
+  instant (the bench's `rate_mean_ppm`).
   cam7's in-program intercom (same 256/1024 settings) read 256..768, median 576; a capture
-  clock slower than the playback's drains an unheld lead into underruns. `cargo test -p intercom-cambox --test
-  sidetone_bench -- --nocapture` at 256: 12.3 ms after (+ ~1 ms converters), 11.7..17 before (a
-  model of the old loop, drifting to 31 ms at +30 ppm), a late wake-up up to 5.0 ms covered (2.4 ms
-  at 128); +-540 ppm settles in ~30 s. Fake cards return `LEAD_MARGIN_FRAMES` as their delay, so
-  they are never primed at the default.
+  clock slower than the playback's drains an unheld lead into underruns.
+- **The card period is half a block (intercom#55 sidetone cut, design 7474313654).**
+  `card::PERIOD_FRAMES` = 128: the ALSA period, the start threshold and each read and write; the
+  ring stays `RING_FRAMES` 1024 (8 periods). `Run::play` reads a 256-frame block in
+  `PERIODS_PER_BLOCK` halves: each half's sidetone (`Voice::sidetone`) goes out with that half's
+  write, the hub's return block is taken once at the first half, the two mic packets leave once
+  the block is read. The network side (return queue, VBAN, mic send) keeps `BLOCK_FRAMES` 256.
+  `STEER_WRITES` follows the write (375 a second). Sidetone = lead + 128 + the 1 ms packet:
+  `sidetone_bench` at 256: 9.6 ms after (+ ~1 ms converters; 12.3 with 256-frame writes, cam7
+  1.9.46 read 519..551 frames after a write), 11.7..17 before (a model of the old loop, drifting to
+  31 ms at +30 ppm), a late wake-up up to 4.8 ms covered; +-540 ppm settles in ~30 s; busy-wake
+  model 0 underruns at 256 (362 at 128). The right channel's NEXT sidetone sample is missing at
+  the end of every write: `headset` repeats the left one (0 there was a one-sample dip per
+  write). Live check after the install: `card.playback_queue_frames` ~384 (the lead + 128),
+  `/proc/asound/card0/pcm0p/sub0/hw_params` period_size 128, buffer_size 1024, `levels 10 s`
+  underruns 0 over >= 1 h. Fake cards pace a read by its length and return `LEAD_MARGIN_FRAMES` as
+  their delay, so they are never primed at the default.
 - **A held lead needs a real-time writer (intercom#55, cam7 1.9.45, 7.12.2026).** At 128 frames
   (2.7 ms) and the `audio` thread SCHED_OTHER nice 10 (`LimitRTPRIO=0`), cam7's `levels 10 s` lines
   showed 0..50 underruns per 10 s for an hour (most 1..46, consumed 47640..48387 frames/s), each a
@@ -63,8 +77,8 @@ value with it first.
   (`audio_sched.rs`; the `vban-rx` thread it starts stays SCHED_OTHER; 10 is under camera-box's
   capture/emit 90 and painter 40), the unit grants `LimitRTPRIO=10` (pinned in `tests/package.rs`),
   a refusal is ONE warning naming the grant, and status `audio_thread_sched` shows the real class;
-  AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th block)
-  is a model tuned to the live range: 186 underruns in 120 s at 128, 0 at 256 (the 0 rests on its
+  AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th write)
+  is a model tuned to the live range: 186 underruns in 120 s at 128 with 256-frame writes (362 with 128-frame writes, which wake twice as often), 0 at 256 (the 0 rests on its
   assumed 4 ms tail, so the live 1 h check decides). Residual: the `HubLink` std mutex has no
   priority inheritance, so a nice-10 holder preempted inside it still delays `audio`. The request/read-back is the
   hub's, moved to `intercom_audio::realtime` (the hub re-exports it from `mix_thread`). No

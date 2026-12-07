@@ -27,5 +27,6 @@ status_bind = "127.0.0.1:8793"
 # limiter_threshold = 0.5
 
 # The headset playback lead held before each write, in frames at 48 kHz (64 to 768). It covers the
-# audio thread waking late; the sidetone (your own voice) is about this plus 330 frames (7 ms).
+# audio thread waking late; the sidetone (your own voice) is about this plus 205 frames (4.3 ms),
+# so about 9.6 ms at the default before the card's converters.
 # playback_lead_frames = 256

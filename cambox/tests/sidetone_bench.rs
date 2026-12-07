@@ -3,13 +3,13 @@
 //! frame counts on simulated time, so every run gives the same numbers:
 //! `cargo test -p intercom-cambox --test sidetone_bench -- --nocapture`.
 //!
-//! **The model.** The capture ends a 256-frame period, its last 1 ms USB packet reaches the
-//! program (snd-usb-audio makes capture URBs at most 1 ms, `sound/usb/endpoint.c`
-//! `data_ep_set_params`), the audio thread wakes some time later and writes one block. The card
-//! plays what was written in order, at its own rate, from the moment the written frames reach the
-//! start threshold (256). `snd_pcm_delay` is what was written minus what was played, the played
-//! part counted in whole 1 ms USB frames as `snd_usb_pcm_delay` does. When everything written was
-//! played, the stream stops (an underrun): the next write fails, the block is lost, the stream is
+//! **The model.** The capture ends a period (128 frames; the old loop 256), its last 1 ms USB
+//! packet reaches the program (snd-usb-audio makes capture URBs at most 1 ms,
+//! `sound/usb/endpoint.c` `data_ep_set_params`), the audio thread wakes some time later and writes
+//! it. The card plays what was written in order, at its own rate, from the moment the written
+//! frames reach the start threshold (one period). `snd_pcm_delay` is what was written minus what
+//! was played, the played part counted in whole 1 ms USB frames as `snd_usb_pcm_delay` does. When everything written was
+//! played, the stream stops (an underrun): the next write fails, its frames are lost, the stream is
 //! prepared again.
 //!
 //! **Before** is the loop without [`PlaybackLead`]: nothing holds the lead, so it keeps what the
@@ -47,11 +47,11 @@ fn ms(frames: f64) -> f64 {
 /// How the thread wakes after the capture's packet arrived, in frames.
 #[derive(Clone, Copy)]
 enum Wake {
-    /// 0 .. this, spread over the blocks.
+    /// 0 .. this, spread over the writes.
     Spread(f64),
-    /// [`Wake::Spread`], plus this much later every 2000 blocks (10.7 s).
+    /// [`Wake::Spread`], plus this much later every 2000 writes (5.3 s of 128-frame writes).
     WithStall(f64, f64),
-    /// [`Wake::Spread`], plus on every 40th block or so a late wake of 0 .. `late` more: a
+    /// [`Wake::Spread`], plus on every 40th write or so a late wake of 0 .. `late` more: a
     /// SCHED_OTHER thread at nice 10 on a busy camera (cam7 1.9.45, 7.12.2026: 0..50 underruns
     /// per 10 s at a 128-frame lead, so wakes later than 2.7 ms again and again).
     Busy(f64, f64),
@@ -316,9 +316,11 @@ fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_and_never_drift
     );
     // Before (the model of the old loop, printed above): whatever the start left, for good. It
     // only shows the comparison; nothing of the old code runs. The 256-frame lead (intercom#55,
-    // 7.12.2026; 128 underran on cam7) sits under cam7's median start (13.0 ms); the old loop's
-    // shallowest start (512, 11.7 ms) was lower, but it drifts (the test below), this does not.
-    assert!(before[0].mean > after.mean, "{:?} vs {after:?}", before[0]);
+    // 7.12.2026; 128 underran on cam7) with 128-frame writes sits under every start the old
+    // loop had (11.7..17 ms), and it does not drift (the test below).
+    for old in &before {
+        assert!(old.min > after.max, "{old:?} vs {after:?}");
+    }
 }
 
 #[test]
@@ -372,12 +374,12 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
     }
 }
 
-/// What the margin covers: the longest late wake-up (once every 10.7 s, on top of the 0..0.5 ms)
+/// What the margin covers: the longest late wake-up (once every 2000 writes, on top of the 0..0.5 ms)
 /// that never drops a block. A longer one drops one block and the lead primes the stream back.
 #[test]
 fn the_margin_covers_a_late_wake_up() {
     let late = |stall_ms: f64| Scenario {
-        name: "a late wake every 10.7 s",
+        name: "a late wake every 2000 writes",
         wake: Wake::WithStall(24.0, stall_ms * 48.0),
         ..STEADY
     };
@@ -392,7 +394,7 @@ fn the_margin_covers_a_late_wake_up() {
     assert!(covered >= 4.0, "{covered}");
     let uncovered = simulate(late(covered + 0.5), Loop::After);
     report(
-        &format!("{:.1} ms late every 10.7 s", covered + 0.5),
+        &format!("{:.1} ms late every 2000 writes", covered + 0.5),
         "after",
         &uncovered,
     );
@@ -409,7 +411,7 @@ fn the_margin_covers_a_late_wake_up() {
 #[test]
 fn a_late_waking_writer_never_underruns_at_the_default_lead() {
     let busy = Scenario {
-        name: "a busy camera: 0..4 ms late on every 40th block",
+        name: "a busy camera: 0..4 ms late on every 40th write",
         wake: Wake::Busy(24.0, 192.0),
         ..STEADY
     };
