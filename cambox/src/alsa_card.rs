@@ -48,7 +48,21 @@ impl AlsaCard {
             sw.set_avail_min(PERIOD)?;
             pcm.sw_params(&sw)?;
         }
-        tracing::info!("ALSA {direction:?}: {name}, {SAMPLE_RATE} Hz, {channels} channels");
+        // What the driver really set: the sidetone rests on the 128-frame period.
+        let (period, buffer) = {
+            let set = pcm.hw_params_current()?;
+            (set.get_period_size()?, set.get_buffer_size()?)
+        };
+        tracing::info!(
+            "ALSA {direction:?}: {name}, {SAMPLE_RATE} Hz, {channels} channels, \
+             period {period} frames (asked {PERIOD}), buffer {buffer} (asked {BUFFER})"
+        );
+        if period != PERIOD || buffer != BUFFER {
+            tracing::warn!(
+                "ALSA {direction:?}: {name} set period {period} / buffer {buffer}, not \
+                 {PERIOD} / {BUFFER}: the sidetone latency differs from the documented one"
+            );
+        }
         Ok(stream)
     }
 }

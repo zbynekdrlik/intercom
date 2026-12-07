@@ -67,7 +67,8 @@ value with it first.
   model 0 underruns at 256 (362 at 128). The right channel's NEXT sidetone sample is missing at
   the end of every write: `headset` repeats the left one (0 there was a one-sample dip per
   write). Live check after the install: `card.playback_queue_frames` ~384 (the lead + 128),
-  `/proc/asound/card0/pcm0p/sub0/hw_params` period_size 128, buffer_size 1024, `levels 10 s`
+  `/proc/asound/card0/pcm0p/sub0/hw_params` period_size 128, buffer_size 1024 (the `ALSA Playback:`
+  journal line prints what the driver set, and warns when it is not 128 / 1024), `levels 10 s`
   underruns 0 over >= 1 h. Fake cards pace a read by its length and return `LEAD_MARGIN_FRAMES` as
   their delay, so they are never primed at the default.
 - **A held lead needs a real-time writer (intercom#55, cam7 1.9.45, 7.12.2026).** At 128 frames

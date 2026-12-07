@@ -106,6 +106,8 @@ struct Outcome {
     /// to second on the quantized delay readings (P 6 ppm per frame of the 1 s mean), so the
     /// value at one instant says little.
     rate_mean_ppm: f64,
+    /// The ratio's largest excursion over the same writes: the wobble stays bounded.
+    rate_max_abs_ppm: f64,
     /// The extremes from the start on (the others leave out the first 30 s).
     start_min: f64,
     start_max: f64,
@@ -192,6 +194,7 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
                 let plan = lead.plan(stream.delay(now));
                 if now >= 30.0 * 48_000.0 {
                     out.rate_mean_ppm += lead.rate_ppm();
+                    out.rate_max_abs_ppm = out.rate_max_abs_ppm.max(lead.rate_ppm().abs());
                     rate_writes += 1;
                 }
                 (plan, lead.ratio())
@@ -314,6 +317,9 @@ fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_and_never_drift
         after.rate_mean_ppm.abs() < 1.0,
         "equal clocks: the ratio stays near 1: {after:?}"
     );
+    // Its wobble on the quantized readings (+-5.7 ppm seen) stays small: an oscillating
+    // controller could average near 0 too.
+    assert!(after.rate_max_abs_ppm < 10.0, "{after:?}");
     // Before (the model of the old loop, printed above): whatever the start left, for good. It
     // only shows the comparison; nothing of the old code runs. The 256-frame lead (intercom#55,
     // 7.12.2026; 128 underran on cam7) with 128-frame writes sits under every start the old

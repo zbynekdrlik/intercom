@@ -36,8 +36,8 @@ pub const RETRY: Duration = Duration::from_secs(2);
 const FULL_RING_FRAMES: i64 = (RING_FRAMES - BLOCK_FRAMES) as i64;
 /// One check of whether the card takes what is written.
 const CHECK_WINDOW: Duration = Duration::from_secs(1);
-/// Reads in a row without samples that end the run.
-const MAX_EMPTY_READS: u32 = 500;
+/// Reads in a row without samples that end the run: 500 blocks (2.7 s), counted in periods.
+const MAX_EMPTY_READS: u32 = 500 * PERIODS_PER_BLOCK as u32;
 /// A run without any captured sample for this long ends too.
 const CAPTURE_WATCH: Duration = Duration::from_secs(10);
 
