@@ -73,7 +73,10 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
     Dante Controller may have changed; while the hub's device is down, from the declared
     `[[dlink.subscribe]]`, `DlinkState.declared_tx_devices`; with neither, the one participant link
     on its `map_node` / name). dlink exposes no TX subscribers and the leg is input only, so every
-    one is `up`. A channel of that device not `connected` warns its link (`rx 4 (GUIDE) from
+    one is `up`. The link ids follow the subscriptions, so they change when Dante Controller moves
+    a subscription to another device (and between the declared and the live set when the device
+    starts). An RX channel subscribed to nothing holds no connection: no link. A channel of that
+    device not `connected` warns its link (`rx 4 (GUIDE) from
     Guide: Tx fail`); the device down stays `bad` on every one and on the hub.
   - `detail` = the leg's line, then ` · <level> dBFS · <latency> · loss <x>%`, only what the hub
     measures: the level = `level_dbfs` (the input peak; an output-only leg its `out_level_dbfs`),
@@ -90,18 +93,26 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
 `hub/src/config_api.rs`, merged into the main listener (`:8790`) in `main.rs`; tests
 `hub/tests/config_api_69.rs`. The settings half of the av-rig contract.
 
-- `GET /api/config` = `{levels: {<slider>: {db, muted}}, pip: {enabled}}` (`pip` absent with no
-  listener leg; a stream box reads `{levels: {}}`), `ETag` = a quoted FNV-1a 64 of that JSON (the
+- `GET /api/config` = `{levels: {<slider>: {db, muted}}, pip: {enabled}}` (`pip` only on a hub
+  with listener legs AND sliders: without sliders the pip has no live switch and no stored value at
+  start, so a PUT would revert at restart; a stream box reads `{levels: {}}`), `ETag` = a quoted FNV-1a 64 of that JSON (the
   same values, the same tag, also across restarts), `no-store`.
 - `PUT /api/config`, in this order: the TCP peer (`ConnectInfo`, never `X-Forwarded-For` /
-  `CF-Connecting-IP`) must be a site controller, else 403 (logged once a minute per address,
-  `RefusalLog`); `If-Match` required (428), a list is fine, `*` and weak tags never match;
+  `CF-Connecting-IP`) must be a site controller AND the request must carry no proxy header
+  (`PROXY_HEADERS`: `Forwarded`, `X-Forwarded-For`, `X-Real-IP`, `Via`, `CF-Connecting-IP`;
+  dcontroller connects directly, so a proxy on a controller's host never relays a PUT), else 403
+  (logged once a minute per address, IPv6 per /64, `RefusalLog`); the body is read only then,
+  at most `MAX_PUT_BYTES` (64 KiB, 413); `If-Match` required (428), a list is fine, `*` and weak tags never match;
   the WHOLE object checked field by field (400 `{"error": "levels.cam3.db -61 is outside -60 ..
   12 dB"}`, `levels.<x> is not a slider`, `... is missing`, `pip ...`; nothing changes); then
   under `Levels::writer` the ETag compared (412 + the current `ETag` when stale), every slider set
   with `Levels::set`, the pip with `set_pip`, the file written with `Levels::save_after_change`:
   exactly the loopback controls' calls and file, so a PUT persists like a slider move and a
-  loopback move makes a dcontroller tag stale. Answers the applied config + its new `ETag`.
+  loopback move makes a dcontroller tag stale (pinned by holding the writer lock in the test). Answers
+  the applied config + its new `ETag` + `X-Intercom-Saved: true|false` (false = the state file
+  write failed; the change holds until the hub restarts). Accepted: a GET reads the atomics
+  without the lock, so one during a PUT may mix both (its ETag matches neither: the next PUT gets
+  a 412 and reads again); a PUT sets the sliders one by one (one mix block may carry half).
   Logged at info: `config: PUT applied` with `peer`, `user_agent`, `dcontroller_user`
   (`X-Dcontroller-User`), `before`, `after` (both JSON).
 - `GET /api/schema` = JSON Schema 2020-12: per slider an object titled with its label, `db` a

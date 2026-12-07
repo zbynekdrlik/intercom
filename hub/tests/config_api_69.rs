@@ -70,10 +70,15 @@ struct Hub {
 /// The main listener (the hub's router + the config routes, as `main.rs` merges them) and the
 /// loopback control listener, both on `http_serve::serve`, sharing one `Levels` and one file.
 async fn hub(controllers: Controllers) -> Hub {
+    hub_with_file(controllers, None).await
+}
+
+/// [`hub`] with the state file at `file` (`None` = a fresh temp file).
+async fn hub_with_file(controllers: Controllers, file: Option<std::path::PathBuf>) -> Hub {
     hub_log();
     let m = Matrix::from_toml(SNV).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let file = dir.path().join("levels.toml");
+    let file = file.unwrap_or_else(|| dir.path().join("levels.toml"));
     let stats = vec![Default::default(); m.participants.len()];
     let (_tx, rx) = tokio::sync::watch::channel(Arc::new(HubState::snapshot(&m, "1.9.50", &stats)));
     std::mem::forget(_tx);
@@ -281,7 +286,9 @@ async fn a_put_applies_live_persists_and_logs_who_before_and_after() {
     let log = log_text();
     let line = log
         .lines()
-        .find(|l| l.contains("config: PUT applied") && l.contains("jozef@example.org"))
+        .find(|l| {
+            l.contains("config: PUT applied") && l.contains(r#""master":{"db":3.0,"muted":true}"#)
+        })
         .unwrap_or_else(|| panic!("no PUT line in {log}"));
     assert!(
         line.contains("dcontroller_user=jozef@example.org"),
@@ -312,16 +319,14 @@ async fn a_peer_not_in_the_site_file_gets_403_whatever_its_headers_say() {
         let r = put(&h, &v, Some(&tag), xff).await;
         assert_eq!(r.status(), 403, "{xff:?}");
         let e: Value = r.json().await.unwrap();
-        assert!(e["error"].as_str().unwrap().contains("controllers"), "{e}");
+        let want = if xff.is_some() {
+            "proxy"
+        } else {
+            "controllers"
+        };
+        assert!(e["error"].as_str().unwrap().contains(want), "{e}");
     }
     assert_eq!(get_config(&h).await.0["levels"]["cam3"]["db"], json!(0.0));
-    // The refusal is logged (once a minute per address).
-    let log = log_text();
-    let refusals = log
-        .lines()
-        .filter(|l| l.contains("PUT refused, the peer is not a controller"))
-        .count();
-    assert!(refusals >= 1, "{log}");
 
     // No site file = no controller = 403 before anything else (no If-Match needed to be refused).
     let h = hub(Controllers::none()).await;
@@ -591,4 +596,243 @@ fn the_main_wiring_loads_the_site_file_and_merges_the_config_routes() {
     let main = include_str!("../src/main.rs");
     assert!(main.contains("Controllers::load_site("));
     assert!(main.contains(".merge(intercom_hub::config_api::config_router(config_api))"));
+}
+
+/// A PUT with its own user header, so its log lines are this test's alone.
+async fn put_as(
+    h: &Hub,
+    user: &str,
+    body: &[u8],
+    if_match: Option<&str>,
+    extra: &[(&str, &str)],
+) -> reqwest::Response {
+    let mut req = reqwest::Client::new()
+        .put(format!("{}/api/config", h.base))
+        .header("user-agent", "dcontroller/0.9.1")
+        .header("x-dcontroller-user", user)
+        .header("content-type", "application/json")
+        .body(body.to_vec());
+    if let Some(t) = if_match {
+        req = req.header("if-match", t);
+    }
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    req.send().await.unwrap()
+}
+
+#[tokio::test]
+async fn a_refusal_is_logged_once_per_address_over_http() {
+    let h = hub(Controllers::none()).await;
+    let (v, tag) = get_config(&h).await;
+    let body = serde_json::to_vec(&v).unwrap();
+    for _ in 0..3 {
+        let r = put_as(&h, "refusal-count@example.org", &body, Some(&tag), &[]).await;
+        assert_eq!(r.status(), 403);
+    }
+    let n = log_text()
+        .lines()
+        .filter(|l| {
+            l.contains("PUT refused, not a direct request")
+                && l.contains("refusal-count@example.org")
+        })
+        .count();
+    assert_eq!(n, 1, "three refusals of one address, one line");
+}
+
+#[tokio::test]
+async fn a_proxied_put_is_refused_even_from_a_controller() {
+    let h = hub(loopback_controller()).await;
+    let (mut v, tag) = get_config(&h).await;
+    v["levels"]["cam3"]["db"] = json!(-6.0);
+    let body = serde_json::to_vec(&v).unwrap();
+    for (k, val) in [
+        ("x-forwarded-for", "10.77.9.50"),
+        ("forwarded", "for=10.77.9.50"),
+        ("via", "1.1 nginx"),
+        ("cf-connecting-ip", "1.2.3.4"),
+        ("x-real-ip", "10.77.9.50"),
+    ] {
+        let r = put_as(&h, "proxied@example.org", &body, Some(&tag), &[(k, val)]).await;
+        assert_eq!(r.status(), 403, "{k}");
+        let e: Value = r.json().await.unwrap();
+        assert!(e["error"].as_str().unwrap().contains(k), "{k}: {e}");
+    }
+    assert_eq!(get_config(&h).await.0["levels"]["cam3"]["db"], json!(0.0));
+    // The same body straight from the controller goes through.
+    let r = put_as(&h, "proxied@example.org", &body, Some(&tag), &[]).await;
+    assert_eq!(r.status(), 200);
+}
+
+#[tokio::test]
+async fn a_body_is_read_only_from_a_controller_and_bounded() {
+    let big = vec![b' '; intercom_hub::config_api::MAX_PUT_BYTES + 1];
+    // A stranger: 403 before the body matters.
+    let h = hub(Controllers::none()).await;
+    let r = put_as(&h, "big@example.org", &big, Some("\"x\""), &[]).await;
+    assert_eq!(r.status(), 403);
+    // A controller: 413.
+    let h = hub(loopback_controller()).await;
+    let tag = get_config(&h).await.1;
+    let r = put_as(&h, "big@example.org", &big, Some(&tag), &[]).await;
+    assert_eq!(r.status(), 413);
+}
+
+#[tokio::test]
+async fn a_failed_state_file_write_is_said_in_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    // A file inside a missing directory: the atomic write cannot create it.
+    let file = dir.path().join("missing").join("levels.toml");
+    let h = hub_with_file(loopback_controller(), Some(file)).await;
+    let (mut v, tag) = get_config(&h).await;
+    v["levels"]["cam3"]["db"] = json!(-6.0);
+    let r = put(&h, &v, Some(&tag), None).await;
+    assert_eq!(r.status(), 200);
+    assert_eq!(r.headers()[intercom_hub::config_api::SAVED_HEADER], "false");
+    // Applied live all the same.
+    assert_eq!(get_config(&h).await.0["levels"]["cam3"]["db"], json!(-6.0));
+    let h = hub(loopback_controller()).await;
+    let (v, tag) = get_config(&h).await;
+    let r = put(&h, &v, Some(&tag), None).await;
+    assert_eq!(r.headers()[intercom_hub::config_api::SAVED_HEADER], "true");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_landing_between_the_get_and_the_put_makes_it_stale_under_the_lock() {
+    let h = hub(loopback_controller()).await;
+    let (mut v, tag) = get_config(&h).await;
+    v["levels"]["cam3"]["db"] = json!(-6.0);
+    // Hold the writer lock (as a loopback change does), start the PUT, change a slider while
+    // still holding it, then release: the PUT's ETag check must run after, under the lock.
+    let levels = h.m.levels.clone();
+    let (held_tx, held_rx) = std::sync::mpsc::channel();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _w = levels.writer();
+        held_tx.send(()).unwrap();
+        go_rx.recv().unwrap();
+        let i = levels.index_of("foh").unwrap();
+        levels.set(i, 2.0, false).unwrap();
+    });
+    held_rx.recv().unwrap();
+    let base = h.base.clone();
+    let body = v.clone();
+    let tag2 = tag.clone();
+    let put = tokio::spawn(async move {
+        reqwest::Client::new()
+            .put(format!("{base}/api/config"))
+            .header("if-match", tag2)
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!put.is_finished(), "the PUT waits for the writer lock");
+    go_tx.send(()).unwrap();
+    holder.join().unwrap();
+    assert_eq!(put.await.unwrap(), 412);
+    let now = get_config(&h).await.0;
+    assert_eq!(now["levels"]["cam3"]["db"], json!(0.0));
+    assert_eq!(now["levels"]["foh"]["db"], json!(2.0));
+}
+
+#[tokio::test]
+async fn a_put_without_a_peer_address_is_refused() {
+    // axum::serve without connect info: the handler sees no ConnectInfo.
+    let m = Matrix::from_toml(SNV).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let app = config_router(ConfigState::new(
+        m.levels.clone(),
+        dir.path().join("levels.toml"),
+        loopback_controller(),
+    ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let c = intercom_hub::config_api::current_config(&m.levels);
+    let r = reqwest::Client::new()
+        .put(format!("http://{addr}/api/config"))
+        .header("if-match", etag(&c))
+        .json(&c)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 403);
+}
+
+#[test]
+fn a_db_a_hair_outside_the_range_is_refused_before_rounding() {
+    let m = Matrix::from_toml(SNV).unwrap();
+    let mut v = serde_json::to_value(intercom_hub::config_api::current_config(&m.levels)).unwrap();
+    v["levels"]["cam3"]["db"] = json!(-60.0000001);
+    let e = parse_put(&m.levels, v.to_string().as_bytes()).unwrap_err();
+    assert!(e.0.starts_with("levels.cam3.db"), "{e:?}");
+    v["levels"]["cam3"]["db"] = json!(-60.0);
+    assert!(parse_put(&m.levels, v.to_string().as_bytes()).is_ok());
+}
+
+#[test]
+fn a_hub_with_listeners_but_no_sliders_offers_no_pip() {
+    // A cambox return is a listener leg, but there is no [[level]]: the pip has no live switch
+    // and no stored value at start, so it is not a config field.
+    let toml = r#"
+[hub]
+bind = "0.0.0.0:8790"
+vban_bind = "0.0.0.0:6980"
+sample_rate = 48000
+block_frames = 256
+
+[[participant]]
+name = "cam7"
+role = "cambox"
+adapter = "vban"
+host = "cam7.lan"
+in_stream = "cam7"
+out_stream = "cam7"
+in_channels = 2
+out_channels = 2
+
+[[participant]]
+name = "cam6"
+role = "cambox"
+adapter = "vban"
+host = "cam6.lan"
+in_stream = "cam6"
+out_stream = "cam6"
+in_channels = 2
+out_channels = 2
+
+[[point]]
+src = "cam7"
+in_ch = 1
+dst = "cam6"
+out_ch = 1
+"#;
+    let m = Matrix::from_toml(toml).unwrap();
+    assert!(m.levels.pip().legs() > 0);
+    let c = intercom_hub::config_api::current_config(&m.levels);
+    assert_eq!(serde_json::to_value(&c).unwrap(), json!({"levels": {}}));
+    assert!(parse_put(&m.levels, br#"{"levels": {}, "pip": {"enabled": false}}"#).is_err());
+}
+
+#[test]
+fn an_ipv6_refusal_is_keyed_by_its_64() {
+    use intercom_hub::config_api::refusal_key;
+    let a: IpAddr = "2001:db8:1:2:aaaa::1".parse().unwrap();
+    let b: IpAddr = "2001:db8:1:2:bbbb::9".parse().unwrap();
+    assert_eq!(refusal_key(a), refusal_key(b));
+    assert_ne!(
+        refusal_key(a),
+        refusal_key("2001:db8:1:3::1".parse().unwrap())
+    );
+    assert_eq!(
+        refusal_key("::ffff:10.0.0.1".parse().unwrap()),
+        "10.0.0.1".parse::<IpAddr>().unwrap()
+    );
+    let log = RefusalLog::default();
+    let t0 = Instant::now();
+    assert!(log.should_log(a, t0));
+    assert!(!log.should_log(b, t0 + Duration::from_secs(1)));
 }

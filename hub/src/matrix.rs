@@ -134,7 +134,7 @@ pub struct HubConfig {
     pub alive_pip: bool,
     /// The per-site facts kept out of this (public) file (intercom#69): `[control] controllers`,
     /// the addresses allowed to `PUT /api/config`. camera-box writes it per site; a missing file
-    /// = no controller (every PUT 403). See [`crate::config_api::SiteFile`].
+    /// = no controller (every PUT 403). See [`crate::config_api::Controllers::load_site`].
     #[serde(default = "default_site_file")]
     pub site_file: String,
 }

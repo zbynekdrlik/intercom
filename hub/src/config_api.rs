@@ -17,6 +17,12 @@
 //!   its range; `muted` and `pip.enabled` booleans.
 //! - `GET /api/sources` = `{"errors": []}` (no pickers).
 //!
+//! Accepted: a GET reads the values one atomic at a time without the writer lock, so a GET during
+//! a PUT can show a mix of both (its ETag then matches neither, and the next PUT gets a 412 and
+//! reads again); a PUT sets the sliders one by one, so one mix block may carry half of it.
+//! A PUT carrying a proxy header ([`PROXY_HEADERS`]) is refused even from a controller.
+//! The answer's [`SAVED_HEADER`] says whether the state file took the change.
+//!
 //! The allowlist lives in a SITE file (`[hub] site_file`, default [`DEFAULT_SITE_FILE`]), never in
 //! the routing TOML: this repository is public. camera-box writes the file per site; a missing
 //! file = no controller = every PUT 403.
@@ -28,8 +34,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axum::{
-    body::Bytes,
-    extract::{ConnectInfo, State},
+    body::Body,
+    extract::{ConnectInfo, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::get,
@@ -52,6 +58,37 @@ pub const REFUSAL_LOG_WINDOW: Duration = Duration::from_secs(60);
 
 /// At most this many addresses are remembered for the refusal log (the oldest go first).
 const REFUSAL_LOG_MAX: usize = 1024;
+
+/// The largest PUT body read (strih-snv's whole config is ~0.6 KB). The body is read only after
+/// the peer passed the allowlist, so a stranger never makes the hub buffer anything.
+pub const MAX_PUT_BYTES: usize = 64 * 1024;
+
+/// Headers a proxy adds. dcontroller's server connects to the hub directly, so a PUT that carries
+/// one came through a proxy and is refused even from a listed address: a proxy on a controller's
+/// host would otherwise hand the PUT to everyone it forwards.
+pub const PROXY_HEADERS: [&str; 5] = [
+    "forwarded",
+    "x-forwarded-for",
+    "x-real-ip",
+    "via",
+    "cf-connecting-ip",
+];
+
+/// The header a PUT answer says whether the state file took the change in (`true` / `false`; a
+/// `false` change holds until the hub restarts).
+pub const SAVED_HEADER: &str = "x-intercom-saved";
+
+/// The key a refusal is logged under: an IPv4 address, or an IPv6 /64 (one host holds a whole
+/// /64, so per-address keys would not bound the log).
+pub fn refusal_key(peer: IpAddr) -> IpAddr {
+    match peer.to_canonical() {
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            IpAddr::V6(std::net::Ipv6Addr::new(s[0], s[1], s[2], s[3], 0, 0, 0, 0))
+        }
+        v4 => v4,
+    }
+}
 
 /// The site file: `[control] controllers = ["10.77.x.y", ...]`. Other tables are camera-box's
 /// business and ignored here.
@@ -169,6 +206,7 @@ impl RefusalLog {
     /// Should a refusal of `peer` at `now` be logged? Yes the first time and once the window
     /// passed since the last logged one.
     pub fn should_log(&self, peer: IpAddr, now: Instant) -> bool {
+        let peer = refusal_key(peer);
         let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(t) = last.get(&peer) {
             if now.saturating_duration_since(*t) < REFUSAL_LOG_WINDOW {
@@ -225,8 +263,15 @@ pub fn current_config(levels: &Levels) -> RigConfig {
                 )
             })
             .collect(),
-        pip: pip_state(levels).map(|p| PipSetting { enabled: p.enabled }),
+        pip: config_pip(levels).map(|p| PipSetting { enabled: p.enabled }),
     }
+}
+
+/// The pip as a config field: only on a hub with listener legs AND sliders. A hub without sliders
+/// never reads a stored pip at start (`main.rs` loads `levels_file` only with sliders) and has no
+/// live switch on the loopback either, so a PUT there would silently revert at the next restart.
+fn config_pip(levels: &Levels) -> Option<crate::pip::PipState> {
+    pip_state(levels).filter(|_| !levels.is_empty())
 }
 
 /// The ETag of a config: a quoted FNV-1a 64 of its JSON (stable across builds and restarts, so
@@ -300,9 +345,11 @@ pub fn parse_put(levels: &Levels, body: &[u8]) -> Result<RigConfig, FieldError> 
             .get("muted")
             .and_then(Value::as_bool)
             .ok_or_else(|| FieldError(format!("levels.{name}.muted must be true or false")))?;
-        let db = db as f32;
+        // The range on the f64 first: a value a hair outside would round onto the edge as f32.
         let i = levels.index_of(name).unwrap_or_default();
-        if levels.check(i, db).is_err() {
+        let in_range = db >= f64::from(spec.min_db) && db <= f64::from(spec.max_db);
+        let db = db as f32;
+        if !in_range || levels.check(i, db).is_err() {
             return Err(FieldError(format!(
                 "levels.{name}.db {db} is outside {} .. {} dB",
                 spec.min_db, spec.max_db
@@ -310,14 +357,13 @@ pub fn parse_put(levels: &Levels, body: &[u8]) -> Result<RigConfig, FieldError> 
         }
         out.insert(name.clone(), LevelSetting { db, muted });
     }
-    let has_pip = pip_state(levels).is_some();
+    let has_pip = config_pip(levels).is_some();
     let pip = match (top.get("pip"), has_pip) {
         (None, false) => None,
-        (Some(_), false) => {
-            return Err(FieldError(
-                "pip is not a field of this hub (no listener leg, no alive pip)".into(),
-            ))
-        }
+        (Some(_), false) => return Err(FieldError(
+            "pip is not a field of this hub (no alive pip switch: no listener leg or no sliders)"
+                .into(),
+        )),
         (None, true) => {
             return Err(FieldError(
                 "pip is missing (PUT takes the whole config)".into(),
@@ -341,11 +387,14 @@ pub fn parse_put(levels: &Levels, body: &[u8]) -> Result<RigConfig, FieldError> 
 /// What [`apply`] did.
 #[derive(Debug)]
 pub enum Applied {
-    /// Set and saved (`saved` = the state file took it).
+    /// Set and saved (`saved` = the state file took it). `refused` names a slider `Levels::set`
+    /// refused although `parse_put` had checked it (never expected: the ranges are fixed at
+    /// load); the rest is applied and saved, and the answer is a 500.
     Done {
         before: RigConfig,
         after: RigConfig,
         saved: bool,
+        refused: Vec<String>,
     },
     /// The `If-Match` was not the current ETag: nothing set.
     Stale { current: String },
@@ -362,12 +411,16 @@ pub fn apply(levels: &Levels, want: &RigConfig, if_match: &str, path: &Path) -> 
     if !if_match_matches(if_match, &current) {
         return Applied::Stale { current };
     }
+    let mut refused = Vec::new();
     for (name, s) in &want.levels {
-        if let Some(i) = levels.index_of(name) {
-            // Checked in `parse_put` against the same ranges, which never change while running.
-            if let Err(e) = levels.set(i, s.db, s.muted) {
-                tracing::warn!(level = %name, error = %e, "config: a checked slider value was refused");
-            }
+        // Checked in `parse_put` against the same ranges, which never change while running.
+        let set = levels
+            .index_of(name)
+            .ok_or_else(|| anyhow::anyhow!("no slider {name}"))
+            .and_then(|i| levels.set(i, s.db, s.muted));
+        if let Err(e) = set {
+            tracing::error!(level = %name, error = %e, "config: a checked slider value was refused");
+            refused.push(name.clone());
         }
     }
     if let Some(p) = want.pip {
@@ -378,6 +431,7 @@ pub fn apply(levels: &Levels, want: &RigConfig, if_match: &str, path: &Path) -> 
         before,
         after: current_config(levels),
         saved,
+        refused,
     }
 }
 
@@ -419,7 +473,7 @@ pub fn schema(levels: &Levels) -> Value {
         }),
     );
     let mut required = vec!["levels"];
-    if pip_state(levels).is_some() {
+    if config_pip(levels).is_some() {
         required.push("pip");
         top.insert(
             "pip".into(),
@@ -520,9 +574,10 @@ fn header_str<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
 async fn put_config(
     State(state): State<ConfigState>,
     peer: Option<ConnectInfo<SocketAddr>>,
-    headers: HeaderMap,
-    body: Bytes,
+    req: Request,
 ) -> Response {
+    let (parts, body) = req.into_parts();
+    let headers = parts.headers;
     let agent = header_str(&headers, header::USER_AGENT.as_str()).to_string();
     let user = header_str(&headers, USER_HEADER).to_string();
     // The TCP peer only: a forwarding header is never trusted here.
@@ -531,20 +586,25 @@ async fn put_config(
         return error(StatusCode::FORBIDDEN, "PUT /api/config: unknown peer");
     };
     let peer_ip = peer.ip().to_canonical();
-    if !state.controllers.allows(peer_ip) {
+    let proxied = PROXY_HEADERS.iter().find(|h| headers.contains_key(**h));
+    if !state.controllers.allows(peer_ip) || proxied.is_some() {
         if state.refusals.should_log(peer_ip, Instant::now()) {
             tracing::warn!(
                 %peer,
                 user_agent = %agent,
                 dcontroller_user = %user,
                 controllers = state.controllers.addrs().len(),
-                "config: PUT refused, the peer is not a controller of the site file (logged once a minute per address)"
+                proxy_header = proxied.copied().unwrap_or("-"),
+                "config: PUT refused, not a direct request from a controller of the site file (logged once a minute per address)"
             );
         }
-        return error(
-            StatusCode::FORBIDDEN,
-            format!("PUT /api/config is allowed only from the site's controllers, not {peer_ip}"),
-        );
+        let why = match proxied {
+            Some(h) => format!("PUT /api/config is refused through a proxy ({h})"),
+            None => format!(
+                "PUT /api/config is allowed only from the site's controllers, not {peer_ip}"
+            ),
+        };
+        return error(StatusCode::FORBIDDEN, why);
     }
     let Some(if_match) = headers
         .get(header::IF_MATCH)
@@ -556,6 +616,17 @@ async fn put_config(
             StatusCode::PRECONDITION_REQUIRED,
             "If-Match is required: GET /api/config and send its ETag",
         );
+    };
+    // Read only now, from a controller, and bounded.
+    let body = match axum::body::to_bytes(Body::new(body), MAX_PUT_BYTES).await {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(%peer, user_agent = %agent, dcontroller_user = %user, error = %e, "config: PUT refused, body unreadable or too large");
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                format!("body: larger than {MAX_PUT_BYTES} bytes or unreadable"),
+            );
+        }
     };
     let want = match parse_put(&state.levels, &body) {
         Ok(w) => w,
@@ -572,6 +643,7 @@ async fn put_config(
             before,
             after,
             saved,
+            refused,
         }) => {
             let fmt = |c: &RigConfig| serde_json::to_string(c).unwrap_or_default();
             tracing::info!(
@@ -583,7 +655,21 @@ async fn put_config(
                 after = %fmt(&after),
                 "config: PUT applied"
             );
-            config_response(&after)
+            if !refused.is_empty() {
+                return error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!(
+                        "levels.{} was refused after its check; the rest is applied",
+                        refused.join(", levels.")
+                    ),
+                );
+            }
+            let mut r = config_response(&after);
+            r.headers_mut().insert(
+                SAVED_HEADER,
+                HeaderValue::from_static(if saved { "true" } else { "false" }),
+            );
+            r
         }
         Ok(Applied::Stale { current }) => {
             tracing::info!(%peer, user_agent = %agent, dcontroller_user = %user, %current, "config: PUT refused, If-Match is stale");
