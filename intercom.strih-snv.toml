@@ -131,7 +131,6 @@ name = "fohabl"
 role = "program_ref"
 adapter = "vban"
 host = "fohabl.lan"
-map_node = "ABLETON-FOH-dsend"
 in_stream = "fohabl-strih"
 target_ms = 37.33
 in_channels = 4

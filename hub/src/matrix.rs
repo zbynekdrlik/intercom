@@ -168,7 +168,7 @@ pub struct Participant {
     pub host: Option<String>,
     /// The node name on dcontroller's Map this participant's `/api/status` link ends on
     /// (intercom#69): its `to`. Absent = the participant's name (`cam7`). A site fact dcontroller
-    /// supplies, e.g. `fohabl` -> `ABLETON-FOH-dsend` (the FOH Ableton PC's Dante device). The
+    /// supplies (none in the shipped TOMLs; never guessed). The
     /// `dlink` participant's links end on the far-end Dante devices; its `map_node` is used only
     /// while it knows none.
     #[serde(default)]

@@ -228,8 +228,8 @@ fn the_dante_device_down_makes_the_hub_bad() {
         ("foh_dante/master-asio-dante", "dante", Direction::Up),
         ("foh_dante/band-asio-dante", "dante", Direction::Up),
     ]);
-    // fohabl ends on its Map node (the TOML's map_node), lv1 on its own name.
-    assert_eq!(link(&st, "fohabl").to, "ABLETON-FOH-dsend");
+    // No shipped map_node: fohabl and lv1 end on their own names.
+    assert_eq!(link(&st, "fohabl").to, "fohabl");
     assert_eq!(link(&st, "lv1").to, "lv1");
     assert_eq!(edges, want);
     // The card never seen on the box: the card leg is bad.
@@ -798,7 +798,7 @@ fn a_dante_device_with_no_subscription_keeps_one_link_on_its_map_node() {
 fn map_node_sets_the_links_to_and_defaults_to_the_name() {
     let toml = TOML.replace(
         "host = \"fohabl.lan\"",
-        "host = \"fohabl.lan\"\nmap_node = \"ABLETON-FOH-dsend\"",
+        "host = \"fohabl.lan\"\nmap_node = \"MAP-NODE-X\"",
     );
     let m = Matrix::from_toml(&toml).unwrap();
     let live = RuntimeStats {
@@ -807,7 +807,7 @@ fn map_node_sets_the_links_to_and_defaults_to_the_name() {
     };
     let s = HubState::snapshot(&m, "v", &[live.clone(), live, Default::default()]);
     let st = status(&s);
-    assert_eq!(link(&st, "fohabl").to, "ABLETON-FOH-dsend");
+    assert_eq!(link(&st, "fohabl").to, "MAP-NODE-X");
     assert_eq!(
         link(&st, "fohabl").id,
         "fohabl",

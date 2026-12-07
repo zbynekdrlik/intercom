@@ -64,9 +64,9 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   peer address and rx/tx rates (`?` until two reads 1 s apart).
 - **`to` and `detail` per the agreement with dcontroller (issue comment 7493270161):**
   - `to` = the participant's optional TOML `map_node` (a name on dcontroller's Map: non-empty, no
-    surrounding spaces, else the load fails), default its name. `fohabl` -> `ABLETON-FOH-dsend`
-    on strih-snv (the converter's `MAP_NODES`, dcontroller's value; the FOH Ableton PC is that
-    Dante device on the Map); `lv1` none. A new value comes from dcontroller, never guessed.
+    surrounding spaces, else the load fails), default its name. No shipped TOML sets one (the
+    converter's `MAP_NODES` is empty; owner 7.12.2026: fohabl's VBAN leg is dead, the FOH program
+    comes over `foh_dante`, whose links already name the far-end devices). A new value comes from dcontroller, never guessed.
     `map_node` is `#[serde(skip)]` on `/api/state`.
   - **The Dante leg = one link per FAR-END Dante device**, `id` `foh_dante/<device>`, `to` = the
     device's Dante name exactly (from the live RX subscriptions, `DlinkRxFacet.tx_device`, which
