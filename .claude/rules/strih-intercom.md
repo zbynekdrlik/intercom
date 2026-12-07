@@ -45,7 +45,8 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
 `out_channels` are `#[serde(skip)]`, only for the link direction).
 
 - **Hub health = the hub's own problems only:** lost ticks rising, the mix thread not
-  `SCHED_FIFO`, `memory_locked: false`, Dante-leg refusals rising, the picture failing (`warn`), the
+  `SCHED_FIFO`, `memory_locked: false`, Dante-leg refusals rising, a picture `last_error` (`warn`; a
+  receiver merely between connects is fine), the
   hub's Dante device not running (`bad`). A link's problem stays on its link: a silent cambox is
   normal between events, so it is `warn` on its link and never colours the hub.
 - **Links:** one per participant that holds a connection (not `adapter = "none"`, not a 0/0
@@ -58,10 +59,12 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   lost frames) or a connecting phone is `warn`.
 - **"Rising" = rose within `RISE_WINDOW` (60 s)** by the process's own `StatusWatch` (last value,
   last rise, rate per key; keys of a phone that left are pruned). A counter's FIRST sight is its
-  baseline, so one curl of a long-running hub never warns about an old count. `detail` carries the
+  baseline, so one curl of a long-running hub never warns about an old count; so is a read more
+  than 60 s after the previous one (a rise across that gap may be long over). `detail` carries the
   peer address and rx/tx rates (`?` until two reads 1 s apart).
 - `run_id` = 32 random hex from `/dev/urandom` per process (a change = the hub restarted). A change
-  of the hub health is logged once (`status: hub health changed`).
+  of the hub's or a link's health is logged once (`status: hub health changed` / `status: link
+  health changed`); the first read logs `status: hub health`.
 
 ## The cambox wire contract (keep byte-identical — never break it)
 

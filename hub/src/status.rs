@@ -61,6 +61,16 @@ pub enum Health {
     Bad,
 }
 
+/// A link's direction, seen from the hub: `up` = only into the hub (a program feed), `down` =
+/// only out of it, `both`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Up,
+    Down,
+    Both,
+}
+
 /// One map edge.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Link {
@@ -71,8 +81,7 @@ pub struct Link {
     pub to: String,
     /// `vban` / `dante` / `alsa` / `hdmi` / `pipewire` / `webrtc`.
     pub kind: String,
-    /// Seen from the hub: `up` = only into the hub (a program feed), `down` = only out of it, `both`.
-    pub direction: &'static str,
+    pub direction: Direction,
     pub health: Health,
     pub problems: Vec<String>,
     /// One short line for the edge's tooltip (address, rates, device).
@@ -117,7 +126,7 @@ impl Judge {
 /// What [`StatusWatch::observe`] says about one counter.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Observed {
-    /// It rose within [`RISE_WINDOW`].
+    /// It rose within [`RISE_WINDOW`] (between two reads that lie at most that far apart).
     pub rising: bool,
     /// Its rate per second, once two observations lie [`RATE_MIN_INTERVAL`] apart.
     pub per_s: Option<f64>,
@@ -126,6 +135,8 @@ pub struct Observed {
 #[derive(Debug, Clone)]
 struct Seen {
     value: u64,
+    /// The last read.
+    at: Instant,
     rose_at: Option<Instant>,
     rate_from: (u64, Instant),
     per_s: Option<f64>,
@@ -144,19 +155,30 @@ impl StatusWatch {
         Self::default()
     }
 
-    /// Record `value` for `key` at `now`. The first sight is the baseline: not rising, no rate.
+    /// Record `value` for `key` at `now`. The first sight is the baseline: not rising, no rate. So
+    /// is a read more than [`RISE_WINDOW`] after the previous one: a rise across that gap may be
+    /// long over, so it is never reported as "within the last minute".
     pub fn observe(&mut self, key: &str, value: u64, now: Instant) -> Observed {
         let pass = self.pass;
-        let s = self.seen.entry(key.to_string()).or_insert(Seen {
+        let fresh = Seen {
             value,
+            at: now,
             rose_at: None,
             rate_from: (value, now),
             per_s: None,
             pass,
-        });
+        };
+        let s = self
+            .seen
+            .entry(key.to_string())
+            .or_insert_with(|| fresh.clone());
+        if now.saturating_duration_since(s.at) > RISE_WINDOW {
+            *s = fresh;
+        }
         if value > s.value {
             s.rose_at = Some(now);
         }
+        s.at = now;
         if value < s.rate_from.0 {
             // A counter that went back (a new phone session reusing nothing; never in-process for
             // the hub's own counters): start its rate again from here.
@@ -216,11 +238,11 @@ fn link_kind(adapter: &str) -> &str {
 /// The edge's direction from the participant's channels: a source only sends into the hub (`up`),
 /// an output only receives from it (`down`). `None` for a declared but unrouted participant (no
 /// channel either way): it holds no connection.
-fn link_direction(p: &ParticipantState) -> Option<&'static str> {
+fn link_direction(p: &ParticipantState) -> Option<Direction> {
     match (p.in_channels > 0, p.out_channels > 0) {
-        (true, true) => Some("both"),
-        (true, false) => Some("up"),
-        (false, true) => Some("down"),
+        (true, true) => Some(Direction::Both),
+        (true, false) => Some(Direction::Up),
+        (false, true) => Some(Direction::Down),
         (false, false) => None,
     }
 }
@@ -270,12 +292,13 @@ pub fn hub_status(
             ));
         }
     }
-    if let Some(v) = &state.video {
-        if let Some(e) = &v.last_error {
-            hub.warn(format!("picture from {}: {e}", v.source));
-        } else if !v.connected {
-            hub.warn(format!("picture source {} not connected", v.source));
-        }
+    // Only an error: a receiver between two connects (no error) is not a problem.
+    if let Some((v, e)) = state
+        .video
+        .as_ref()
+        .and_then(|v| v.last_error.as_ref().map(|e| (v, e)))
+    {
+        hub.warn(format!("picture from {}: {e}", v.source));
     }
 
     let mut links = Vec::new();
@@ -296,7 +319,7 @@ pub fn hub_status(
         links.push(link);
     }
     if let Some(w) = &state.webrtc {
-        for phone in w.0.snapshot().phones {
+        for phone in w.0.phones() {
             links.push(phone_link(&phone, watch, now));
         }
     }
@@ -314,7 +337,7 @@ pub fn hub_status(
 
 fn participant_link(
     p: &ParticipantState,
-    direction: &'static str,
+    direction: Direction,
     watch: &mut StatusWatch,
     now: Instant,
 ) -> Link {
@@ -504,7 +527,7 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
         id: format!("phone-{}", phone.id),
         to,
         kind: ADAPTER_WEBRTC.to_string(),
-        direction: "both",
+        direction: Direction::Both,
         health: j.health(),
         problems: j.problems,
         detail: format!(
@@ -517,20 +540,28 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
     }
 }
 
-/// A fresh run id: 16 random bytes from the kernel, as 32 hex characters.
+/// A fresh run id: 16 random bytes from the kernel as 32 hex characters (the same source and
+/// form as a phone's id).
 pub fn new_run_id() -> std::io::Result<String> {
-    use std::io::Read;
-    let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    crate::webrtc_signal::PhoneId::random().map(|id| id.to_string())
 }
 
-/// The process's `/api/status` source: its run id, the counters' history and the last health (a
-/// change is logged once, never per request).
+/// What the board remembers between reads.
+#[derive(Debug, Default)]
+struct BoardState {
+    watch: StatusWatch,
+    /// The hub's health at the last read (`None` before the first).
+    hub: Option<Health>,
+    /// Each link's health at the last read, by link id (pruned to the links of that read).
+    links: HashMap<String, Health>,
+}
+
+/// The process's `/api/status` source: its run id, the counters' history and the last health of
+/// the hub and of every link (a change is logged once, never per request).
 #[derive(Debug)]
 pub struct StatusBoard {
     run_id: String,
-    inner: Mutex<(StatusWatch, Option<Health>)>,
+    inner: Mutex<BoardState>,
 }
 
 impl StatusBoard {
@@ -550,7 +581,7 @@ impl StatusBoard {
     pub fn with_run_id(run_id: String) -> Self {
         StatusBoard {
             run_id,
-            inner: Mutex::new((StatusWatch::new(), None)),
+            inner: Mutex::new(BoardState::default()),
         }
     }
 
@@ -558,22 +589,46 @@ impl StatusBoard {
         &self.run_id
     }
 
-    /// The status of `state` now. A changed hub health is logged once with its problems.
+    /// The status of `state` now. The first read logs the hub's health; after that a changed
+    /// health of the hub or of a link is logged once with its problems.
     pub fn status(&self, state: &HubState, now: Instant) -> HubStatus {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let (watch, last) = &mut *guard;
-        let status = hub_status(state, &self.run_id, watch, now);
-        if *last != Some(status.health) {
-            if last.is_some() {
+        let b = &mut *guard;
+        let status = hub_status(state, &self.run_id, &mut b.watch, now);
+        match b.hub {
+            None => tracing::info!(
+                health = ?status.health,
+                problems = ?status.problems,
+                links = status.links.len(),
+                "status: hub health"
+            ),
+            Some(last) if last != status.health => tracing::info!(
+                from = ?last,
+                to = ?status.health,
+                problems = ?status.problems,
+                "status: hub health changed"
+            ),
+            Some(_) => {}
+        }
+        b.hub = Some(status.health);
+        for l in &status.links {
+            // A link first seen healthy is not news; one first seen unhealthy is.
+            let last = b.links.get(&l.id).copied().unwrap_or(Health::Ok);
+            if last != l.health {
                 tracing::info!(
-                    from = ?last.unwrap_or(Health::Ok),
-                    to = ?status.health,
-                    problems = ?status.problems,
-                    "status: hub health changed"
+                    link = %l.id,
+                    from = ?last,
+                    to = ?l.health,
+                    problems = ?l.problems,
+                    "status: link health changed"
                 );
             }
-            *last = Some(status.health);
         }
+        b.links = status
+            .links
+            .iter()
+            .map(|l| (l.id.clone(), l.health))
+            .collect();
         status
     }
 }
