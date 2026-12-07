@@ -171,6 +171,9 @@ mod tests {
                     );
                 }
                 let mut playback_buf = [0i16; BLOCK_FRAMES * 2];
+                // The one deliberate difference (intercom#55): with the queue empty at the end of
+                // a write, the right channel repeats the left sample (`last`) instead of 0.
+                let mut last = 0;
                 for (i, sample) in playback_buf.iter_mut().enumerate() {
                     let vban = (returns.get(i).copied().unwrap_or(0) as f32 * config.headphone_gain)
                         as i32;
@@ -178,9 +181,10 @@ mod tests {
                         0
                     } else {
                         let mono = if i % 2 == 0 {
-                            sidetone_buf.pop_front().unwrap_or(0)
+                            last = sidetone_buf.pop_front().unwrap_or(0);
+                            last
                         } else {
-                            sidetone_buf.front().copied().unwrap_or(0)
+                            sidetone_buf.front().copied().unwrap_or(last)
                         };
                         (mono as f32 * config.sidetone_gain) as i32
                     };
