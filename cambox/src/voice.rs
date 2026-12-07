@@ -193,6 +193,28 @@ mod tests {
         }
     }
 
+    /// intercom#55: the sidetone of one card period is played in that period's write, so the
+    /// queue is empty at its end. The right channel's NEXT sample is not there yet: it repeats
+    /// the left one, never drops to 0 for one sample per write (a buzz at the write rate).
+    #[test]
+    fn the_sidetone_never_dips_to_zero_at_the_end_of_a_write() {
+        let mut voice = Voice::new(&config("sidetone_gain = 1.0\nheadphone_gain = 1.0"));
+        let period = crate::card::PERIOD_FRAMES;
+        let captured: Vec<i16> = (0..period).map(|i| 1000 + i as i16).collect();
+        voice.sidetone(&captured);
+        let mut out = vec![7i16; period * 2];
+        voice.headset(&vec![0; period * 2], false, &mut out);
+        let left: Vec<i16> = out.iter().step_by(2).copied().collect();
+        assert_eq!(left, captured);
+        // Right = the next sample, and at the end of the write the last one again.
+        let mut right = captured[1..].to_vec();
+        right.push(captured[period - 1]);
+        assert_eq!(
+            out.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(),
+            right
+        );
+    }
+
     #[test]
     fn the_largest_gains_never_overflow() {
         let gains = "mic_gain = 1000.0\nsidetone_gain = 1000.0\nheadphone_gain = 1000.0";

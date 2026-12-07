@@ -271,8 +271,11 @@ const STEADY: Scenario = Scenario {
     seconds: 120.0,
 };
 
+/// The owner's target for the sidetone (intercom#55, 6.12.2026), before the converters.
+const SIDETONE_TARGET_MS: f64 = 10.0;
+
 #[test]
-fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_and_never_drifts() {
+fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_and_never_drifts() {
     // cam7's median, and the two ends of its 300 reads.
     let mut before = Vec::new();
     for start_lead in [576.0, 256.0 + P, 768.0] {
@@ -290,6 +293,9 @@ fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_and_never_dr
         "{after:?}"
     );
     assert_eq!(after.underruns, 0);
+    // The target at the default lead, every sample (cam7 1.9.46 read ~12-12.5 ms with a whole
+    // 256-frame block written on top of the lead).
+    assert!(ms(after.max) < SIDETONE_TARGET_MS, "{after:?}");
     assert!(
         after.rate_ppm.abs() < 2.0,
         "equal clocks: the ratio stays near 1: {after:?}"
@@ -325,6 +331,7 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
             ms(after.end) < held_bound_ms(LEAD_MARGIN_FRAMES),
             "{name}: {after:?}"
         );
+        assert!(ms(after.end) < SIDETONE_TARGET_MS, "{name}: {after:?}");
         // At 540 ppm the integral takes the offset up over the first minute after a start; the
         // lead meanwhile rides deeper (a fast capture) or shallower (a slow one, which then covers
         // a shorter late wake-up), by up to 1.7 ms from the start on.
@@ -396,6 +403,7 @@ fn a_late_waking_writer_never_underruns_at_the_default_lead() {
     report(busy.name, "after, the default lead", &o);
     assert_eq!(o.underruns, 0, "{o:?}");
     assert!(ms(o.max) < held_bound_ms(LEAD_MARGIN_FRAMES), "{o:?}");
+    assert!(ms(o.max) < SIDETONE_TARGET_MS, "{o:?}");
     // The control: the same wake-ups at 1.9.45's 128 frames drop blocks, as cam7 did live (0..50
     // per 10 s; 120 s here).
     let old = simulate_at(busy, Loop::After, 128);
