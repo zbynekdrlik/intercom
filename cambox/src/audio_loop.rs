@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::audio_sched;
-use crate::card::{self, Capture, Card, Playback};
+use crate::card::{self, Capture, Card, Playback, PERIODS_PER_BLOCK, PERIOD_FRAMES, RING_FRAMES};
 use crate::config::Config;
 use crate::hub::HubLink;
 use crate::lead::{LeadPlan, OutputResampler, PlaybackLead};
@@ -32,12 +32,12 @@ use crate::wire::SAMPLE_RATE;
 /// How long a failed run waits, holding neither the card nor the port.
 pub const RETRY: Duration = Duration::from_secs(2);
 
-/// The playback buffer counts as full from here: three of its four periods.
-const FULL_RING_FRAMES: i64 = 3 * BLOCK_FRAMES as i64;
+/// The playback buffer counts as full from here: 768 of its 1024 frames.
+const FULL_RING_FRAMES: i64 = (RING_FRAMES - BLOCK_FRAMES) as i64;
 /// One check of whether the card takes what is written.
 const CHECK_WINDOW: Duration = Duration::from_secs(1);
-/// Reads in a row without samples that end the run.
-const MAX_EMPTY_READS: u32 = 500;
+/// Reads in a row without samples that end the run: 500 blocks (2.7 s), counted in periods.
+const MAX_EMPTY_READS: u32 = 500 * PERIODS_PER_BLOCK as u32;
 /// A run without any captured sample for this long ends too.
 const CAPTURE_WATCH: Duration = Duration::from_secs(10);
 
@@ -235,6 +235,11 @@ impl Window {
 
 impl<C: Card> Run<'_, C> {
     /// Both streams close when this returns: playback first, then capture.
+    ///
+    /// One network block ([`BLOCK_FRAMES`]: the return queue's block, two mic packets) is read and
+    /// written in [`PERIODS_PER_BLOCK`] card periods (intercom#55: the sidetone). Each period's
+    /// sidetone reaches the headset with that period's write; the mic packets leave once the
+    /// whole block is read, and the return block is taken from the hub once, at its first period.
     fn play(
         &mut self,
         mut capture: C::Capture,
@@ -242,40 +247,53 @@ impl<C: Card> Run<'_, C> {
         receiving: impl Fn() -> bool,
     ) -> Result<(), String> {
         let mut captured = [0i16; BLOCK_FRAMES];
+        let mut out = [0i16; PERIOD_FRAMES * 2];
         let mut empty_reads = 0;
         let mut last_captured = Instant::now();
         while !self.shared.stopping() {
             if !receiving() {
                 return Err("the receiver ended".to_string());
             }
-            let frames = self.capture(&mut capture, &mut captured)?;
-            if frames > 0 {
-                empty_reads = 0;
-                last_captured = Instant::now();
-            } else {
-                empty_reads += 1;
-                if empty_reads > MAX_EMPTY_READS || last_captured.elapsed() >= CAPTURE_WATCH {
-                    return Err("the capture gives no samples".to_string());
+            // The frames of this block read so far, and its return audio.
+            let mut filled = 0;
+            let mut returns = None;
+            for period in 0..PERIODS_PER_BLOCK {
+                let buffer = &mut captured[filled..filled + PERIOD_FRAMES];
+                let frames = self.capture(&mut capture, buffer)?;
+                if frames > 0 {
+                    empty_reads = 0;
+                    last_captured = Instant::now();
+                } else {
+                    empty_reads += 1;
+                    if empty_reads > MAX_EMPTY_READS || last_captured.elapsed() >= CAPTURE_WATCH {
+                        return Err("the capture gives no samples".to_string());
+                    }
                 }
-            }
-            // The stop may have come while the read waited: nothing more is sent.
-            if self.shared.stopping() {
-                break;
-            }
-            let muted = self.shared.mute.is_muted();
-            if frames > 0 && !muted {
-                for mic in self.voice.mic(&captured[..frames]) {
-                    self.sender.send(&self.shared.hub, &mic, Instant::now());
+                // The stop may have come while the read waited: nothing more is sent.
+                if self.shared.stopping() {
+                    return Ok(());
                 }
+                let muted = self.shared.mute.is_muted();
+                if frames > 0 && !muted {
+                    self.voice.sidetone(&captured[filled..filled + frames]);
+                }
+                filled += frames;
+                if period + 1 == PERIODS_PER_BLOCK && filled > 0 && !muted {
+                    for mic in self.voice.mic(&captured[..filled]) {
+                        self.sender.send(&self.shared.hub, &mic, Instant::now());
+                    }
+                }
+                let returns = returns
+                    .get_or_insert_with(|| lock(&self.shared.hub).play_block(Instant::now()));
+                let samples = period * PERIOD_FRAMES * 2..(period + 1) * PERIOD_FRAMES * 2;
+                self.voice.headset(&returns[samples], muted, &mut out);
+                playback = self.play_period(playback, &out)?;
             }
-            let returns = lock(&self.shared.hub).play_block(Instant::now());
-            let block = self.voice.headset(&returns, muted);
-            playback = self.play_block(playback, &block)?;
         }
         Ok(())
     }
 
-    /// Read one block. 0 frames = nothing this time, and the stream still works.
+    /// Read one period. 0 frames = nothing this time, and the stream still works.
     fn capture(&self, capture: &mut C::Capture, buffer: &mut [i16]) -> Result<usize, String> {
         match capture.read(buffer) {
             Ok(frames) => {
@@ -296,8 +314,8 @@ impl<C: Card> Run<'_, C> {
         }
     }
 
-    /// Write one block, and check once a second that the card takes what is written.
-    fn play_block(
+    /// Write one period, and check once a second that the card takes what is written.
+    fn play_period(
         &mut self,
         mut playback: C::Playback,
         block: &[i16],
@@ -521,7 +539,8 @@ mod tests {
             if self.state.lock().unwrap().no_samples {
                 return Ok(0);
             }
-            self.next += Duration::from_nanos(5_333_333);
+            // The card's pace: the asked frames at 48 kHz.
+            self.next += Duration::from_nanos(buffer.len() as u64 * 1_000_000_000 / 48_000);
             std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
             buffer.fill(1000);
             Ok(buffer.len())
@@ -807,7 +826,7 @@ mod tests {
         rig.running();
         let mut n = 0;
         let deadline = Instant::now() + Duration::from_secs(5);
-        while rig.card.0.lock().unwrap().last_block != [400; BLOCK_FRAMES * 2] {
+        while rig.card.0.lock().unwrap().last_block != [400; PERIOD_FRAMES * 2] {
             assert!(Instant::now() < deadline);
             rig.hub
                 .send_to(&return_packet("cam7", n, 400), rig.listen)

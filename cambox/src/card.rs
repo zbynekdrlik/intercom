@@ -2,6 +2,21 @@
 //! fake service use others. Dropping a stream closes it at once, without playing out its buffer.
 
 use crate::playback_stall::{CardIdentity, IdentityRead};
+use crate::return_queue::BLOCK_FRAMES;
+
+/// The card's period, and what the audio loop reads and writes at a time: half a block, 128
+/// frames (2.7 ms). The network side keeps [`BLOCK_FRAMES`]: one block is read and written in
+/// [`PERIODS_PER_BLOCK`] periods. intercom#55 (owner 6.12.2026: the sidetone must be fast): the
+/// sidetone is the held lead plus one write plus the 1 ms capture packet, so a 128-frame write
+/// takes it from ~12.3 ms (a whole 256-frame block on top of the lead, cam7 1.9.46) to ~9.6 ms
+/// before the converters (`tests/sidetone_bench.rs`).
+pub const PERIOD_FRAMES: usize = BLOCK_FRAMES / 2;
+/// Periods per network block.
+pub const PERIODS_PER_BLOCK: usize = BLOCK_FRAMES / PERIOD_FRAMES;
+/// The card's ring, both directions: 1024 frames (21 ms).
+pub const RING_FRAMES: usize = 4 * BLOCK_FRAMES;
+
+const _: () = assert!(PERIODS_PER_BLOCK * PERIOD_FRAMES == BLOCK_FRAMES);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardError {

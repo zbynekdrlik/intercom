@@ -31,8 +31,6 @@ struct Args {
     hub_port: u16,
 }
 
-const PERIOD: Duration = Duration::from_nanos(5_333_333);
-
 struct FakeCard(PathBuf);
 
 struct Pcm {
@@ -80,7 +78,8 @@ impl Capture for Pcm {
         while on(&self.dir, "stuck") {
             std::thread::sleep(Duration::from_millis(10));
         }
-        self.next += PERIOD;
+        // The card's pace: the asked frames at 48 kHz.
+        self.next += Duration::from_nanos(buffer.len() as u64 * 1_000_000_000 / 48_000);
         std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
         for sample in buffer.iter_mut() {
             self.sample = self.sample.wrapping_add(37);

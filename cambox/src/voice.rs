@@ -7,7 +7,6 @@ use std::collections::VecDeque;
 use crate::config::Config;
 use crate::gate::{MicAudio, MIC_PACKET_FRAMES};
 use crate::limiter::PeakLimiter;
-use crate::return_queue::BLOCK_FRAMES;
 use crate::wire::SAMPLE_RATE;
 
 /// Samples near full scale are plug/unplug garbage: clipped before the gain multiplies them.
@@ -36,13 +35,18 @@ impl Voice {
         }
     }
 
-    /// Captured samples of an UNMUTED mic: feed the raw sidetone, and make the packets' audio.
-    pub fn mic(&mut self, captured: &[i16]) -> Vec<MicAudio> {
+    /// Captured samples of an UNMUTED mic, as soon as they are read: the raw sidetone for the next
+    /// [`Voice::headset`].
+    pub fn sidetone(&mut self, captured: &[i16]) {
         for &sample in captured {
             if self.sidetone.len() < SIDETONE_MAX {
                 self.sidetone.push_back(sample);
             }
         }
+    }
+
+    /// Captured samples of an UNMUTED mic: the packets' audio.
+    pub fn mic(&mut self, captured: &[i16]) -> Vec<MicAudio> {
         let mut samples: Vec<i16> = captured
             .iter()
             .map(|&s| {
@@ -59,29 +63,27 @@ impl Voice {
             .collect()
     }
 
-    /// One block for the headset: the hub's return audio plus the sidetone. The right channel takes
-    /// the NEXT sidetone sample, as before.
-    pub fn headset(
-        &mut self,
-        returns: &[i16; BLOCK_FRAMES * 2],
-        muted: bool,
-    ) -> [i16; BLOCK_FRAMES * 2] {
-        let mut out = [0i16; BLOCK_FRAMES * 2];
+    /// What the headset plays (interleaved stereo, as long as `returns`): the hub's return audio
+    /// plus the sidetone. The right channel takes the NEXT sidetone sample, as before; at the end
+    /// of a write, where the next one is not captured yet, it repeats the left one (intercom#55:
+    /// 0 there was a one-sample dip per write).
+    pub fn headset(&mut self, returns: &[i16], muted: bool, out: &mut [i16]) {
+        let mut left = 0;
         for (i, (out, &sample)) in out.iter_mut().zip(returns).enumerate() {
             let ret = (sample as f32 * self.headphone_gain) as i32;
             let sidetone = if muted {
                 0
             } else {
                 let mono = if i % 2 == 0 {
-                    self.sidetone.pop_front().unwrap_or(0)
+                    left = self.sidetone.pop_front().unwrap_or(0);
+                    left
                 } else {
-                    self.sidetone.front().copied().unwrap_or(0)
+                    self.sidetone.front().copied().unwrap_or(left)
                 };
                 (mono as f32 * self.sidetone_gain) as i32
             };
             *out = ret.saturating_add(sidetone).clamp(-32768, 32767) as i16;
         }
-        out
     }
 }
 
@@ -89,6 +91,7 @@ impl Voice {
 mod tests {
     use super::*;
     use crate::gate::ReturnGate;
+    use crate::return_queue::BLOCK_FRAMES;
     use std::time::Instant;
 
     fn config(extra: &str) -> Config {
@@ -162,6 +165,7 @@ mod tests {
                     if let Some(ref mut lim) = limiter {
                         lim.process_buffer(&mut vban_samples);
                     }
+                    voice.sidetone(&capture_buf);
                     let packets = voice.mic(&capture_buf);
                     assert_eq!(packets.len(), 2);
                     assert_eq!(
@@ -171,6 +175,9 @@ mod tests {
                     );
                 }
                 let mut playback_buf = [0i16; BLOCK_FRAMES * 2];
+                // The one deliberate difference (intercom#55): with the queue empty at the end of
+                // a write, the right channel repeats the left sample (`last`) instead of 0.
+                let mut last = 0;
                 for (i, sample) in playback_buf.iter_mut().enumerate() {
                     let vban = (returns.get(i).copied().unwrap_or(0) as f32 * config.headphone_gain)
                         as i32;
@@ -178,29 +185,52 @@ mod tests {
                         0
                     } else {
                         let mono = if i % 2 == 0 {
-                            sidetone_buf.pop_front().unwrap_or(0)
+                            last = sidetone_buf.pop_front().unwrap_or(0);
+                            last
                         } else {
-                            sidetone_buf.front().copied().unwrap_or(0)
+                            sidetone_buf.front().copied().unwrap_or(last)
                         };
                         (mono as f32 * config.sidetone_gain) as i32
                     };
                     *sample = (vban + sidetone).clamp(-32768, 32767) as i16;
                 }
-                assert_eq!(
-                    voice.headset(&returns, is_muted),
-                    playback_buf,
-                    "block {block}"
-                );
+                let mut out = [0i16; BLOCK_FRAMES * 2];
+                voice.headset(&returns, is_muted, &mut out);
+                assert_eq!(out, playback_buf, "block {block}");
             }
         }
+    }
+
+    /// intercom#55: the sidetone of one card period is played in that period's write, so the
+    /// queue is empty at its end. The right channel's NEXT sample is not there yet: it repeats
+    /// the left one, never drops to 0 for one sample per write (a buzz at the write rate).
+    #[test]
+    fn the_sidetone_never_dips_to_zero_at_the_end_of_a_write() {
+        let mut voice = Voice::new(&config("sidetone_gain = 1.0\nheadphone_gain = 1.0"));
+        let period = crate::card::PERIOD_FRAMES;
+        let captured: Vec<i16> = (0..period).map(|i| 1000 + i as i16).collect();
+        voice.sidetone(&captured);
+        let mut out = vec![7i16; period * 2];
+        voice.headset(&vec![0; period * 2], false, &mut out);
+        let left: Vec<i16> = out.iter().step_by(2).copied().collect();
+        assert_eq!(left, captured);
+        // Right = the next sample, and at the end of the write the last one again.
+        let mut right = captured[1..].to_vec();
+        right.push(captured[period - 1]);
+        assert_eq!(
+            out.iter().skip(1).step_by(2).copied().collect::<Vec<_>>(),
+            right
+        );
     }
 
     #[test]
     fn the_largest_gains_never_overflow() {
         let gains = "mic_gain = 1000.0\nsidetone_gain = 1000.0\nheadphone_gain = 1000.0";
         let mut voice = Voice::new(&config(gains));
+        voice.sidetone(&[i16::MAX; BLOCK_FRAMES]);
         voice.mic(&[i16::MAX; BLOCK_FRAMES]);
-        let out = voice.headset(&[i16::MAX; BLOCK_FRAMES * 2], false);
+        let mut out = [0i16; BLOCK_FRAMES * 2];
+        voice.headset(&[i16::MAX; BLOCK_FRAMES * 2], false, &mut out);
         assert_eq!(out[0], i16::MAX);
     }
 }

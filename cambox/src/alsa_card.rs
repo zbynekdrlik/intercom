@@ -5,14 +5,15 @@
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 
-use crate::card::{Capture, Card, CardError, Playback};
+use crate::card::{Capture, Card, CardError, Playback, PERIOD_FRAMES, RING_FRAMES};
 use crate::playback_stall::{card_index_from_link, CardIdentity, IdentityRead};
-use crate::return_queue::BLOCK_FRAMES;
 use crate::wire::SAMPLE_RATE;
 
-/// Four periods of 256 frames: about 21 ms.
-const PERIOD: i64 = BLOCK_FRAMES as i64;
-const BUFFER: i64 = 4 * PERIOD;
+/// The period: what one read or write moves, and the playback's start threshold. 128 frames
+/// since intercom#55 (the sidetone): the ring stays 1024, now 8 periods.
+const PERIOD: i64 = PERIOD_FRAMES as i64;
+/// The ring: 1024 frames, about 21 ms.
+const BUFFER: i64 = RING_FRAMES as i64;
 
 pub struct AlsaCard {
     id: String,
@@ -47,7 +48,21 @@ impl AlsaCard {
             sw.set_avail_min(PERIOD)?;
             pcm.sw_params(&sw)?;
         }
-        tracing::info!("ALSA {direction:?}: {name}, {SAMPLE_RATE} Hz, {channels} channels");
+        // What the driver really set: the sidetone rests on the 128-frame period.
+        let (period, buffer) = {
+            let set = pcm.hw_params_current()?;
+            (set.get_period_size()?, set.get_buffer_size()?)
+        };
+        tracing::info!(
+            "ALSA {direction:?}: {name}, {SAMPLE_RATE} Hz, {channels} channels, \
+             period {period} frames (asked {PERIOD}), buffer {buffer} (asked {BUFFER})"
+        );
+        if period != PERIOD || buffer != BUFFER {
+            tracing::warn!(
+                "ALSA {direction:?}: {name} set period {period} / buffer {buffer}, not \
+                 {PERIOD} / {BUFFER}: the sidetone latency differs from the documented one"
+            );
+        }
         Ok(stream)
     }
 }
