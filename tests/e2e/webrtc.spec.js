@@ -85,6 +85,31 @@ async function hubState() {
   return r.json();
 }
 
+// intercom#36: the hub's journal lines naming `display` and containing `what` (ANSI stripped).
+function hubLines(display, what) {
+  return fs
+    .readFileSync(path.join(hubCtl.RUN_DIR, "hub.log"), "utf8")
+    .replace(/\x1b\[[0-9;]*m/g, "")
+    .split("\n")
+    .filter((l) => l.includes(what) && l.includes(`display=${display} `));
+}
+
+// The one `webrtc: phone back` line of `display` (the page's report of why it was gone).
+async function phoneBack(display) {
+  await expect
+    .poll(() => hubLines(display, "webrtc: phone back").length, {
+      message: `the hub logged why ${display} was gone`,
+      timeout: 10000,
+    })
+    .toBe(1);
+  return hubLines(display, "webrtc: phone back")[0];
+}
+
+function num(line, field) {
+  const m = line.match(new RegExp(`${field}=(\\d+)`));
+  return m ? Number(m[1]) : NaN;
+}
+
 test("two phones: each hears the cutter's tone, and A's mic reaches B but never A itself", async ({ browser }) => {
   // The ICE-quiet drop alone takes ~25 s (str0m's 15 s ICE-lite pair timeout + the hub's 10 s ICE
   // grace, polled for up to 40 s); the steps before it take ~30 s.
@@ -318,6 +343,11 @@ test("killing the hub and starting it again reconnects the page by itself", asyn
   await expect
     .poll(async () => (await hubState()).webrtc.phones.filter((p) => p.connected).map((p) => p.display))
     .toEqual(["Kamera R"]);
+  // intercom#36: the page tried while visible and the hub did not answer: the hub's side.
+  const back = await phoneBack("Kamera R");
+  expect(back).toContain('cause="hub_unreachable"');
+  expect(num(back, "failed_offers"), back).toBeGreaterThanOrEqual(1);
+  expect(back, "a restarted hub knows no claim: a fresh session").not.toContain("reconnect_of");
 
   // While the hub was DOWN the browser itself logs its network line for each refused request
   // (network class, never a JS error). Outside that
@@ -423,6 +453,81 @@ test("a connected phone stays awake; a lost session turns the screen red and sou
   for (const line of seen.slice(outageFrom, outageTo)) {
     expect(line, "only the browser's own network lines while the hub is down").toMatch(
       /^error: Failed to load resource: net::ERR_CONNECTION_REFUSED$/
+    );
+  }
+});
+
+// intercom#36 (owner 7.12.2026): every reconnect tells the hub WHY the phone was gone, so each
+// outage of an event is classified phone-side vs network / hub (scripts/phone_report.py).
+test("a page hidden long enough to lose its session reports it on the reconnect: phone side", async ({ page }) => {
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera H");
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  const oldId = (await hubState()).webrtc.phones.find((p) => p.display === "Kamera H").id;
+  await blindStats(page);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(6000);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expectConnected(page);
+  const back = await phoneBack("Kamera H");
+  expect(back).toContain('cause="hidden"');
+  expect(back).toContain('trigger="resume_probe"');
+  expect(back, "its own earlier session").toContain(`reconnect_of="${oldId}"`);
+  expect(num(back, "hidden_ms"), back).toBeGreaterThanOrEqual(5500);
+  expect(num(back, "away_ms"), back).toBeGreaterThanOrEqual(num(back, "hidden_ms"));
+  expect(back).toContain("reload=false");
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+});
+
+test("a page that went offline reports the network on the reconnect", async ({ page, context }) => {
+  test.setTimeout(60000);
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera N");
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  const outageFrom = seen.length;
+  await context.setOffline(true);
+  // The session breaks while offline (the page rebuilds it; its offers cannot reach the hub).
+  await page.evaluate(() => scheduleReconnect());
+  await expect(page.locator('[data-role="conn"]')).toHaveAttribute("data-state", "reconnecting");
+  await page.waitForTimeout(3000);
+  await context.setOffline(false);
+  await expectConnected(page, 20000);
+  const outageTo = seen.length;
+  const back = await phoneBack("Kamera N");
+  expect(back).toContain('cause="network"');
+  // The episode starts at the first offer the hub did not take (the test's own rebuild is not
+  // a loss the page saw); the offline span counts from there.
+  expect(back).toContain('trigger="offer_failed"');
+  expect(num(back, "offline_ms"), back).toBeGreaterThanOrEqual(1000);
+  expect(num(back, "away_ms"), back).toBeGreaterThanOrEqual(num(back, "offline_ms"));
+  expect(num(back, "net_changes"), back).toBeGreaterThanOrEqual(1);
+  expect(num(back, "failed_offers"), back).toBeGreaterThanOrEqual(1);
+  // A visible return that keeps the live session reports nothing new.
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(1000);
+  await page.evaluate(() => {
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(2000);
+  expect(hubLines("Kamera N", "webrtc: phone back").length, "nothing was lost: no report").toBe(1);
+
+  const outside = [...seen.slice(0, outageFrom), ...seen.slice(outageTo)];
+  expect(outside, "browser console must stay clean outside the offline window").toEqual([]);
+  for (const line of seen.slice(outageFrom, outageTo)) {
+    expect(line, "only the browser's own network lines while offline").toMatch(
+      /^error: Failed to load resource: net::ERR_INTERNET_DISCONNECTED$/
     );
   }
 });

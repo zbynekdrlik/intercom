@@ -353,7 +353,9 @@ impl Phone {
         let answer = post_offer(&body).await;
         if answer.is_err() {
             // The hub did not take the offer: counted while the page is visible (intercom#36).
-            self.away.borrow_mut().offer_failed(js::page_visible());
+            self.away
+                .borrow_mut()
+                .offer_failed(js::now(), js::page_visible());
         }
         if my != self.gen() {
             // This session was torn down while the answer was on its way: the hub holds a slot

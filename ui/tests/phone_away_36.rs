@@ -97,34 +97,50 @@ fn the_loss_while_offline_is_network_with_the_open_offline_span() {
     a.lost(20_000.0, Trigger::PcFailed); // offline long before: still the network
     let r = a.report(30_000.0, None).unwrap();
     assert_eq!(r.cause, "network");
-    assert_eq!(r.offline_ms, 30_000);
+    assert_eq!(r.offline_ms, 10_000); // counted from the loss
 }
 
 #[test]
 fn failed_offers_while_visible_are_the_hub_hidden_ones_are_not() {
     let mut a = Away::default();
     a.lost(0.0, Trigger::PcFailed);
-    a.offer_failed(false);
+    a.offer_failed(1.0, false);
     assert_eq!(a.report(1.0, None).unwrap().cause, "link_lost");
-    a.offer_failed(true);
-    a.offer_failed(true);
+    a.offer_failed(2.0, true);
+    a.offer_failed(3.0, true);
     let r = a.report(9000.0, None).unwrap();
     assert_eq!(r.cause, "hub_unreachable");
     assert_eq!(r.failed_offers, 2);
+    assert_eq!(r.trigger, Some("pc_failed"));
 }
 
 #[test]
-fn an_offer_failure_without_an_episode_counts_nothing() {
+fn an_offer_failure_opens_the_episode_and_counts_itself() {
     let mut a = Away::default();
-    a.offer_failed(true);
-    assert!(!a.open());
+    a.offer_failed(5000.0, true);
+    let r = a.report(9000.0, None).unwrap();
+    assert_eq!(r.cause, "hub_unreachable");
+    assert_eq!(r.failed_offers, 1);
+    assert_eq!(r.trigger, Some("offer_failed"));
+    assert_eq!(r.away_ms, 4000);
+}
+
+#[test]
+fn spans_before_the_episode_count_from_its_start() {
+    let mut a = Away::default();
+    a.offline(0.0);
+    a.lost(10_000.0, Trigger::MediaStall);
+    assert_eq!(a.report(12_000.0, None).unwrap().offline_ms, 2000);
+    a.online(13_000.0);
+    let r = a.report(14_000.0, None).unwrap();
+    assert_eq!((r.offline_ms, r.away_ms), (3000, 4000));
 }
 
 #[test]
 fn the_network_wins_over_the_hub() {
     let mut a = Away::default();
     a.lost(0.0, Trigger::MediaStall);
-    a.offer_failed(true);
+    a.offer_failed(50.0, true);
     a.offline(100.0);
     assert_eq!(a.report(200.0, None).unwrap().cause, "network");
 }

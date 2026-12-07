@@ -188,7 +188,7 @@ impl Away {
     pub fn visible(&mut self, now: f64) {
         if let Some(t) = self.hidden_at.take() {
             if let Some(e) = self.episode.as_mut() {
-                e.hidden_ms += (now - t).max(0.0);
+                e.hidden_ms += (now - t.max(e.start_ms)).max(0.0);
             }
         }
     }
@@ -217,7 +217,7 @@ impl Away {
         if let Some(e) = self.episode.as_mut() {
             e.net_changes += 1;
             if let Some(t) = was {
-                e.offline_ms += (now - t).max(0.0);
+                e.offline_ms += (now - t.max(e.start_ms)).max(0.0);
             }
         }
     }
@@ -241,9 +241,11 @@ impl Away {
         e.trigger.get_or_insert(trigger);
     }
 
-    /// An offer failed; counted while the page is visible (a hidden page's failures are the
-    /// browser's suspension, not the hub).
-    pub fn offer_failed(&mut self, visible: bool) {
+    /// The hub did not take an offer: the session is lost (it opens the episode when none runs);
+    /// counted while the page is visible (a hidden page's failures are the browser's suspension,
+    /// not the hub).
+    pub fn offer_failed(&mut self, now: f64, visible: bool) {
+        self.lost(now, Trigger::OfferFailed);
         if visible {
             if let Some(e) = self.episode.as_mut() {
                 e.failed_offers += 1;
@@ -272,8 +274,11 @@ impl Away {
     /// `None` without an episode.
     pub fn report(&self, now: f64, net_type: Option<&str>) -> Option<AwayReport> {
         let e = self.episode.as_ref()?;
-        let hidden = e.hidden_ms + self.hidden_at.map_or(0.0, |t| (now - t).max(0.0));
-        let offline = e.offline_ms + self.offline_at.map_or(0.0, |t| (now - t).max(0.0));
+        // An open span counts from the episode's start at the earliest (the page may have been
+        // offline before it lost its session).
+        let open = |at: Option<f64>| at.map_or(0.0, |t| (now - t.max(e.start_ms)).max(0.0));
+        let hidden = e.hidden_ms + open(self.hidden_at);
+        let offline = e.offline_ms + open(self.offline_at);
         let cause = classify(e, offline);
         Some(AwayReport {
             cause: cause.as_str(),
