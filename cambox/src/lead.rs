@@ -37,7 +37,9 @@
 
 use intercom_audio::asrc::{self, ReadPoint, ASRC_HISTORY, ASRC_LOOKAHEAD};
 
+use crate::card::PERIOD_FRAMES;
 use crate::return_queue::BLOCK_FRAMES;
+use crate::wire::SAMPLE_RATE;
 
 /// The default lead kept in the ring and the URBs just before a write (the config's
 /// `playback_lead_frames`): 5.3 ms for the thread to wake late. 128 (2.7 ms) underran on cam7.
@@ -53,8 +55,8 @@ pub const LEAD_MARGIN_MAX_FRAMES: i64 = 768;
 /// (`snd_usb_pcm_delay`), so a reading is 0..47 frames high, 23.5 on average: the 1 s mean of the
 /// readings is steered to the margin plus that.
 pub const DELAY_READ_BIAS_FRAMES: f64 = 23.5;
-/// Writes per steering step: one second of 256-frame blocks.
-pub const STEER_WRITES: u32 = 188;
+/// Writes per steering step: one second of writes of [`PERIOD_FRAMES`].
+pub const STEER_WRITES: u32 = (SAMPLE_RATE as usize).div_ceil(PERIOD_FRAMES) as u32;
 /// The proportional part, in ppm per frame of the 1 s mean off its goal (one ppm moves the lead by
 /// 0.048 frames a second). With the integral below the loop is damped (about 1.2) and takes up a
 /// 540 ppm offset within half a minute, the lead 1.7 ms off meanwhile (`tests/sidetone_bench.rs`).

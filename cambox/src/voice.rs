@@ -36,13 +36,18 @@ impl Voice {
         }
     }
 
-    /// Captured samples of an UNMUTED mic: feed the raw sidetone, and make the packets' audio.
-    pub fn mic(&mut self, captured: &[i16]) -> Vec<MicAudio> {
+    /// Captured samples of an UNMUTED mic, as soon as they are read: the raw sidetone for the next
+    /// [`Voice::headset`].
+    pub fn sidetone(&mut self, captured: &[i16]) {
         for &sample in captured {
             if self.sidetone.len() < SIDETONE_MAX {
                 self.sidetone.push_back(sample);
             }
         }
+    }
+
+    /// Captured samples of an UNMUTED mic: the packets' audio.
+    pub fn mic(&mut self, captured: &[i16]) -> Vec<MicAudio> {
         let mut samples: Vec<i16> = captured
             .iter()
             .map(|&s| {
@@ -59,14 +64,9 @@ impl Voice {
             .collect()
     }
 
-    /// One block for the headset: the hub's return audio plus the sidetone. The right channel takes
-    /// the NEXT sidetone sample, as before.
-    pub fn headset(
-        &mut self,
-        returns: &[i16; BLOCK_FRAMES * 2],
-        muted: bool,
-    ) -> [i16; BLOCK_FRAMES * 2] {
-        let mut out = [0i16; BLOCK_FRAMES * 2];
+    /// What the headset plays (interleaved stereo, as long as `returns`): the hub's return audio
+    /// plus the sidetone. The right channel takes the NEXT sidetone sample, as before.
+    pub fn headset(&mut self, returns: &[i16], muted: bool, out: &mut [i16]) {
         for (i, (out, &sample)) in out.iter_mut().zip(returns).enumerate() {
             let ret = (sample as f32 * self.headphone_gain) as i32;
             let sidetone = if muted {
@@ -81,7 +81,6 @@ impl Voice {
             };
             *out = ret.saturating_add(sidetone).clamp(-32768, 32767) as i16;
         }
-        out
     }
 }
 
@@ -162,6 +161,7 @@ mod tests {
                     if let Some(ref mut lim) = limiter {
                         lim.process_buffer(&mut vban_samples);
                     }
+                    voice.sidetone(&capture_buf);
                     let packets = voice.mic(&capture_buf);
                     assert_eq!(packets.len(), 2);
                     assert_eq!(
@@ -186,11 +186,9 @@ mod tests {
                     };
                     *sample = (vban + sidetone).clamp(-32768, 32767) as i16;
                 }
-                assert_eq!(
-                    voice.headset(&returns, is_muted),
-                    playback_buf,
-                    "block {block}"
-                );
+                let mut out = [0i16; BLOCK_FRAMES * 2];
+                voice.headset(&returns, is_muted, &mut out);
+                assert_eq!(out, playback_buf, "block {block}");
             }
         }
     }
@@ -199,8 +197,10 @@ mod tests {
     fn the_largest_gains_never_overflow() {
         let gains = "mic_gain = 1000.0\nsidetone_gain = 1000.0\nheadphone_gain = 1000.0";
         let mut voice = Voice::new(&config(gains));
+        voice.sidetone(&[i16::MAX; BLOCK_FRAMES]);
         voice.mic(&[i16::MAX; BLOCK_FRAMES]);
-        let out = voice.headset(&[i16::MAX; BLOCK_FRAMES * 2], false);
+        let mut out = [0i16; BLOCK_FRAMES * 2];
+        voice.headset(&[i16::MAX; BLOCK_FRAMES * 2], false, &mut out);
         assert_eq!(out[0], i16::MAX);
     }
 }

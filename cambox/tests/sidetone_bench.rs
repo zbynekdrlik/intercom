@@ -27,13 +27,16 @@
 use std::collections::VecDeque;
 
 use intercom_audio::asrc::{ASRC_HISTORY, ASRC_LOOKAHEAD};
+use intercom_cambox::card::PERIOD_FRAMES;
 use intercom_cambox::lead::{LeadPlan, OutputClock, PlaybackLead, LEAD_MARGIN_FRAMES};
 use intercom_cambox::return_queue::BLOCK_FRAMES;
 
+/// The old loop's period and write: one network block.
 const P: f64 = BLOCK_FRAMES as f64;
+/// The service's card period and write ([`PERIOD_FRAMES`]); also its start threshold.
+const W: f64 = PERIOD_FRAMES as f64;
 /// The capture's last USB packet: 1 ms.
 const TRANSPORT: f64 = 48.0;
-const START_THRESHOLD: f64 = 256.0;
 /// Frames per USB frame, the step of the delay estimate.
 const USB_FRAME: f64 = 48.0;
 
@@ -145,12 +148,17 @@ fn simulate(s: Scenario, how: Loop) -> Outcome {
 /// The held lead after a write plus the transport, the look-ahead, the delay reading's USB frame
 /// and the 0..0.5 ms wake-up: the most the sidetone may be, in ms, at a `margin`.
 fn held_bound_ms(margin: i64) -> f64 {
-    ms(margin as f64 + P + TRANSPORT + ASRC_LOOKAHEAD as f64 + USB_FRAME + 24.0)
+    ms(margin as f64 + W + TRANSPORT + ASRC_LOOKAHEAD as f64 + USB_FRAME + 24.0)
 }
 
 /// [`simulate`] with the lead held at `margin` (the config's `playback_lead_frames`).
 fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
-    let capture_step = P / (1.0 + s.capture_ppm * 1e-6);
+    // What one read and one write move: a card period, the old loop a whole block.
+    let write = match how {
+        Loop::After => W,
+        Loop::Before { .. } => P,
+    };
+    let capture_step = write / (1.0 + s.capture_ppm * 1e-6);
     let mut lead = PlaybackLead::new(margin);
     let mut clock = OutputClock::default();
     // The input frames the resampler dropped (its queue starts with the history's silence).
@@ -167,9 +175,9 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
         ..Outcome::default()
     };
     let mut measured = 0u64;
-    // The first sample of each block still to be written: its input frame and its capture time.
+    // The first sample of each period still to be written: its input frame and its capture time.
     let mut pending: VecDeque<(f64, f64)> = VecDeque::new();
-    let blocks = (s.seconds * 48_000.0 / P) as u64;
+    let blocks = (s.seconds * 48_000.0 / write) as u64;
     for k in 0..blocks {
         let captured_end = capture_step * (k + 1) as f64;
         let now = captured_end + TRANSPORT + s.wake.late(k);
@@ -182,7 +190,7 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
             }
             Loop::Before { .. } => (LeadPlan::Keep, 1.0),
         };
-        let input = ASRC_HISTORY as f64 + P * k as f64;
+        let input = ASRC_HISTORY as f64 + write * k as f64;
         pending.push_back((input, captured_end - capture_step));
         let silence = match plan {
             LeadPlan::Prime(n) if !stream.xrun => n as f64,
@@ -191,7 +199,7 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
         // Which input frame each written frame carries.
         let (first, step, frames) = match how {
             Loop::After => {
-                clock.push(BLOCK_FRAMES);
+                clock.push(PERIOD_FRAMES);
                 let take = clock.take(ratio);
                 let first = dropped + take.read.pos;
                 dropped += take.drop as f64;
@@ -208,7 +216,7 @@ fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
         } else {
             out.primes += u64::from(silence > 0.0 && k > 0);
             stream.written += silence + frames;
-            if stream.since.is_none() && stream.written - stream.base >= START_THRESHOLD {
+            if stream.since.is_none() && stream.written - stream.base >= write {
                 stream.since = Some(now);
             }
         }
@@ -275,7 +283,7 @@ fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_and_never_dr
     let after = simulate(STEADY, Loop::After);
     report(STEADY.name, "after", &after);
     // The lead after the write, the transport, the resampler's look-ahead and the wake-up.
-    let held = LEAD_MARGIN_FRAMES as f64 + P + TRANSPORT + ASRC_LOOKAHEAD as f64;
+    let held = LEAD_MARGIN_FRAMES as f64 + W + TRANSPORT + ASRC_LOOKAHEAD as f64;
     assert!(after.min >= held - USB_FRAME && after.max <= held + USB_FRAME + 24.0);
     assert!(
         ms(after.max) < held_bound_ms(LEAD_MARGIN_FRAMES),

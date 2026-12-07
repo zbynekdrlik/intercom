@@ -5,14 +5,14 @@
 use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 
-use crate::card::{Capture, Card, CardError, Playback};
+use crate::card::{Capture, Card, CardError, Playback, PERIOD_FRAMES, RING_FRAMES};
 use crate::playback_stall::{card_index_from_link, CardIdentity, IdentityRead};
-use crate::return_queue::BLOCK_FRAMES;
 use crate::wire::SAMPLE_RATE;
 
-/// Four periods of 256 frames: about 21 ms.
-const PERIOD: i64 = BLOCK_FRAMES as i64;
-const BUFFER: i64 = 4 * PERIOD;
+/// The period: what one read or write moves, and the playback's start threshold.
+const PERIOD: i64 = PERIOD_FRAMES as i64;
+/// The ring: 1024 frames, about 21 ms.
+const BUFFER: i64 = RING_FRAMES as i64;
 
 pub struct AlsaCard {
     id: String,

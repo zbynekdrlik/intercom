@@ -2,6 +2,18 @@
 //! fake service use others. Dropping a stream closes it at once, without playing out its buffer.
 
 use crate::playback_stall::{CardIdentity, IdentityRead};
+use crate::return_queue::BLOCK_FRAMES;
+
+/// The card's period, and what the audio loop reads and writes at a time (intercom#55). The
+/// network side keeps [`BLOCK_FRAMES`]: one block is read and written in
+/// [`PERIODS_PER_BLOCK`] periods.
+pub const PERIOD_FRAMES: usize = BLOCK_FRAMES;
+/// Periods per network block.
+pub const PERIODS_PER_BLOCK: usize = BLOCK_FRAMES / PERIOD_FRAMES;
+/// The card's ring, both directions: 1024 frames (21 ms).
+pub const RING_FRAMES: usize = 4 * BLOCK_FRAMES;
+
+const _: () = assert!(PERIODS_PER_BLOCK * PERIOD_FRAMES == BLOCK_FRAMES);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CardError {
