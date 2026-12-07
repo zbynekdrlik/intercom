@@ -48,6 +48,10 @@ enum Wake {
     Spread(f64),
     /// [`Wake::Spread`], plus this much later every 2000 blocks (10.7 s).
     WithStall(f64, f64),
+    /// [`Wake::Spread`], plus on every 40th block or so a late wake of 0 .. `late` more: a
+    /// SCHED_OTHER thread at nice 10 on a busy camera (cam7 1.9.45, 7.12.2026: 0..50 underruns
+    /// per 10 s at a 128-frame lead, so wakes later than 2.7 ms many times a second).
+    Busy(f64, f64),
 }
 
 impl Wake {
@@ -56,6 +60,15 @@ impl Wake {
         match self {
             Wake::Spread(max) => spread(max),
             Wake::WithStall(max, stall) => spread(max) + if k % 2000 == 1000 { stall } else { 0.0 },
+            Wake::Busy(max, late) => {
+                let busy = k.wrapping_mul(2_654_435_761) % 40 == 7;
+                spread(max)
+                    + if busy {
+                        (k * 104_729 % 97) as f64 / 96.0 * late
+                    } else {
+                        0.0
+                    }
+            }
         }
     }
 }
@@ -335,4 +348,19 @@ fn the_margin_covers_a_late_wake_up() {
     );
     assert!(uncovered.underruns > 0 && uncovered.primes == uncovered.underruns);
     assert!(ms(uncovered.end) < 10.0, "back at the held lead");
+}
+
+/// The live finding (intercom#55, cam7 1.9.45, 7.12.2026): a writer that wakes up to ~4 ms late
+/// (the `audio` thread without real-time priority) underruns a 128-frame lead again and again
+/// (0..50 per 10 s live, each an audible gap). The default lead must cover it: 0 underruns.
+#[test]
+fn a_late_waking_writer_never_underruns_at_the_default_lead() {
+    let busy = Scenario {
+        name: "a busy camera: 0..4 ms late on every 40th block",
+        wake: Wake::Busy(24.0, 192.0),
+        ..STEADY
+    };
+    let o = simulate(busy, Loop::After);
+    report(busy.name, "after, the default lead", &o);
+    assert_eq!(o.underruns, 0, "{o:?}");
 }
