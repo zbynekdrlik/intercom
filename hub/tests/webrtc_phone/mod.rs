@@ -183,6 +183,8 @@ pub struct ClientOpts {
     /// arrives. The 29.11. shape: the page's 4 s media watchdog never fired, so the phones kept
     /// hearing the room while their checks went missing.
     pub gap_uplink_only: bool,
+    /// The offer's `away` object (intercom#36: why the page was gone), sent as given.
+    pub away: Option<serde_json::Value>,
 }
 
 pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
@@ -199,6 +201,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         pwa_backoff,
         gap,
         gap_uplink_only,
+        away,
     } = o;
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let local = socket.local_addr().unwrap();
@@ -223,6 +226,9 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
     let mut body = serde_json::json!({ "sdp": sdp, "display": display });
     if let Some(r) = replaces {
         body["replaces"] = serde_json::json!(r);
+    }
+    if let Some(a) = away {
+        body["away"] = a;
     }
     let url = format!("{base}/api/phone/offer");
     let deadline = Instant::now() + retry_for.unwrap_or_default();

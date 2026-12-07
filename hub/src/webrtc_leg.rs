@@ -41,6 +41,7 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 use tokio::sync::{mpsc, oneshot};
 
 use crate::dante_guard::DanteGuard;
+use crate::phone_away::AwayReport;
 use crate::phone_codec::RxDecoder;
 use crate::phone_pacing::{IntervalStats, FRAME_48K};
 use crate::turn::{refresh_wait_s, TurnMinter, TURN_REFRESH_RETRY_S, TURN_TTL_S};
@@ -396,6 +397,8 @@ enum Command {
         display: String,
         /// The offer's plausible addresses (the TURN permissions the phone needs).
         peers: Vec<IpAddr>,
+        /// Why the phone was gone, when its page says (intercom#36).
+        away: Option<AwayReport>,
         reply: oneshot::Sender<Result<PhoneId, SignalError>>,
     },
     Release {
@@ -488,6 +491,7 @@ impl WebrtcHandle {
             }
         };
         let display = req.display;
+        let away = req.away;
         let rtc = Box::new(rtc);
         let id = self
             .ask(|reply| Command::Adopt {
@@ -495,6 +499,7 @@ impl WebrtcHandle {
                 rtc,
                 display,
                 peers,
+                away,
                 reply,
             })
             .await?;
@@ -861,6 +866,9 @@ struct Phone {
     via_relay: Option<bool>,
     /// When its last datagram came through the relay.
     last_relay_rx: Option<Instant>,
+    /// Why the phone was gone before this session (its page's report, intercom#36): logged
+    /// once as `webrtc: phone back` when the session connects, then dropped.
+    away: Option<AwayReport>,
 }
 
 struct PendingReservation {
@@ -1133,9 +1141,10 @@ impl NetTask {
                 rtc,
                 display,
                 peers,
+                away,
                 reply,
             } => {
-                let r = self.adopt(reservation, *rtc, display, peers);
+                let r = self.adopt(reservation, *rtc, display, peers, away);
                 let _ = reply.send(r);
             }
             Command::TurnCredentials(creds) => {
@@ -1280,6 +1289,7 @@ impl NetTask {
         rtc: Rtc,
         name: String,
         peers: Vec<IpAddr>,
+        away: Option<AwayReport>,
     ) -> Result<PhoneId, SignalError> {
         let Some(i) = self.reservations.iter().position(|p| p.r == r) else {
             // The reservation expired while the answer was built.
@@ -1341,6 +1351,7 @@ impl NetTask {
             peers,
             via_relay: None,
             last_relay_rx: None,
+            away,
         });
         // Its offer's addresses get a TURN permission now, before its first check comes.
         self.update_turn_wanted(Instant::now());
@@ -1746,6 +1757,27 @@ fn poll_phone(
     }
 }
 
+/// One line per reconnect with the page's report of why it was gone (intercom#36): the
+/// per-event report (`scripts/phone_report.py`) classifies the outage from it.
+fn log_phone_back(phone: &Phone, reconnect_of: Option<String>, a: &AwayReport) {
+    tracing::info!(
+        phone = %phone.id.short(),
+        display = %phone.display,
+        reconnect_of,
+        cause = a.cause,
+        away_ms = a.away_ms,
+        hidden_ms = a.hidden_ms,
+        frozen_ms = a.frozen_ms,
+        offline_ms = a.offline_ms,
+        net_changes = a.net_changes,
+        failed_offers = a.failed_offers,
+        reload = a.reload,
+        trigger = a.trigger,
+        net_type = a.net_type,
+        "webrtc: phone back"
+    );
+}
+
 fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
     match ev {
         Event::IceConnectionStateChange(s) => {
@@ -1773,12 +1805,19 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
         Event::Connected => {
             phone.connected = true;
             phone.changed = true;
+            // intercom#36: the old id this session reconnects (the offer's spent claim), so the
+            // per-event report tells a page's own reconnect from a fresh join (reload / new phone).
+            let reconnect_of = phone.claim.map(|(id, _)| id.short());
             tracing::info!(
                 phone = %phone.id.short(),
                 display = %phone.display,
                 slot = phone.slot,
+                reconnect_of,
                 "webrtc: phone session started (ICE + DTLS up)"
             );
+            if let Some(a) = phone.away.take() {
+                log_phone_back(phone, reconnect_of, &a);
+            }
         }
         Event::MediaAdded(m) => {
             if m.kind == MediaKind::Audio && phone.mid.is_none() {

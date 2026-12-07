@@ -1161,6 +1161,64 @@ signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/
   must land near 40 KB/s (+ the 80 KB burst), the same on the box's `127.0.0.1:8790` at the full
   rate; the hub logs `interkom picture: a client through Cloudflare, paced to 40000 B/s`.
 
+## The per-event phone report + why a phone was gone (intercom#36, owner 7.12.2026)
+
+The owner's acceptance is long-term stability measured on real events: a report after every
+event, every outage explained, three events in a row with none hub/network-side.
+
+- **The report:** `scripts/phone_report.py` (stdlib; `tests/python/test_phone_report_36.py`). On
+  the box (read-only): `journalctl -u intercom-hub -o short-iso --since "<from>" --until "<to>" |
+  python3 scripts/phone_report.py --since <from> --until <to>` (ISO; no offset = Europe/Bratislava;
+  it prints local times). Per display name: connected time, each outage (start, length, side,
+  how it healed) and a `=` line; last a `SUMMARY:` line, which ends with `every outage explained,
+  none hub/network-side` when that holds.
+- **What it reads** (`webrtc_leg.rs`, keyed by `phone` = short id and `display`): `phone session
+  started` (+ `reconnect_of` = the id whose claim the offer spent, since 1.9.48), `ICE disconnected,
+  keeping the session for the grace` / `ICE recovered` (`after_ms`: an outage healed within the
+  grace), `phone session ended` (`why`), `phone renamed` (`new`), `phone back` (below), `phone leg
+  listening` (= a hub start: every open session ends at the OLD hub's last journal line, its last
+  sign of life, side `hub`). The display is logged UNQUOTED (`display=Jozef 7 why=...`) and anyone
+  may name a phone: the parser cuts it at the LAST occurrence of the key the hub logs after it
+  (`slot` / `why` / `grace_ms` / `after_ms` / `cause`), so a name like `x why=left` injects
+  nothing.
+- **Rows are PHONES, not names** (review round 1: two phones on the default `Kameraman`, or a
+  rename, mixed outages up). Sessions chain by `reconnect_of`; a fresh join (no claim: a reload,
+  a restarted hub) continues the same-named session that ended last within 30 min and that
+  nothing continues yet. Two phones of one name on at once are two rows (`Kameraman (2)`). An
+  outage starts when the PAGE was gone (`away_ms` back from its reconnect), which can be before
+  the hub ended the session: that stretch is taken out of the connected time.
+- **The page's report (`away`).** The page keeps an away episode (`ui/src/phone_away.rs`, pure,
+  `ui/tests/phone_away_36.rs`; browser glue `ui/src/phone/away.rs` + hooks in `mod.rs` /
+  `system.rs`) from the moment it was hidden, froze, or lost its session (`Phone::lose(trigger)`,
+  an offer the hub did not take) until it is connected again; a return that KEEPS the session ends
+  it unreported. The reconnect's own offer carries it as the additive `away` object of `POST
+  /api/phone/offer` (no new route or port); the hub bounds it (`hub/src/phone_away.rs`: fixed
+  cause / trigger / net-type lists, anything else `other`, numbers clamped, a malformed one
+  dropped, never a refused offer) and logs ONE `webrtc: phone back` line when that session
+  connects (`cause`, `away_ms`, `hidden_ms`, `frozen_ms`, `offline_ms`, `net_changes`,
+  `failed_offers`, `reload`, `trigger`, `net_type`, `reconnect_of`).
+- **Causes -> sides:** `hidden` (screen locked / app in background), `frozen` (a gap in the page's
+  own 1 s ticks; ignored on a hidden page), `reload` (a page loaded within 30 min of the previous
+  page's last sign of life, `interkom.alive` in localStorage, AND either that page was hidden (iOS
+  killed it in the background: `hidden` with `reload=true`) or this load's navigation type is
+  `reload`; a page closed on purpose and opened again reports nothing, `left`) -> phone; a loss
+  while the page is STILL hidden (it reconnected hidden) is `hidden` again; `network` (offline,
+  or a connection TYPE change within 15 s before the loss; `navigator.connection` `change` also
+  fires on rtt / downlink, ignored),
+  `link_lost` (visible, network unchanged, the hub answered: the media path broke) -> network;
+  `hub_unreachable` (an offer the hub did not take while visible) -> hub. The start of the episode
+  wins (hidden / frozen), then network, then hub, then reload, else link_lost. No report (an
+  older page) = `unknown`; a page closed (`why="left"`) = `left`, not an outage at the end.
+- **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
+  background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
+  `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
+- **Gotcha (tests):** a pytest loading a script with `@dataclass` through `importlib` must put the
+  module into `sys.modules` before `exec_module` (dataclasses look their module up by name;
+  `AttributeError: 'NoneType' object has no attribute '__dict__'` otherwise).
+- **E2E** (`webrtc.spec.js`, the hub's `hub.log`): a page hidden past its session reports
+  `hidden` with its hidden time and `reconnect_of`; an offline page `network`; the killed-hub test
+  `hub_unreachable` (a restarted hub knows no claim: no `reconnect_of`).
+
 ## The service worker must never proxy the picture stream (issue 1379, 27.9.2026)
 
 - **What broke.** `web/sw.js` answered every fetch with `respondWith(fetch(event.request))`,

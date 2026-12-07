@@ -1,0 +1,436 @@
+#!/usr/bin/env python3
+"""Per-event phone report from the hub's own journal (intercom#36, owner 7.12.2026: long-term
+stability is measured on real events, not a one-off test).
+
+Usage (the supervisor, read-only on the box):
+
+    journalctl -u intercom-hub -o short-iso --since "2026-12-06 07:00" --until "2026-12-06 12:00" \\
+        | python3 scripts/phone_report.py --since 2026-12-06T07:00+01:00 --until 2026-12-06T12:00+01:00
+
+The window may also be left out (the whole input). Times in the window flags without an offset are
+Europe/Bratislava local; the report prints local times.
+
+It reads the `webrtc:` lines of `hub/src/webrtc_leg.rs` (keyed by `phone` = the session's short id
+and `display`): `phone session started` (+ `reconnect_of` since 1.9.48), `ICE disconnected, keeping
+the session for the grace`, `ICE recovered`, `phone session ended` (`why`), `phone renamed`,
+`phone back` (the page's own report of why it was gone, 1.9.48) and `phone leg listening` (a hub
+start: every open session ended at the old hub's last line). Sessions are chained per PHONE: a
+reconnect follows the id it names; a fresh join (a reload, a restarted hub) follows the session of
+the same name that ended last. Per phone it prints the connected time, every outage (start,
+length, cause side, how it healed) and a summary line; then one summary line for the whole event.
+
+Cause sides: `phone` (the page was hidden / the screen locked, froze, or was reloaded), `network`
+(offline or a connection change, or the media path broke while the page stayed visible), `hub` (the
+page could not reach the hub, or the hub restarted), `left` (the page was closed), `unknown` (an
+older page or no report).
+
+Stdlib only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+LOCAL = ZoneInfo("Europe/Bratislava")
+
+# `2026-12-06T09:24:03.443016Z  INFO intercom_hub::webrtc_leg: webrtc: ...` (the tracing line,
+# with or without journalctl's own prefix in front of it).
+LINE = re.compile(
+    r"(?P<ts>\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z)\s+(?P<level>[A-Z]+)\s+(?P<target>[\w:]+): (?P<msg>.*)$"
+)
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+FIELD = re.compile(r"(?:^| )([a-z_]+)=")
+# journalctl -o short-iso's own timestamp (any unit line, e.g. systemd's "Stopping ...").
+JOURNAL_TS = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:[+-]\d\d:?\d\d|Z)) ")
+
+MESSAGES = {
+    "started": "webrtc: phone session started (ICE + DTLS up)",
+    "ended": "webrtc: phone session ended",
+    "grace": "webrtc: ICE disconnected, keeping the session for the grace",
+    "recovered": "webrtc: ICE recovered",
+    "renamed": "webrtc: phone renamed",
+    "back": "webrtc: phone back",
+    "listening": "webrtc: phone leg listening",
+}
+# The field the hub logs right after the free-text `display` of each line (tracing keeps the
+# order). The display is unquoted and anyone may name a phone, so it ends at the LAST occurrence
+# of that key: a name such as `x why=left` or `x reconnect_of=abc` cannot inject a field.
+AFTER_DISPLAY = {
+    "started": "slot",
+    "ended": "why",
+    "grace": "grace_ms",
+    "recovered": "after_ms",
+    "back": "cause",
+}
+RECONNECT_OF_TAIL = re.compile(r' reconnect_of="?([0-9a-f]{8})"?$')
+
+# The page's causes (hub/src/phone_away.rs CAUSES) -> the side.
+SIDE_OF_CAUSE = {
+    "hidden": "phone",
+    "frozen": "phone",
+    "reload": "phone",
+    "network": "network",
+    "link_lost": "network",
+    "hub_unreachable": "hub",
+}
+SIDES = ("phone", "network", "hub", "left", "unknown")
+HUB_RESTART = "hub restart"
+HEALED = "healed within the grace"
+# A fresh join (no reconnect_of: a reload, an app reopened, a restarted hub) continues the phone
+# whose session of the same name ended last, within this long.
+RELINK_S = 30 * 60
+
+
+@dataclass
+class Event:
+    at: datetime
+    kind: str
+    fields: dict[str, str]
+
+
+@dataclass
+class Session:
+    phone: str
+    display: str
+    start: datetime
+    reconnect_of: str | None = None
+    end: datetime | None = None
+    why: str | None = None
+    back: dict[str, str] | None = None
+    healed: list[tuple[datetime, float]] = field(default_factory=list)
+    linked: bool = False  # a later session of the same phone continues this one
+
+
+@dataclass
+class Outage:
+    start: datetime
+    length_s: float
+    side: str
+    detail: str
+    healed: str
+
+
+def unquote(v: str) -> str:
+    v = v.strip()
+    return v[1:-1] if len(v) >= 2 and v[0] == '"' and v[-1] == '"' else v
+
+
+def parse_fields(rest: str) -> dict[str, str]:
+    """`k=v k2="v 2"`; an unquoted value runs to the next ` key=` (the last one of a key wins)."""
+    out: dict[str, str] = {}
+    marks = list(FIELD.finditer(rest))
+    for i, m in enumerate(marks):
+        end = marks[i + 1].start() if i + 1 < len(marks) else len(rest)
+        out[m.group(1)] = unquote(rest[m.end() : end])
+    return out
+
+
+def parse_message(kind: str, rest: str) -> dict[str, str]:
+    """A known line's fields, its free-text display (and a rename's names) cut safely."""
+    if kind == "renamed":
+        # `phone=<id> old=<name> new=<name>`: the first ` old=`, the last ` new=`.
+        at_old, at_new = rest.find(" old="), rest.rfind(" new=")
+        if at_old < 0 or at_new < at_old:
+            return parse_fields(rest)
+        f = parse_fields(rest[:at_old])
+        f["old"] = unquote(rest[at_old + 5 : at_new])
+        f["new"] = unquote(rest[at_new + 5 :])
+        return f
+    after = AFTER_DISPLAY.get(kind)
+    at_display = rest.find(" display=")
+    if not after or at_display < 0:
+        return parse_fields(rest)
+    at_after = rest.rfind(f" {after}=")
+    if at_after < at_display:
+        return parse_fields(rest)
+    f = parse_fields(rest[:at_display])
+    display = rest[at_display + 9 : at_after]
+    if kind == "back":
+        # `display=<name> reconnect_of="<id>" cause=...`: the optional id sits before the cut.
+        m = RECONNECT_OF_TAIL.search(display)
+        if m:
+            f["reconnect_of"] = m.group(1)
+            display = display[: m.start()]
+    f.update(parse_fields(rest[at_after:]))
+    f["display"] = unquote(display)
+    return f
+
+
+def parse_line(line: str) -> Event | None:
+    """A known `webrtc:` line; `other` for any other hub or journal line (its time is the old
+    hub's last sign of life before a restart); `None` for text without a time."""
+    text = ANSI.sub("", line.rstrip("\n"))
+    m = LINE.search(text)
+    if not m:
+        j = JOURNAL_TS.match(text)
+        if not j:
+            return None
+        return Event(datetime.fromisoformat(j.group(1)), "other", {})
+    at = datetime.fromisoformat(m.group("ts").replace("Z", "+00:00"))
+    msg = m.group("msg")
+    for kind, prefix in MESSAGES.items():
+        if msg.startswith(prefix):
+            return Event(at, kind, parse_message(kind, msg[len(prefix) :]))
+    return Event(at, "other", {})
+
+
+def parse_when(text: str) -> datetime:
+    t = datetime.fromisoformat(text)
+    return t if t.tzinfo else t.replace(tzinfo=LOCAL)
+
+
+def sessions_from(events: list[Event]) -> list[Session]:
+    """Build every session from the journal lines (in time order). A hub start ends every open
+    session at the old hub's last line (its last sign of life), never at the new hub's start."""
+    open_by_phone: dict[str, Session] = {}
+    done: list[Session] = []
+    pending_grace: dict[str, datetime] = {}
+    last_at: datetime | None = None
+    for e in sorted(events, key=lambda e: e.at):
+        f = e.fields
+        ph = f.get("phone", "")
+        if e.kind == "listening":
+            for s in open_by_phone.values():
+                s.end = max(s.start, last_at) if last_at else e.at
+                s.why = HUB_RESTART
+                done.append(s)
+            open_by_phone.clear()
+        elif e.kind == "started":
+            open_by_phone[ph] = Session(ph, f.get("display", "?"), e.at, f.get("reconnect_of"))
+        elif e.kind == "back" and ph in open_by_phone:
+            open_by_phone[ph].back = f
+        elif e.kind == "renamed" and ph in open_by_phone:
+            open_by_phone[ph].display = f.get("new", open_by_phone[ph].display)
+        elif e.kind == "grace":
+            pending_grace[ph] = e.at
+        elif e.kind == "recovered" and ph in open_by_phone:
+            ms = float(f.get("after_ms", "0") or 0)
+            since = pending_grace.pop(ph, e.at - timedelta(milliseconds=ms))
+            open_by_phone[ph].healed.append((since, ms / 1000))
+        elif e.kind == "ended" and ph in open_by_phone:
+            s = open_by_phone.pop(ph)
+            s.end, s.why = e.at, f.get("why", "?")
+            if "display" in f:
+                s.display = f["display"]
+            done.append(s)
+        if e.kind != "listening":
+            last_at = e.at
+    done.extend(open_by_phone.values())
+    return sorted(done, key=lambda s: s.start)
+
+
+def link(sessions: list[Session]) -> list[list[Session]]:
+    """Chain the sessions per phone: a reconnect follows the session it names (`reconnect_of`);
+    a fresh join follows the session of the same name that ended last within RELINK_S and that
+    nothing continues yet. Two phones of one name stay apart while both are on."""
+    by_id: dict[str, Session] = {}
+    chains: list[list[Session]] = []
+    chain_of: dict[int, int] = {}
+    for s in sorted(sessions, key=lambda s: s.start):
+        prev = None
+        named = by_id.get(s.reconnect_of or "")
+        if named is not None and not named.linked:
+            prev = named
+        else:
+            ended = [
+                c[-1]
+                for c in chains
+                if c[-1].display == s.display
+                and c[-1].end is not None
+                and not c[-1].linked
+                and c[-1].end <= s.start
+                and (s.start - c[-1].end).total_seconds() <= RELINK_S
+            ]
+            if ended:
+                prev = max(ended, key=lambda x: x.end)
+        if prev is not None:
+            prev.linked = True
+            idx = chain_of[id(prev)]
+            chains[idx].append(s)
+        else:
+            idx = len(chains)
+            chains.append([s])
+        chain_of[id(s)] = idx
+        by_id[s.phone] = s
+    return chains
+
+
+def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
+    """The outage between `prev`'s end and `nxt`'s start: its side and a short detail."""
+    if prev.why == HUB_RESTART:
+        return "hub", "the hub restarted"
+    back = nxt.back if nxt else None
+    # A page closed on purpose and opened again is `left`, unless the page says it was a reload.
+    if back and not (prev.why == "left" and back.get("reload") != "true"):
+        cause = back.get("cause", "?")
+        bits = [f"page: {cause}"]
+        for k in ("hidden_ms", "frozen_ms", "offline_ms"):
+            if back.get(k, "0") not in ("0", ""):
+                bits.append(f"{k[:-3]} {int(back[k]) / 1000:.1f} s")
+        if back.get("trigger"):
+            bits.append(f"trigger {back['trigger']}")
+        if back.get("net_type"):
+            bits.append(back["net_type"])
+        return SIDE_OF_CAUSE.get(cause, "unknown"), ", ".join(bits)
+    if prev.why == "left":
+        return "left", "page closed"
+    return "unknown", "no page report"
+
+
+def why_line(detail: str, why: str | None) -> str:
+    """The outage's detail plus the hub's end reason (once)."""
+    return detail if why == HUB_RESTART else f"{detail}; hub: {why}"
+
+
+def clip(t: datetime, lo: datetime | None, hi: datetime | None) -> datetime:
+    if lo and t < lo:
+        return lo
+    if hi and t > hi:
+        return hi
+    return t
+
+
+def chain_rows(chain: list[Session], until: datetime | None) -> tuple[float, list[Outage]]:
+    """One phone's connected time and outages. An outage starts when the PAGE was gone (its own
+    away time, which may begin while the hub still held the session: that stretch is then not
+    connected time), else at the hub's end of the session."""
+    connected = 0.0
+    outages: list[Outage] = []
+    for i, s in enumerate(chain):
+        end = s.end or until or s.start
+        connected += max(0.0, (end - s.start).total_seconds())
+        for at, length_s in s.healed:
+            outages.append(Outage(at, length_s, "network", "ICE gap", HEALED))
+        if s.end is None:
+            continue
+        nxt = chain[i + 1] if i + 1 < len(chain) else None
+        side, detail = side_of(s, nxt)
+        if nxt is None:
+            if s.why == "left":
+                continue  # the page was closed at the end: no dropout
+            gone = (until - s.end).total_seconds() if until else 0.0
+            outages.append(Outage(s.end, max(0.0, gone), side, why_line(detail, s.why), "did not come back"))
+            continue
+        gone_at = s.end
+        if nxt.back and side != "left":
+            page_away = float(nxt.back.get("away_ms", "0") or 0) / 1000
+            gone_at = max(s.start, min(s.end, nxt.start - timedelta(seconds=page_away)))
+            connected -= (s.end - gone_at).total_seconds()  # the hub held it, the phone was gone
+        length_s = max(0.0, (nxt.start - gone_at).total_seconds())
+        if nxt.back and nxt.back.get("reload") == "true":
+            how = "page reloaded"
+        elif nxt.reconnect_of and nxt.reconnect_of == s.phone:
+            how = "page reconnected (same page)"
+        else:
+            how = "new session (reload / new join)"
+        outages.append(Outage(gone_at, length_s, side, why_line(detail, s.why), how))
+    outages.sort(key=lambda o: o.start)
+    return connected, outages
+
+
+def per_display(sessions: list[Session], until: datetime | None):
+    """{name: (connected_s, [Outage], sessions)} per phone (a chain of sessions, named by its last
+    display; a second phone of the same name gets ` (2)`)."""
+    out = {}
+    for chain in link(sessions):
+        base = chain[-1].display
+        name, n = base, 2
+        while name in out:
+            name, n = f"{base} ({n})", n + 1
+        connected, outages = chain_rows(chain, until)
+        out[name] = (connected, outages, chain)
+    return out
+
+
+def hms(seconds: float) -> str:
+    s = int(round(seconds))
+    h, s = divmod(s, 3600)
+    m, s = divmod(s, 60)
+    return f"{h}h{m:02d}m{s:02d}s" if h else f"{m}m{s:02d}s"
+
+
+def length(seconds: float) -> str:
+    return f"{seconds:.1f} s" if seconds < 60 else hms(seconds)
+
+
+def local(t: datetime) -> str:
+    return t.astimezone(LOCAL).strftime("%H:%M:%S")
+
+
+def report(lines, since: datetime | None, until: datetime | None) -> str:
+    events = [e for e in (parse_line(line) for line in lines) if e]
+    sessions = sessions_from(events)
+    known = [e for e in events if e.kind != "other"]
+    windowed = []
+    for s in sessions:
+        if until and s.start > until:
+            continue
+        if since and s.end and s.end < since:
+            continue
+        windowed.append(s)
+    if until:
+        for s in windowed:
+            if s.end and s.end > until:
+                s.end, s.why = None, None
+    for s in windowed:
+        s.start = clip(s.start, since, until)
+    last = until or max((e.at for e in known), default=None)
+    rows = per_display(windowed, last)
+    out = []
+    head = "Phone report"
+    if since or until:
+        head += f" {since.astimezone(LOCAL).strftime('%d.%m.%Y %H:%M') if since else '…'}"
+        head += f" – {until.astimezone(LOCAL).strftime('%d.%m.%Y %H:%M') if until else '…'}"
+    out.append(head)
+    totals = {k: 0 for k in SIDES}
+    total_outages = 0
+    total_healed = 0
+    for name in sorted(rows, key=str.lower):
+        connected, outages, ss = rows[name]
+        out.append("")
+        out.append(f"{name}: connected {hms(connected)} in {len(ss)} session(s)")
+        sides = {k: 0 for k in SIDES}
+        for o in outages:
+            sides[o.side] += 1
+            totals[o.side] += 1
+            total_outages += 1
+            total_healed += o.healed == HEALED
+            out.append(f"  {local(o.start)}  {length(o.length_s):>9}  {o.side:<7}  {o.healed}  ({o.detail})")
+        longest = max((o.length_s for o in outages), default=0.0)
+        healed = sum(o.healed == HEALED for o in outages)
+        out.append(
+            f"  = {len(outages)} outage(s), {healed} healed within the grace, longest {length(longest)}; "
+            + ", ".join(f"{k} {sides[k]}" for k in SIDES)
+        )
+    out.append("")
+    clean = total_outages and totals["network"] + totals["hub"] + totals["unknown"] == 0
+    out.append(
+        f"SUMMARY: {len(rows)} phone(s), {total_outages} outage(s) ({total_healed} healed within the grace); "
+        + ", ".join(f"{k} {totals[k]}" for k in SIDES)
+        + ("; every outage explained, none hub/network-side" if clean else "")
+    )
+    return "\n".join(out) + "\n"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--since", type=parse_when, help="window start (ISO, local when no offset)")
+    ap.add_argument("--until", type=parse_when, help="window end (ISO, local when no offset)")
+    ap.add_argument("journal", nargs="?", help="journal text file (default: stdin)")
+    a = ap.parse_args(argv)
+    if a.journal:
+        with open(a.journal, encoding="utf-8", errors="replace") as f:
+            text = f.readlines()
+    else:
+        text = sys.stdin.readlines()
+    sys.stdout.write(report(text, a.since, a.until))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

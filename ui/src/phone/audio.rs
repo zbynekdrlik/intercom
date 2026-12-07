@@ -462,7 +462,7 @@ impl Phone {
             if ok {
                 me.s.borrow_mut().sent_track = Some(track);
             } else {
-                me.schedule_reconnect();
+                me.lose(crate::phone_away::Trigger::PcFailed);
             }
         });
     }
