@@ -73,20 +73,30 @@ configured one is therefore silent in the headset and gets no microphone audio.
 - **Sidetone latency** (owner, 6.12.2026: hearing yourself must be fast). Your own voice is mixed
   into the headset inside the box, never via the hub. Its latency is the playback lead
   (`snd_pcm_delay`) right after a write, plus the capture's last 1 ms USB packet. The service holds
-  the lead before each write at 128 frames (2.7 ms), so after a write it is 384 frames (8 ms). With
-  the packet and the resampler's 16-frame look-ahead that is about 9.6 ms from mic to headset in
-  the simulation, plus about 1 ms in the card's converters: about 10.5 ms in the ear. It steers the
+  the lead before each write at `playback_lead_frames`, 256 frames (5.3 ms) by default, so after a
+  write it is 512 frames (10.7 ms). With the packet and the resampler's 16-frame look-ahead that is
+  about 12.3 ms from mic to headset in the simulation, plus about 1 ms in the card's converters:
+  about 13.3 ms in the ear. 1.9.45 held 128 frames (about 10.5 ms in the ear) and the headset
+  dropped out on cam7 (0..50 underruns per 10 s, 7.12.2026), because the audio thread woke later
+  than 2.7 ms. It steers the
   lead with the ratio of the hub's own resampler (`intercom-audio`'s `asrc`; never a dropped or
   repeated frame), and puts silence in front of the first block after a start or an underrun.
   `cargo test -p intercom-cambox --test sidetone_bench -- --nocapture` compares it with a model of
   the in-program intercom, whose lead was whatever its start left (cam7: 11.7 to 17 ms) and moved
   with the clocks. The return path's queue is unchanged; the lead after it is now held too. The
-  margin covers the audio thread waking up to 2.4 ms late (simulated); a later wake loses one block
-  (counted in `playback_underruns` and `playback_lead_primes`). A card whose capture runs 540 ppm
+  default margin covers the audio thread waking up to 5.0 ms late (simulated; 128 frames covered
+  2.4 ms); a later wake loses one block (counted in `playback_underruns` and
+  `playback_lead_primes`). A card whose capture runs 540 ppm
   off its playback (cam1's ADC was that far off the hub) is held too; for about half a minute after
   a start its lead is up to 1.7 ms deeper (a fast capture) or shallower (a slow one, which then
-  covers a late wake-up of only about 0.7 ms). These are no measurements on a camera:
+  covers a late wake-up of only about 3.3 ms). These are no measurements on a camera:
   `card.playback_queue_frames` shows the real lead.
+- **The audio thread is real-time** (intercom#55). It asks for SCHED_FIFO 10 for itself only (the
+  threads it starts stay SCHED_OTHER); 10 is under every real-time thread of the camera program.
+  The unit grants it with `LimitRTPRIO=10`. Without the grant it logs ONE warning (`SCHED_FIFO 10
+  refused ... the unit needs LimitRTPRIO=10`) and runs SCHED_OTHER; the service never fails over it.
+  `audio_thread_sched` in the status shows what it really runs as. Its memory is not locked: a
+  `mlockall` needs `LimitMEMLOCK=infinity` and keeps every thread stack in RAM on the camera.
 - **It never resets a USB device, a controller or the card.** It only opens the playback again, at
   most 3 times a minute.
 
@@ -107,6 +117,7 @@ starts is exit code 78, which the unit does not restart. An unknown key is an er
 | `headphone_gain` | number | `15.0` | 0 to 1000 |
 | `limiter_enabled` | true or false | `true` | |
 | `limiter_threshold` | number | `0.5` | 0.01 to 1 |
+| `playback_lead_frames` | whole number | `256` | 64 to 768 (frames at 48 kHz before each write; see Sidetone latency) |
 
 Names are looked up every 10 s. A failed or hung lookup keeps the last good address.
 
@@ -133,12 +144,16 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   lasts until the next press. `status-sample.json` is an example.
 - `card.output_level_dbfs` is what was written to the card. It does not prove sound in the headset.
 - `card.playback_queue_frames` is the lead after a write (the sidetone's latency in frames, about
-  384). `card.playback_lead_target_frames` (128) is the lead held before each write;
+  512 by default). `card.playback_lead_target_frames` is the lead held before each write, the
+  config's `playback_lead_frames` (256 by default);
   `playback_lead_primes` counts silence put in front of a block (a start, an underrun);
   `playback_lead_rate_ppm` is the resampler's ratio that holds the lead (positive: the card plays
   slower than the mic is captured; it wanders by a few ppm on the 1 ms steps of the delay reading,
   so it is no clock measurement). `card.short_writes` counts writes the card took only part of;
   the rest is written right after.
+- `audio_thread_sched` is the audio thread's scheduling class as `chrt` names it: `SCHED_FIFO 10`
+  (granted) or `SCHED_OTHER` (the unit has no `LimitRTPRIO=10`: late wake-ups can underrun the
+  lead). `null` with a reason until the audio thread has started.
 - `levels` (levels only, never audio): `received_peak_dbfs` is the peak of the hub's return audio
   as it arrived in the last second, before the queue; `written_peak_dbfs` the peak written to the
   card (the mix). `last_10s` is the last finished 10 s window: `seconds`, the `min`/`max` of

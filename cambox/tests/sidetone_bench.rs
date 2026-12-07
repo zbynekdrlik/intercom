@@ -48,6 +48,10 @@ enum Wake {
     Spread(f64),
     /// [`Wake::Spread`], plus this much later every 2000 blocks (10.7 s).
     WithStall(f64, f64),
+    /// [`Wake::Spread`], plus on every 40th block or so a late wake of 0 .. `late` more: a
+    /// SCHED_OTHER thread at nice 10 on a busy camera (cam7 1.9.45, 7.12.2026: 0..50 underruns
+    /// per 10 s at a 128-frame lead, so wakes later than 2.7 ms again and again).
+    Busy(f64, f64),
 }
 
 impl Wake {
@@ -56,6 +60,15 @@ impl Wake {
         match self {
             Wake::Spread(max) => spread(max),
             Wake::WithStall(max, stall) => spread(max) + if k % 2000 == 1000 { stall } else { 0.0 },
+            Wake::Busy(max, late) => {
+                let busy = k.wrapping_mul(2_654_435_761) % 40 == 7;
+                spread(max)
+                    + if busy {
+                        (k * 104_729 % 97) as f64 / 96.0 * late
+                    } else {
+                        0.0
+                    }
+            }
         }
     }
 }
@@ -126,8 +139,19 @@ impl Stream {
 }
 
 fn simulate(s: Scenario, how: Loop) -> Outcome {
+    simulate_at(s, how, LEAD_MARGIN_FRAMES)
+}
+
+/// The held lead after a write plus the transport, the look-ahead, the delay reading's USB frame
+/// and the 0..0.5 ms wake-up: the most the sidetone may be, in ms, at a `margin`.
+fn held_bound_ms(margin: i64) -> f64 {
+    ms(margin as f64 + P + TRANSPORT + ASRC_LOOKAHEAD as f64 + USB_FRAME + 24.0)
+}
+
+/// [`simulate`] with the lead held at `margin` (the config's `playback_lead_frames`).
+fn simulate_at(s: Scenario, how: Loop, margin: i64) -> Outcome {
     let capture_step = P / (1.0 + s.capture_ppm * 1e-6);
-    let mut lead = PlaybackLead::default();
+    let mut lead = PlaybackLead::new(margin);
     let mut clock = OutputClock::default();
     // The input frames the resampler dropped (its queue starts with the history's silence).
     let mut dropped = 0.0;
@@ -240,7 +264,7 @@ const STEADY: Scenario = Scenario {
 };
 
 #[test]
-fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_where_the_start_left_12_to_17() {
+fn the_lead_holds_the_sidetone_at_about_12_ms_before_the_converters_and_never_drifts() {
     // cam7's median, and the two ends of its 300 reads.
     let mut before = Vec::new();
     for start_lead in [576.0, 256.0 + P, 768.0] {
@@ -253,15 +277,20 @@ fn the_lead_holds_the_sidetone_under_10_ms_before_the_converters_where_the_start
     // The lead after the write, the transport, the resampler's look-ahead and the wake-up.
     let held = LEAD_MARGIN_FRAMES as f64 + P + TRANSPORT + ASRC_LOOKAHEAD as f64;
     assert!(after.min >= held - USB_FRAME && after.max <= held + USB_FRAME + 24.0);
-    assert!(ms(after.max) < 10.0, "{after:?}");
+    assert!(
+        ms(after.max) < held_bound_ms(LEAD_MARGIN_FRAMES),
+        "{after:?}"
+    );
     assert_eq!(after.underruns, 0);
     assert!(
         after.rate_ppm.abs() < 2.0,
         "equal clocks: the ratio stays near 1: {after:?}"
     );
     // Before (the model of the old loop, printed above): whatever the start left, for good. It
-    // only shows the comparison; nothing of the old code runs.
-    assert!(before.iter().all(|o| o.mean > after.mean));
+    // only shows the comparison; nothing of the old code runs. The 256-frame lead (intercom#55,
+    // 7.12.2026; 128 underran on cam7) sits under cam7's median start (13.0 ms); the old loop's
+    // shallowest start (512, 11.7 ms) was lower, but it drifts (the test below), this does not.
+    assert!(before[0].mean > after.mean, "{:?} vs {after:?}", before[0]);
 }
 
 #[test]
@@ -284,7 +313,10 @@ fn drifting_clocks_move_the_old_lead_and_not_the_new_one() {
         report(name, "before", &before);
         report(name, "after", &after);
         assert_eq!(after.underruns, 0, "{name}");
-        assert!(ms(after.end) < 10.0, "{name}: {after:?}");
+        assert!(
+            ms(after.end) < held_bound_ms(LEAD_MARGIN_FRAMES),
+            "{name}: {after:?}"
+        );
         // At 540 ppm the integral takes the offset up over the first minute after a start; the
         // lead meanwhile rides deeper (a fast capture) or shallower (a slow one, which then covers
         // a shorter late wake-up), by up to 1.7 ms from the start on.
@@ -320,13 +352,15 @@ fn the_margin_covers_a_late_wake_up() {
         wake: Wake::WithStall(24.0, stall_ms * 48.0),
         ..STEADY
     };
-    let steps = (1..=40).map(|i| f64::from(i) * 0.1);
+    let steps = (1..=100).map(|i| f64::from(i) * 0.1);
     let covered = steps
         .take_while(|&ms| simulate(late(ms), Loop::After).underruns == 0)
         .last()
         .unwrap_or(0.0);
     println!("SIDETONE the longest late wake-up without a dropout: {covered:.1} ms");
-    assert!(covered >= 1.5, "{covered}");
+    // The margin less the delay reading's USB frame and the 0..0.5 ms wake-up: 256 covers 5.0 ms in
+    // this model.
+    assert!(covered >= 4.0, "{covered}");
     let uncovered = simulate(late(covered + 0.5), Loop::After);
     report(
         &format!("{:.1} ms late every 10.7 s", covered + 0.5),
@@ -334,5 +368,29 @@ fn the_margin_covers_a_late_wake_up() {
         &uncovered,
     );
     assert!(uncovered.underruns > 0 && uncovered.primes == uncovered.underruns);
-    assert!(ms(uncovered.end) < 10.0, "back at the held lead");
+    assert!(
+        ms(uncovered.end) < held_bound_ms(LEAD_MARGIN_FRAMES),
+        "back at the held lead"
+    );
+}
+
+/// The live finding (intercom#55, cam7 1.9.45, 7.12.2026): a writer that wakes up to ~4 ms late
+/// (the `audio` thread without real-time priority) underruns a 128-frame lead again and again
+/// (0..50 per 10 s live, each an audible gap). The default lead must cover it: 0 underruns.
+#[test]
+fn a_late_waking_writer_never_underruns_at_the_default_lead() {
+    let busy = Scenario {
+        name: "a busy camera: 0..4 ms late on every 40th block",
+        wake: Wake::Busy(24.0, 192.0),
+        ..STEADY
+    };
+    let o = simulate(busy, Loop::After);
+    report(busy.name, "after, the default lead", &o);
+    assert_eq!(o.underruns, 0, "{o:?}");
+    assert!(ms(o.max) < held_bound_ms(LEAD_MARGIN_FRAMES), "{o:?}");
+    // The control: the same wake-ups at 1.9.45's 128 frames drop blocks, as cam7 did live (0..50
+    // per 10 s; 120 s here).
+    let old = simulate_at(busy, Loop::After, 128);
+    report(busy.name, "after, 1.9.45's 128 frames", &old);
+    assert!(old.underruns >= 24, "{old:?}");
 }

@@ -36,7 +36,7 @@
    "reason": null
   },
   "playback_queue_frames": {
-   "value": 384,
+   "value": 512,
    "reason": null
   },
   "output_level_dbfs": {
@@ -49,9 +49,13 @@
   "playback_reopens": 0,
   "playback_reopens_refused": 0,
   "short_writes": 0,
-  "playback_lead_target_frames": 128,
+  "playback_lead_target_frames": 256,
   "playback_lead_primes": 1,
   "playback_lead_rate_ppm": -2.5
+ },
+ "audio_thread_sched": {
+  "value": "SCHED_FIFO 10",
+  "reason": null
  },
  "return_target_frames": 768,
  "return_target_ms": 16.0,

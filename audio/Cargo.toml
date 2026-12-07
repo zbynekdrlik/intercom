@@ -11,3 +11,7 @@ repository = "https://github.com/zbynekdrlik/intercom"
 [lib]
 name = "intercom_audio"
 path = "src/lib.rs"
+
+[dependencies]
+# `realtime`: sched_setscheduler / sched_getscheduler for one thread (std has none of these).
+libc = "0.2"

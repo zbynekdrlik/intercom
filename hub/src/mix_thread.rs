@@ -42,75 +42,20 @@ pub const MIX_THREAD_NAME: &str = "hub-mix";
 /// The unit's `LimitRTPRIO` must allow it.
 pub const MIX_RT_PRIORITY: i32 = 10;
 
-/// A thread's scheduling class as the mix thread reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchedClass {
-    /// SCHED_FIFO at this priority.
-    Fifo(i32),
-    /// Anything else (SCHED_OTHER in practice).
-    Other,
-}
-
-impl SchedClass {
-    /// The class as `chrt` names it: `SCHED_FIFO 10` or `SCHED_OTHER` (the `/api/state`
-    /// `mix_thread_sched` value).
-    pub fn label(&self) -> String {
-        match self {
-            SchedClass::Fifo(priority) => format!("SCHED_FIFO {priority}"),
-            SchedClass::Other => "SCHED_OTHER".to_string(),
-        }
-    }
-}
-
-/// Ask for SCHED_FIFO at `priority` for the CALLING thread only (`sched_setscheduler(0, ..)`
-/// addresses the calling thread on Linux, never the whole process).
-pub fn set_realtime_fifo(priority: i32) -> io::Result<()> {
-    let param = libc::sched_param {
-        sched_priority: priority,
-    };
-    // SAFETY: `param` is a valid, initialised sched_param that outlives the call; pid 0 = the
-    // calling thread.
-    let rc = unsafe { libc::sched_setscheduler(0, libc::SCHED_FIFO, &param) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-/// The calling thread's scheduling class.
-pub fn current_sched_class() -> io::Result<SchedClass> {
-    // SAFETY: no pointer is passed; pid 0 = the calling thread.
-    let policy = unsafe { libc::sched_getscheduler(0) };
-    if policy < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if policy != libc::SCHED_FIFO {
-        return Ok(SchedClass::Other);
-    }
-    let mut param = libc::sched_param { sched_priority: 0 };
-    // SAFETY: `param` is a valid, writable sched_param that outlives the call.
-    let rc = unsafe { libc::sched_getparam(0, &mut param) };
-    if rc != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(SchedClass::Fifo(param.sched_priority))
-}
+/// The class, the request and the read-back moved unchanged to `intercom-audio` (intercom#55: the
+/// cambox `audio` thread asks the same way); re-exported here under their old paths.
+pub use intercom_audio::realtime::{current_sched_class, set_realtime_fifo, SchedClass};
 
 /// Ask for [`MIX_RT_PRIORITY`] through `set` and decide what the thread runs as: SCHED_FIFO when
 /// granted, else SCHED_OTHER plus the ONE warning to log (it names the missing unit grant).
 pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
-    match set(MIX_RT_PRIORITY) {
-        Ok(()) => (SchedClass::Fifo(MIX_RT_PRIORITY), None),
-        Err(e) => (
-            SchedClass::Other,
-            Some(format!(
-                "intercom-hub: {MIX_THREAD_NAME}: SCHED_FIFO {MIX_RT_PRIORITY} refused ({e}) -- the \
-                 block loop runs SCHED_OTHER, so contention on the box can make it miss ticks \
-                 (lost blocks on every output); the unit needs LimitRTPRIO={MIX_RT_PRIORITY}"
-            )),
-        ),
-    }
+    intercom_audio::realtime::apply_realtime(MIX_RT_PRIORITY, set, |e| {
+        format!(
+            "intercom-hub: {MIX_THREAD_NAME}: SCHED_FIFO {MIX_RT_PRIORITY} refused ({e}) -- the \
+             block loop runs SCHED_OTHER, so contention on the box can make it miss ticks \
+             (lost blocks on every output); the unit needs LimitRTPRIO={MIX_RT_PRIORITY}"
+        )
+    })
 }
 
 /// The hub-mix stack the thread touches at its start ([`prefault_stack`]): 256 KiB, an eighth of

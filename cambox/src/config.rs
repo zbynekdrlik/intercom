@@ -8,6 +8,8 @@ use std::path::Path;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 
+use crate::lead::{LEAD_MARGIN_FRAMES, LEAD_MARGIN_MAX_FRAMES, LEAD_MARGIN_MIN_FRAMES};
+
 /// The longest stream name the VBAN codec keeps (16 bytes with the closing NUL).
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
 
@@ -46,6 +48,10 @@ pub struct Config {
     /// The limiter's threshold as a share of full scale (0.5 = -6 dB).
     #[serde(default = "default_limiter_threshold")]
     pub limiter_threshold: f32,
+    /// The playback lead held before each write, in frames at 48 kHz (intercom#55): what covers
+    /// the audio thread waking late. The sidetone is about this plus 330 frames (7 ms).
+    #[serde(default = "default_playback_lead_frames")]
+    pub playback_lead_frames: i64,
 }
 
 fn default_card() -> String {
@@ -65,6 +71,9 @@ fn default_headphone_gain() -> f32 {
 }
 fn default_limiter_threshold() -> f32 {
     0.5
+}
+fn default_playback_lead_frames() -> i64 {
+    LEAD_MARGIN_FRAMES
 }
 
 impl Config {
@@ -133,6 +142,15 @@ impl Config {
                 self.limiter_threshold
             );
         }
+        let lead = LEAD_MARGIN_MIN_FRAMES..=LEAD_MARGIN_MAX_FRAMES;
+        if !lead.contains(&self.playback_lead_frames) {
+            bail!(
+                "playback_lead_frames {} is not between {} and {}",
+                self.playback_lead_frames,
+                lead.start(),
+                lead.end()
+            );
+        }
         Ok(())
     }
 }
@@ -198,6 +216,7 @@ mod tests {
             (100.0, 12.0, 15.0)
         );
         assert_eq!((c.limiter_enabled, c.limiter_threshold), (true, 0.5));
+        assert_eq!(c.playback_lead_frames, 256);
         assert_eq!(
             c.hub_target().unwrap(),
             HubTarget::Name("strih-snv.lan".into())
@@ -270,6 +289,26 @@ mod tests {
             let error = refusal(&with(line));
             assert!(error.contains(reason), "{line}: {error}");
         }
+    }
+
+    #[test]
+    fn the_playback_lead_is_taken_from_64_to_768_frames() {
+        for frames in [64, 128, 256, 768] {
+            let c = Config::parse(&with(&format!("playback_lead_frames = {frames}"))).unwrap();
+            assert_eq!(c.playback_lead_frames, frames);
+        }
+        for line in [
+            "playback_lead_frames = 63",
+            "playback_lead_frames = 769",
+            "playback_lead_frames = 1024",
+            "playback_lead_frames = 0",
+            "playback_lead_frames = -256",
+        ] {
+            let error = refusal(&with(line));
+            assert!(error.contains("between 64 and 768"), "{line}: {error}");
+        }
+        let error = refusal(&with("playback_lead_frames = 256.0"));
+        assert!(error.contains("playback_lead_frames"), "{error}");
     }
 
     #[test]
