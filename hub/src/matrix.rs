@@ -132,6 +132,15 @@ pub struct HubConfig {
     /// `levels_file` wins at start on a hub with sliders; the live switch is the level page.
     #[serde(default = "default_alive_pip")]
     pub alive_pip: bool,
+    /// The per-site facts kept out of this (public) file (intercom#69): `[control] controllers`,
+    /// the addresses allowed to `PUT /api/config`. camera-box writes it per site; a missing file
+    /// = no controller (every PUT 403). See [`crate::config_api::Controllers::load_site`].
+    #[serde(default = "default_site_file")]
+    pub site_file: String,
+}
+
+fn default_site_file() -> String {
+    crate::config_api::DEFAULT_SITE_FILE.to_string()
 }
 
 fn default_alive_pip() -> bool {
@@ -157,6 +166,13 @@ pub struct Participant {
     /// The host to send this participant's OUTPUT to (VBAN adapter only), e.g. `cam1.lan`.
     #[serde(default)]
     pub host: Option<String>,
+    /// The node name on dcontroller's Map this participant's `/api/status` link ends on
+    /// (intercom#69): its `to`. Absent = the participant's name (`cam7`). A site fact dcontroller
+    /// supplies (none in the shipped TOMLs; never guessed). The
+    /// `dlink` participant's links end on the far-end Dante devices; its `map_node` is used only
+    /// while it knows none.
+    #[serde(default)]
+    pub map_node: Option<String>,
     /// The VBAN stream name this participant SENDS us as its input (e.g. `cam1`, `fohabl-strih`).
     #[serde(default)]
     pub in_stream: Option<String>,
@@ -421,6 +437,18 @@ impl Matrix {
                 && p.adapter != ADAPTER_WEBRTC
             {
                 bail!("participant '{}': unknown adapter '{}'", p.name, p.adapter);
+            }
+            // intercom#69: a Map node name is a name, never blank or padded.
+            if let Some(node) = &p.map_node {
+                if node.trim().is_empty()
+                    || node.trim() != node
+                    || node.chars().any(char::is_control)
+                {
+                    bail!(
+                        "participant '{}': map_node must be a non-empty name without surrounding spaces, got {node:?}",
+                        p.name
+                    );
+                }
             }
             // The card leg (issue 1438): the alsa_* keys resolve and are checked in `alsa_spec`.
             alsa_specs.extend(check_alsa(id, p, &mut alsa_pcms)?);

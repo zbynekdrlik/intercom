@@ -376,12 +376,20 @@ async fn main() -> Result<()> {
             &matrix,
             &dante_guard,
             live_rx.clone(),
-            levels_file,
+            levels_file.clone(),
             shutdown_signal(),
         )
         .await?;
     }
 
+    // dcontroller's settings (intercom#69): who may PUT /api/config is a site fact, read once.
+    let config_api = intercom_hub::config_api::ConfigState::new(
+        matrix.levels.clone(),
+        levels_file,
+        intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
+            &matrix.hub.site_file,
+        )),
+    );
     let state = AppState {
         live: live_rx,
         video: video_state,
@@ -394,7 +402,9 @@ async fn main() -> Result<()> {
     // A connection on the Dante leg is closed at once (intercom#25); axum::serve has no accept hook.
     let served = intercom_hub::http_serve::serve(
         listener,
-        router(state).merge(phone_router(PhoneApi::new(phone_leg))),
+        router(state)
+            .merge(phone_router(PhoneApi::new(phone_leg)))
+            .merge(intercom_hub::config_api::config_router(config_api)),
         dante_guard,
         shutdown_signal(),
     )

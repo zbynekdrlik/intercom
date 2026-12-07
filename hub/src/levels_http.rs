@@ -302,13 +302,7 @@ async fn put_level(
     let done = tokio::task::spawn_blocking(move || {
         let _w = levels.writer();
         let change = levels.set(i, req.db, req.muted)?;
-        let saved = match levels.save_file(&path) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "levels: the state file write failed; the value holds until the hub restarts");
-                false
-            }
-        };
+        let saved = levels.save_after_change(&path);
         let level = levels.states().swap_remove(i);
         anyhow::Ok((change, level, saved))
     })
@@ -335,7 +329,7 @@ async fn put_level(
 }
 
 /// The pip's state, `None` on a hub with no listener leg (nothing to switch).
-fn pip_state(levels: &Levels) -> Option<PipState> {
+pub fn pip_state(levels: &Levels) -> Option<PipState> {
     let pip = levels.pip();
     (pip.legs() > 0).then(|| pip.state())
 }
@@ -392,13 +386,7 @@ async fn post_pip(
     let done = tokio::task::spawn_blocking(move || {
         let _w = levels.writer();
         let old = levels.set_pip(req.enabled);
-        let saved = match levels.save_file(&path) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!(path = %path.display(), error = %e, "levels: the state file write failed; the pip switch holds until the hub restarts");
-                false
-            }
-        };
+        let saved = levels.save_after_change(&path);
         (old, levels.pip().state(), saved)
     })
     .await;
