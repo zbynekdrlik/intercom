@@ -5,8 +5,9 @@
 //!
 //! Signalling is WHEP-like over the hub's own HTTP port (no WebSocket, no new nginx location):
 //!
-//! - `POST /api/phone/offer {sdp, display}` -> `{id, sdp}`: the phone's complete offer (sent after
-//!   ICE gathering) and the hub's answer, which carries every hub candidate;
+//! - `POST /api/phone/offer {sdp, display, replaces?, away?}` -> `{id, sdp}`: the phone's complete
+//!   offer (sent after ICE gathering) and the hub's answer, which carries every hub candidate;
+//!   `away` = why a reconnecting phone was gone (intercom#36, `crate::phone_away`);
 //! - `POST /api/phone/<id>/display {display}`: the name the phone shows;
 //! - `DELETE /api/phone/<id>`: the phone leaves;
 //! - `GET /api/phone` -> `{"transport": "webrtc"}`: the one leg the page talks to.
@@ -568,6 +569,8 @@ pub struct OfferRequest {
     pub display: String,
     /// The id this phone had before a reconnect (see [`OfferBody`]).
     pub replaces: Option<PhoneId>,
+    /// Why the phone was gone, when the page says (intercom#36, `crate::phone_away`).
+    pub away: Option<crate::phone_away::AwayReport>,
 }
 
 #[derive(Deserialize)]
@@ -579,6 +582,10 @@ struct OfferBody {
     /// phone of this hub is not held to the pending cap (and replaces a live one).
     #[serde(default)]
     replaces: Option<String>,
+    /// intercom#36: the page's report of why it was gone (bounded by `phone_away::parse_away`;
+    /// a malformed one is dropped, never a refused offer).
+    #[serde(default)]
+    away: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -606,6 +613,7 @@ pub fn parse_offer_body(body: &[u8]) -> Result<OfferRequest, SignalError> {
         display: clean_display(b.display.as_deref().unwrap_or("")),
         // A malformed or unknown id is simply no claim: the offer is then a new phone.
         replaces: b.replaces.as_deref().and_then(PhoneId::parse),
+        away: crate::phone_away::parse_away(b.away.as_ref()),
     })
 }
 
