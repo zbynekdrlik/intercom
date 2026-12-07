@@ -8,13 +8,15 @@
 //! **Mute.** The mic is muted whenever the card was opened, a run ended or playback was re-opened.
 
 use std::net::SocketAddrV4;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::card::{Capture, Card, Playback};
+use crate::card::{self, Capture, Card, Playback};
 use crate::config::Config;
 use crate::hub::HubLink;
+use crate::lead::{LeadPlan, OutputResampler, PlaybackLead};
+use crate::levels::peak;
 use crate::mute::Mute;
 use crate::playback_stall::{
     PlaybackObservation, PlaybackStallDetector, PlaybackVerdict, ReopenBudget, StallReason,
@@ -60,6 +62,12 @@ pub struct AudioStats {
     pub playback_underruns: AtomicU64,
     pub reopens: AtomicU64,
     pub reopens_refused: AtomicU64,
+    /// Writes the card took only part of (the rest is written right after).
+    pub short_writes: AtomicU64,
+    /// Silence [`PlaybackLead`] put in front of a block: the playback was not playing.
+    pub lead_primes: AtomicU64,
+    /// The output resampler's ratio off 1, in tenths of a ppm.
+    pub lead_rate_ppm_tenths: AtomicI64,
     /// The highest sample written since the status last took it.
     pub output_peak: AtomicU32,
     /// `snd_pcm_delay` at the last check, plus one. 0 = not measured.
@@ -173,6 +181,8 @@ fn run_once<C: Card>(
         stall: stall_detector(&playback),
         heal,
         window: Window::start(shared),
+        lead: PlaybackLead::default(),
+        output: OutputResampler::default(),
     };
     let result = run.play(capture, playback, || receiver.is_running());
     if let Err(error) = &result {
@@ -194,6 +204,9 @@ struct Run<'a, C: Card> {
     stall: PlaybackStallDetector,
     heal: &'a mut Heal,
     window: Window,
+    lead: PlaybackLead,
+    /// The mixed blocks onto the card's clock, at the lead's ratio.
+    output: OutputResampler,
 }
 
 /// What one stall check compares.
@@ -285,14 +298,23 @@ impl<C: Card> Run<'_, C> {
         let audio = &self.shared.audio;
         let mut reopen = None;
         let mut write_failed = false;
-        match playback.write(block) {
-            Ok(frames) => {
-                self.window.written += frames as u64;
-                add(&audio.written_frames, frames as u64);
-                let peak = block.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
-                audio.output_peak.fetch_max(peak.into(), Ordering::Relaxed);
-            }
-            Err(e) => {
+        let plan = self.lead.plan(playback.delay());
+        if matches!(plan, LeadPlan::Prime(_)) {
+            add(&audio.lead_primes, 1);
+        }
+        let tenths = (self.lead.rate_ppm() * 10.0).round() as i64;
+        audio.lead_rate_ppm_tenths.store(tenths, Ordering::Relaxed);
+        let frames = self.output.frames(block, plan, self.lead.ratio());
+        audio
+            .output_peak
+            .fetch_max(peak(block).into(), Ordering::Relaxed);
+        let (written, result) = card::write_all(&mut playback, frames);
+        self.window.written += written;
+        add(&audio.written_frames, written);
+        add(&audio.short_writes, u64::from(result.short_writes));
+        match result.error {
+            None => {}
+            Some(e) => {
                 if e.errno == libc::EPIPE {
                     add(&audio.playback_underruns, 1);
                 }
@@ -330,6 +352,7 @@ impl<C: Card> Run<'_, C> {
             .map_err(|e| format!("cannot open the playback again: {}", e.text))?;
         self.stall = stall_detector(&fresh);
         self.window = Window::start(self.shared);
+        self.lead.restart();
         Ok(fresh)
     }
 
@@ -416,6 +439,7 @@ impl Heal {
 mod tests {
     use super::*;
     use crate::card::CardError;
+    use crate::lead::LEAD_MARGIN_FRAMES;
     use crate::mute::Cause;
     use crate::playback_stall::{CardIdentity, IdentityRead};
     use crate::wire::return_packet;
@@ -433,6 +457,10 @@ mod tests {
         no_samples: bool,
         last_block: Vec<i16>,
         blocks: usize,
+        /// `snd_pcm_delay`; `None` = the lead's margin, so the blocks go as they are.
+        delay: Option<i64>,
+        /// Frames the card takes per write, when fewer than given.
+        takes: Option<usize>,
     }
 
     type State = Arc<Mutex<Fake>>;
@@ -505,7 +533,9 @@ mod tests {
             let mut fake = self.state.lock().unwrap();
             fake.last_block = samples.to_vec();
             fake.blocks += 1;
-            Ok(samples.len() / 2)
+            Ok(fake
+                .takes
+                .map_or(samples.len() / 2, |t| t.min(samples.len() / 2)))
         }
 
         fn recover(&mut self, _errno: i32) -> bool {
@@ -513,7 +543,8 @@ mod tests {
         }
 
         fn delay(&self) -> Option<i64> {
-            Some(512)
+            let delay = self.state.lock().unwrap().delay;
+            Some(delay.unwrap_or(LEAD_MARGIN_FRAMES))
         }
 
         fn identity(&self) -> Option<CardIdentity> {
@@ -876,7 +907,7 @@ mod tests {
                 .audio
                 .playback_queue_plus_one
                 .load(Ordering::Relaxed),
-            513
+            LEAD_MARGIN_FRAMES as u64 + 1
         );
         rig.unmute();
         rig.card.change(|fake| {
@@ -888,5 +919,54 @@ mod tests {
             error.is_some_and(|e| e.contains("playback again"))
         });
         assert!(rig.shared.mute.is_muted());
+    }
+
+    /// intercom#55: the playback is written just ahead of the card, whatever the start left, and
+    /// a write the card takes only part of is finished.
+    #[test]
+    fn the_lead_primes_a_stopped_playback_and_steers_a_deep_or_shallow_one() {
+        let mut rig = Rig::new(12);
+        rig.card.change(|fake| fake.delay = Some(0));
+        rig.start();
+        rig.running();
+        let audio = &rig.shared.audio;
+        until("a stopped playback is primed", || {
+            audio.lead_primes.load(Ordering::Relaxed) > 0
+        });
+        let margin = LEAD_MARGIN_FRAMES as usize * 2;
+        until("with the margin of silence in front", || {
+            let block = rig.card.0.lock().unwrap().last_block.clone();
+            block.len() > margin && block[..margin].iter().all(|&s| s == 0)
+        });
+        let rate = || audio.lead_rate_ppm_tenths.load(Ordering::Relaxed);
+        rig.card.change(|fake| fake.delay = Some(576));
+        until("a deep lead raises the ratio", || rate() > 0);
+        rig.card.change(|fake| fake.delay = Some(40));
+        until("a shallow one lowers it", || rate() < 0);
+        rig.card.change(|fake| {
+            fake.delay = None;
+            fake.takes = Some(100);
+        });
+        until("a short write is counted", || {
+            audio.short_writes.load(Ordering::Relaxed) > 0
+        });
+        // Every block is still written whole (three writes of at most 100 frames), so the card
+        // gets what was captured, not 100 of every 256 frames.
+        let (written, captured) = (
+            audio.written_frames.load(Ordering::Relaxed),
+            audio.captured_frames.load(Ordering::Relaxed),
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        let more = audio.written_frames.load(Ordering::Relaxed) - written;
+        let read = audio.captured_frames.load(Ordering::Relaxed) - captured;
+        assert!(
+            more + 2 * BLOCK_FRAMES as u64 >= read && read > 0,
+            "{more} of {read}"
+        );
+        assert_eq!(
+            audio.reopens.load(Ordering::Relaxed),
+            0,
+            "none of it is a fault"
+        );
     }
 }

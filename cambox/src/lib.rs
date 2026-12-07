@@ -12,6 +12,8 @@ pub mod config;
 pub mod evdev;
 pub mod gate;
 pub mod hub;
+pub mod lead;
+pub mod levels;
 pub mod limiter;
 pub mod mute;
 pub mod playback_stall;

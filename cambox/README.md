@@ -23,7 +23,8 @@ arrive from exactly that address. The gate opens after 8 of them within 1 second
 seconds without one, when the hub's address changes and when the audio starts. While the mic is
 unmuted and the gate is closed, the hub gets packets in the same format whose samples are all zero.
 They are never made from microphone audio. They let the hub learn this camera's address again after
-it changed. Muted, nothing is sent to anybody.
+it changed. Muted, nothing is sent to anybody. The status and the journal carry audio LEVELS (peaks
+in dBFS, once a second and per 10 s), never audio.
 
 **This is not authentication.** What remains:
 
@@ -69,6 +70,23 @@ configured one is therefore silent in the headset and gets no microphone audio.
   count passes the old one before then, the gate stays open.
 - **The card and UDP 6980 go together.** UDP 6980 is bound first. When either is refused, the
   service holds neither and tries again after 2 s. Never run it next to the in-program intercom.
+- **Sidetone latency** (owner, 6.12.2026: hearing yourself must be fast). Your own voice is mixed
+  into the headset inside the box, never via the hub. Its latency is the playback lead
+  (`snd_pcm_delay`) right after a write, plus the capture's last 1 ms USB packet. The service holds
+  the lead before each write at 128 frames (2.7 ms), so after a write it is 384 frames (8 ms). With
+  the packet and the resampler's 16-frame look-ahead that is about 9.6 ms from mic to headset in
+  the simulation, plus about 1 ms in the card's converters: about 10.5 ms in the ear. It steers the
+  lead with the ratio of the hub's own resampler (`intercom-audio`'s `asrc`; never a dropped or
+  repeated frame), and puts silence in front of the first block after a start or an underrun.
+  `cargo test -p intercom-cambox --test sidetone_bench -- --nocapture` compares it with a model of
+  the in-program intercom, whose lead was whatever its start left (cam7: 11.7 to 17 ms) and moved
+  with the clocks. The return path's queue is unchanged; the lead after it is now held too. The
+  margin covers the audio thread waking up to 2.4 ms late (simulated); a later wake loses one block
+  (counted in `playback_underruns` and `playback_lead_primes`). A card whose capture runs 540 ppm
+  off its playback (cam1's ADC was that far off the hub) is held too; for about half a minute after
+  a start its lead is up to 1.7 ms deeper (a fast capture) or shallower (a slow one, which then
+  covers a late wake-up of only about 0.7 ms). These are no measurements on a camera:
+  `card.playback_queue_frames` shows the real lead.
 - **It never resets a USB device, a controller or the card.** It only opens the playback again, at
   most 3 times a minute.
 
@@ -114,3 +132,28 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   mic that is muted already keeps its cause; the fault shows in `card` or `button`. A fault mute
   lasts until the next press. `status-sample.json` is an example.
 - `card.output_level_dbfs` is what was written to the card. It does not prove sound in the headset.
+- `card.playback_queue_frames` is the lead after a write (the sidetone's latency in frames, about
+  384). `card.playback_lead_target_frames` (128) is the lead held before each write;
+  `playback_lead_primes` counts silence put in front of a block (a start, an underrun);
+  `playback_lead_rate_ppm` is the resampler's ratio that holds the lead (positive: the card plays
+  slower than the mic is captured; it wanders by a few ppm on the 1 ms steps of the delay reading,
+  so it is no clock measurement). `card.short_writes` counts writes the card took only part of;
+  the rest is written right after.
+- `levels` (levels only, never audio): `received_peak_dbfs` is the peak of the hub's return audio
+  as it arrived in the last second, before the queue; `written_peak_dbfs` the peak written to the
+  card (the mix). `last_10s` is the last finished 10 s window: `seconds`, the `min`/`max` of
+  `received_peak_dbfs`, `written_peak_dbfs` and `consumed_frames_per_s` (frames the card took, from
+  `snd_pcm_delay`), `underruns`, `short_writes`, `silent_while_fed_seconds`, `starved_seconds`. A
+  `null` min/max was not measured in any second of the window.
+- `headset_path`: `ok`; `silent_while_fed` when the hub's return audio arrived above -50 dBFS but
+  the card was written silence (-90 dBFS or less) for more than 3 s; `no_feed` when no second was
+  above -50 dBFS for 12 s. A hub from v1.9.42 sends a -30 dBFS pip every 10 s, so a path that goes
+  silent is seen one second after the first pip it does not play (a second whose audio may play in
+  the next one never counts alone). A second in which nothing was written (the card is not open)
+  counts neither way. `playback_starved` is true while the card took
+  fewer than 99 % of a second's 48000 frames (47520; of cam5's 6.12.2026 10 s readings it would
+  have caught 47472..47505, not 47547..47898). Neither changes `healthy`.
+- **Journal:** one `levels 10 s: received <min>..<max> dBFS, written <min>..<max> dBFS, consumed
+  <min>..<max> frames/s, underruns N, short writes N, silent while fed N s, starved N s` line every
+  10 s (`-` = not measured). A warning when the path goes `silent while fed` or the playback is
+  `starved` (with the frames it took), and one info line when it is back; never a line a second.

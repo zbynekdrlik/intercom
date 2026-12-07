@@ -104,7 +104,8 @@ impl Playback for Pcm {
     }
 
     fn delay(&self) -> Option<i64> {
-        Some(512)
+        // The lead the service holds, so it writes every block as it is.
+        Some(intercom_cambox::lead::LEAD_MARGIN_FRAMES)
     }
 
     fn identity(&self) -> Option<CardIdentity> {

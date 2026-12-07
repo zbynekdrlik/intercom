@@ -34,3 +34,41 @@ pub trait Card: Send + 'static {
     /// The card with the configured id right now.
     fn present(&self) -> IdentityRead;
 }
+
+/// What [`write_all`] met on the way.
+pub struct WriteResult {
+    /// Writes the card took only part of.
+    pub short_writes: u32,
+    pub error: Option<CardError>,
+}
+
+/// Write every frame: a write the card takes only part of is followed by one for the rest. A write
+/// that takes nothing ends it and loses the rest of that block (a blocking ALSA write returns short
+/// only on a signal or an error); it counts as a short write. An error ends it too and is returned
+/// in `error`. Returns the frames written.
+pub fn write_all(playback: &mut impl Playback, frames: &[i16]) -> (u64, WriteResult) {
+    let mut done = 0;
+    let mut result = WriteResult {
+        short_writes: 0,
+        error: None,
+    };
+    while done < frames.len() {
+        match playback.write(&frames[done..]) {
+            Ok(written) => {
+                let samples = (written * 2).min(frames.len() - done);
+                done += samples;
+                if done < frames.len() {
+                    result.short_writes += 1;
+                }
+                if samples == 0 {
+                    break;
+                }
+            }
+            Err(e) => {
+                result.error = Some(e);
+                break;
+            }
+        }
+    }
+    ((done / 2) as u64, result)
+}

@@ -193,6 +193,13 @@ fn monitor(shared: &Shared, button: &ButtonShared, mut builder: StatusBuilder, b
         button_reader::mute_if_stuck(&shared.mute, button);
         let now = Instant::now();
         let status = builder.build(shared, button, now);
+        for line in builder.take_log() {
+            if line.warn {
+                tracing::warn!("{}", line.text);
+            } else {
+                tracing::info!("{}", line.text);
+            }
+        }
         if count % LOG_EVERY == 0 {
             log_status(&status);
             let received = lock(&shared.hub).received_total();
