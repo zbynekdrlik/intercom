@@ -292,19 +292,20 @@ mod tests {
     }
 
     #[test]
-    fn the_playback_lead_is_taken_from_64_to_1024_frames() {
-        for frames in [64, 128, 256, 1024] {
+    fn the_playback_lead_is_taken_from_64_to_768_frames() {
+        for frames in [64, 128, 256, 768] {
             let c = Config::parse(&with(&format!("playback_lead_frames = {frames}"))).unwrap();
             assert_eq!(c.playback_lead_frames, frames);
         }
         for line in [
             "playback_lead_frames = 63",
-            "playback_lead_frames = 1025",
+            "playback_lead_frames = 769",
+            "playback_lead_frames = 1024",
             "playback_lead_frames = 0",
             "playback_lead_frames = -256",
         ] {
             let error = refusal(&with(line));
-            assert!(error.contains("between 64 and 1024"), "{line}: {error}");
+            assert!(error.contains("between 64 and 768"), "{line}: {error}");
         }
         let error = refusal(&with("playback_lead_frames = 256.0"));
         assert!(error.contains("playback_lead_frames"), "{error}");
