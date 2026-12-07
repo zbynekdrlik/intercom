@@ -1471,6 +1471,9 @@ dependencies = [
 [[package]]
 name = "intercom-audio"
 version = "1.9.46"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "intercom-cambox"
