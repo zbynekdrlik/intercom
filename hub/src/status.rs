@@ -84,8 +84,13 @@ pub struct Link {
     pub direction: Direction,
     pub health: Health,
     pub problems: Vec<String>,
-    /// One short line for the edge's tooltip (address, rates, device).
+    /// One short line for the edge's tooltip (address, rates, device, level, a phone's loss).
     pub detail: String,
+    /// The leg's one-way latency in ms (intercom#73, the av-rig contract's `latency_ms`): a
+    /// resampler leg's fixed receive buffer, or the Dante latency the hub's device plays out at.
+    /// Absent = the hub measures none for this leg.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<f64>,
 }
 
 /// The `/api/status` body.
@@ -344,47 +349,41 @@ fn fmt_dbfs(db: f32) -> String {
     format!("{db:.0} dBFS")
 }
 
-/// A latency in ms: whole ms when it is one (`37 ms`), else one decimal (`1.5 ms`).
-fn fmt_ms(ms: f64) -> String {
-    if (ms - ms.round()).abs() < 0.05 {
-        format!("{ms:.0} ms")
-    } else {
-        format!("{ms:.1} ms")
-    }
-}
-
-/// The level and latency the hub measures for a leg (intercom#69, agreed with dcontroller: "the
-/// level (dBFS) and the latency or loss when the hub has them"). The level is what arrives from
+/// The level the hub measures for a leg (intercom#69, agreed with dcontroller): what arrives from
 /// the peer (the input's peak), or for an output-only leg what the hub sends it; `with_level` is
 /// false where one participant level would be passed off as one device's (a Dante leg fed by
-/// several devices). The latency is the leg's fixed receive buffer (a resampler leg's target), or
-/// the Dante latency the hub's device plays out at. Nothing the hub does not measure.
-fn level_latency(p: &ParticipantState, sample_rate: u32, with_level: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    if with_level {
-        let level = if p.in_channels > 0 {
-            Some(p.level_dbfs)
-        } else {
-            p.out_level_dbfs
-        };
-        if let Some(db) = level.filter(|d| d.is_finite()) {
-            out.push(fmt_dbfs(db));
-        }
+/// several devices). Nothing the hub does not measure.
+fn leg_level(p: &ParticipantState, with_level: bool) -> Vec<String> {
+    if !with_level {
+        return Vec::new();
     }
-    let latency_ms = match (&p.dlink, &p.jitter) {
+    let level = if p.in_channels > 0 {
+        Some(p.level_dbfs)
+    } else {
+        p.out_level_dbfs
+    };
+    level
+        .filter(|d| d.is_finite())
+        .map(fmt_dbfs)
+        .into_iter()
+        .collect()
+}
+
+/// The leg's one-way latency in ms, rounded to 0.01 ms (intercom#73): the leg's fixed receive
+/// buffer (a resampler leg's target), or the Dante latency the hub's device plays out at. `None`
+/// when the hub measures none.
+fn leg_latency_ms(p: &ParticipantState, sample_rate: u32) -> Option<f64> {
+    let ms = match (&p.dlink, &p.jitter) {
         (Some(d), _) => d.latency.map(|l| l.latency_ns as f64 / 1e6),
         (None, Some(j)) if sample_rate > 0 => {
             Some(j.target_frames as f64 * 1000.0 / f64::from(sample_rate))
         }
         _ => None,
-    };
-    if let Some(ms) = latency_ms {
-        out.push(fmt_ms(ms));
-    }
-    out
+    }?;
+    Some((ms * 100.0).round() / 100.0)
 }
 
-/// `detail` = the leg's own line, then its level / latency / loss, joined by ` · `.
+/// `detail` = the leg's own line, then its level / loss, joined by ` · `.
 fn join_detail(head: String, extras: Vec<String>) -> String {
     std::iter::once(head)
         .filter(|h| !h.is_empty())
@@ -451,7 +450,8 @@ fn dante_links(p: &ParticipantState, base: Link) -> Vec<Link> {
             } else {
                 format!("declared -> device {} on {}", d.device, d.iface)
             };
-            link.detail = join_detail(head, level_latency(p, 0, single));
+            link.detail = join_detail(head, leg_level(p, single));
+            link.latency_ms = leg_latency_ms(p, 0);
             link
         })
         .collect()
@@ -618,7 +618,8 @@ fn participant_link(
         direction,
         health: j.health(),
         problems: j.problems,
-        detail: join_detail(detail, level_latency(p, sample_rate, true)),
+        detail: join_detail(detail, leg_level(p, true)),
+        latency_ms: leg_latency_ms(p, sample_rate),
     }
 }
 
@@ -663,6 +664,8 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
             ),
             phone_loss(phone).into_iter().collect(),
         ),
+        // The hub measures no one-way latency for a phone (its ring's target is not the path).
+        latency_ms: None,
     }
 }
 

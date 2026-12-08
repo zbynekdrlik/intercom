@@ -714,16 +714,12 @@ fn the_dante_leg_is_one_link_per_far_end_device_named_as_dante_shows_it() {
     let master = link(&st, "foh_dante/master-asio-dante");
     assert_eq!(master.health, Health::Ok);
     // Several devices feed one participant: its one level is no single device's, so no dBFS;
-    // the latency is the Dante latency the device plays out at.
-    assert!(
-        master
-            .detail
-            .starts_with("REPRO L, REPRO R -> device strih-snv-intercom on enp7s0.70 · "),
-        "{}",
-        master.detail
+    // the latency (the Dante latency the device plays out at) is `latency_ms` (intercom#73).
+    assert_eq!(
+        master.detail,
+        "REPRO L, REPRO R -> device strih-snv-intercom on enp7s0.70"
     );
-    assert!(master.detail.ends_with(" ms"), "{}", master.detail);
-    assert!(!master.detail.contains("dBFS"), "{}", master.detail);
+    assert!(master.latency_ms.is_some());
     let guide = link(&st, "foh_dante/foh-abl-yamaha-accelerator");
     assert_eq!(guide.health, Health::Warn);
     assert_eq!(guide.problems, ["rx 4 (GUIDE) from Guide: Tx fail"]);
@@ -749,15 +745,12 @@ fn one_far_end_device_carries_the_legs_level_and_dante_latency() {
         / 1e6;
     let st = status(&s);
     let l = link(&st, "foh_dante/master-asio-dante");
-    let ms = if (latency_ms - latency_ms.round()).abs() < 0.05 {
-        format!("{latency_ms:.0} ms")
-    } else {
-        format!("{latency_ms:.1} ms")
-    };
     assert_eq!(
         l.detail,
-        format!("REPRO L -> device strih-snv-intercom on enp7s0.70 · -18 dBFS · {ms}")
+        "REPRO L -> device strih-snv-intercom on enp7s0.70 · -18 dBFS"
     );
+    // intercom#73: the latency is the number, not text in `detail`.
+    assert_eq!(l.latency_ms, Some((latency_ms * 100.0).round() / 100.0));
 }
 
 #[test]
@@ -831,7 +824,7 @@ fn a_blank_or_padded_map_node_fails_the_load() {
 }
 
 #[test]
-fn the_detail_carries_level_dbfs_the_buffer_latency_and_a_phones_loss() {
+fn the_detail_carries_level_dbfs_and_a_phones_loss_and_the_latency_is_a_number() {
     use intercom_hub::state::JitterFacet;
     let mut s = healthy();
     s.participants[0].level_dbfs = -18.2;
@@ -849,8 +842,10 @@ fn the_detail_carries_level_dbfs_the_buffer_latency_and_a_phones_loss() {
     let st = status(&s);
     assert_eq!(
         link(&st, "cam7").detail,
-        "cam7.lan rx ?/s tx ?/s · -18 dBFS · 16 ms"
+        "cam7.lan rx ?/s tx ?/s · -18 dBFS"
     );
+    // intercom#73: the buffer latency is the number `latency_ms`.
+    assert_eq!(link(&st, "cam7").latency_ms, Some(16.0));
     // An output-only leg shows what the hub sends it; nothing measured = nothing shown.
     let mut s = healthy();
     s.participants[0].in_channels = 0;

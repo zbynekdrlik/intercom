@@ -78,12 +78,14 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
     starts). An RX channel subscribed to nothing holds no connection: no link. A channel of that
     device not `connected` warns its link (`rx 4 (GUIDE) from
     Guide: Tx fail`); the device down stays `bad` on every one and on the hub.
-  - `detail` = the leg's line, then ` · <level> dBFS · <latency> · loss <x>%`, only what the hub
-    measures: the level = `level_dbfs` (the input peak; an output-only leg its `out_level_dbfs`),
-    left out on a Dante link when several devices share the one participant level; the latency =
-    a resampler leg's fixed `target_frames` in ms, or the Dante latency (`latency_ns`); loss = a
-    phone's `rx_lost_frames` over its session. Example: `cam7.lan rx 375/s tx 187/s · -18 dBFS ·
-    16 ms`.
+  - `detail` = the leg's line, then ` · <level> dBFS · loss <x>%`, only what the hub measures:
+    the level = `level_dbfs` (the input peak; an output-only leg its `out_level_dbfs`), left out
+    on a Dante link when several devices share the one participant level; loss = a phone's
+    `rx_lost_frames` over its session. Example: `cam7.lan rx 375/s tx 187/s · -18 dBFS`.
+  - **`latency_ms` (intercom#73, the contract's number, never text in `detail`)** = a resampler
+    leg's fixed `target_frames` in ms, or the Dante latency (`latency_ns`), rounded to 0.01 ms;
+    absent from the JSON when unknown (a phone, a leg with no jitter facet yet). dcontroller
+    labels the Map's edges with it. Tests: `hub/tests/api_status_73.rs`.
 - `run_id` = 32 random hex from `/dev/urandom` per process (a change = the hub restarted). A change
   of the hub's or a link's health is logged once (`status: hub health changed` / `status: link
   health changed`); the first read logs `status: hub health`.
