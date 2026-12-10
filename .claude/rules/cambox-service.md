@@ -85,7 +85,10 @@ value with it first.
   (1.9.47) cam2 had 30 and cam5 9 underruns against cam3's 0, with cam5's `vban-rx` waiting 3x
   longer for a CPU. So `vban-rx` (the lock for every packet) asks SCHED_FIFO 10 too
   (`enter_realtime_rx`); `monitor` and `dns` (about once a second) stay the residual. Every new
-  thread that takes the `HubLink` often must be real-time as well. The request/read-back is the
+  thread that takes the `HubLink` often must be real-time as well. Cost: a packet flood now runs at
+  FIFO 10 on CPUs 0-1 (`receive_loop` never blocks while data waits), starving the SCHED_OTHER
+  threads down to the RT-throttling share; the hub sends ~187/s. The refusal warning repeats once
+  per audio run (every 2 s retry when the card keeps failing). The request/read-back is the
   hub's, moved to `intercom_audio::realtime` (the hub re-exports it from `mix_thread`). No
   `mlockall`: it needs `LimitMEMLOCK=infinity` and pins every thread stack on the camera. Live
   check (camera-box installs the unit): `audio_thread_sched` = `SCHED_FIFO 10`, `ps -L -o

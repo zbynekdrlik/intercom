@@ -19,7 +19,11 @@
 //! again, a scheduler slice of a few ms on a busy CPU. `vban-rx` takes it for every return packet
 //! (~187/s): at SNV 10.12.2026 cam2 had 30 and cam5 9 underruns against cam3's 0, and cam5's
 //! `vban-rx` waited 3x longer for a CPU than cam3's. So `vban-rx` asks for the same SCHED_FIFO 10
-//! ([`enter_realtime_rx`]); equal FIFO priorities never preempt each other. Residual: `monitor`
+//! ([`enter_realtime_rx`]): no SCHED_OTHER task can preempt it inside the lock any more (a
+//! higher real-time thread, a threaded IRQ, still can). A packet flood now also runs at FIFO 10:
+//! the loop never blocks while the socket has data, so the SCHED_OTHER threads on CPUs 0-1 get only
+//! what the kernel's RT throttling leaves, and `audio` waits for its CPU until `vban-rx` blocks.
+//! The hub sends ~187 packets a second. Residual: `monitor`
 //! and `dns` take the lock about once a second and stay SCHED_OTHER. The hub's `hub-mix` has the
 //! same residual with its jitter buffers. The live check is `playback_underruns` flat.
 
@@ -56,14 +60,18 @@ pub fn apply_realtime_rx(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass
     })
 }
 
-/// Run on each `vban-rx` thread before its first packet: ask, log the outcome once per run.
-pub fn enter_realtime_rx() {
-    match apply_realtime_rx(set_realtime_fifo_reset_on_fork) {
+/// Run on each `vban-rx` thread before its first packet: ask, and log the outcome (once per audio
+/// run, so a card that keeps failing repeats it every retry).
+/// Returns the outcome it logged.
+pub fn enter_realtime_rx() -> (SchedClass, Option<String>) {
+    let outcome = apply_realtime_rx(set_realtime_fifo_reset_on_fork);
+    match &outcome {
         (_, Some(warning)) => tracing::warn!("{warning}"),
         (_, None) => {
             tracing::info!("vban-rx: the return receiver runs SCHED_FIFO {AUDIO_RT_PRIORITY}")
         }
     }
+    outcome
 }
 
 /// Run on the `audio` thread once, before its first run: ask, log the outcome once, and return
