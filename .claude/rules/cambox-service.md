@@ -75,17 +75,24 @@ value with it first.
   (2.7 ms) and the `audio` thread SCHED_OTHER nice 10 (`LimitRTPRIO=0`), cam7's `levels 10 s` lines
   showed 0..50 underruns per 10 s for an hour (most 1..46, consumed 47640..48387 frames/s), each a
   gap in the headset. Fix, both halves: the thread asks SCHED_FIFO 10 with `SCHED_RESET_ON_FORK`
-  (`audio_sched.rs`; the `vban-rx` thread it starts stays SCHED_OTHER; 10 is under camera-box's
+  (`audio_sched.rs`; since SNV 10.12.2026 `vban-rx` asks for the same FIFO 10 itself, see below; 10 is under camera-box's
   capture/emit 90 and painter 40), the unit grants `LimitRTPRIO=10` (pinned in `tests/package.rs`),
   a refusal is ONE warning naming the grant, and status `audio_thread_sched` shows the real class;
   AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th write)
   is a model tuned to the live range: 186 underruns in 120 s at 128 with 256-frame writes (362 with 128-frame writes, which wake twice as often), 0 at 256 (the 0 rests on its
-  assumed 4 ms tail, so the live 1 h check decides). Residual: the `HubLink` std mutex has no
-  priority inheritance, so a nice-10 holder preempted inside it still delays `audio`. The request/read-back is the
+  assumed 4 ms tail, so the live 1 h check decides). The `HubLink` std mutex has no priority
+  inheritance, so a SCHED_OTHER holder preempted inside it delays `audio`: at SNV 10.12.2026
+  (1.9.47) cam2 had 30 and cam5 9 underruns against cam3's 0, with cam5's `vban-rx` waiting 3x
+  longer for a CPU. So `vban-rx` (the lock for every packet) asks SCHED_FIFO 10 too
+  (`enter_realtime_rx`); `monitor` and `dns` (about once a second) stay the residual. Every new
+  thread that takes the `HubLink` often must be real-time as well. Cost: a packet flood now runs at
+  FIFO 10 on CPUs 0-1 (`receive_loop` never blocks while data waits), starving the SCHED_OTHER
+  threads down to the RT-throttling share; the hub sends ~187/s. The refusal warning repeats once
+  per audio run (every 2 s retry when the card keeps failing). The request/read-back is the
   hub's, moved to `intercom_audio::realtime` (the hub re-exports it from `mix_thread`). No
   `mlockall`: it needs `LimitMEMLOCK=infinity` and pins every thread stack on the camera. Live
   check (camera-box installs the unit): `audio_thread_sched` = `SCHED_FIFO 10`, `ps -L -o
-  tid,cls,rtprio,comm -p $(pidof intercom-cambox)` shows `audio` `FF 10` and every other row `TS`,
+  tid,cls,rtprio,comm -p $(pidof intercom-cambox)` shows `audio` and `vban-rx` `FF 10` and every other row `TS`,
   and `levels 10 s` underruns 0 over >= 1 h.
 - **Latency:** `cargo test -p intercom-cambox --test latency_bench -- --nocapture`. Never render
   minutes of audio in a debug build (one run took over 8 min); use frame counts. The owner decides

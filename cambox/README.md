@@ -94,7 +94,11 @@ configured one is therefore silent in the headset and gets no microphone audio.
   which then covers a late wake-up of only about 3.1 ms). These are no measurements on a camera:
   `card.playback_queue_frames` shows the real lead.
 - **The audio thread is real-time** (intercom#55). It asks for SCHED_FIFO 10 for itself only (the
-  threads it starts stay SCHED_OTHER); 10 is under every real-time thread of the camera program.
+  threads it starts begin SCHED_OTHER, `SCHED_RESET_ON_FORK`); 10 is under every real-time thread
+  of the camera program.
+  The return receiver `vban-rx` asks for the same SCHED_FIFO 10 on every run, because it holds the
+  lock the audio thread waits for (a refusal is one warning per audio run, starting `vban-rx:
+  SCHED_FIFO 10 refused`, and it then runs SCHED_OTHER).
   The unit grants it with `LimitRTPRIO=10`. Without the grant it logs ONE warning (`SCHED_FIFO 10
   refused ... the unit needs LimitRTPRIO=10`) and runs SCHED_OTHER; the service never fails over it.
   `audio_thread_sched` in the status shows what it really runs as. Its memory is not locked: a

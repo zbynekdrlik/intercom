@@ -4,8 +4,8 @@
 //! that comes later than the lead lets the card run dry, an audible gap in the headset. On 1.9.45
 //! the thread ran SCHED_OTHER at nice 10 and woke later than its 2.7 ms lead many times a minute
 //! (0..50 underruns per 10 s on cam7). A held lead needs a real-time writer, so the thread asks for
-//! SCHED_FIFO [`AUDIO_RT_PRIORITY`] for itself only, with `SCHED_RESET_ON_FORK` (the `vban-rx`
-//! thread it starts on every run stays SCHED_OTHER). The unit grants it with `LimitRTPRIO=10`.
+//! SCHED_FIFO [`AUDIO_RT_PRIORITY`] for itself only, with `SCHED_RESET_ON_FORK`, so a thread it
+//! starts is SCHED_OTHER unless that thread asks for itself. The unit grants it with `LimitRTPRIO=10`.
 //! Refused, the thread logs ONE warning naming that grant and runs on as SCHED_OTHER; the service
 //! never fails over it. The status shows the class the thread really has (`audio_thread_sched`).
 //!
@@ -13,12 +13,19 @@
 //! program (camera-box: capture and emit at 90, the painter at 40), so the picture always goes
 //! first. The thread sleeps in the card's reads between blocks, so it never holds a core.
 //!
-//! **Residual: the `HubLink` mutex.** The thread takes it once per block (the mic send and the
-//! return queue's pop). `vban-rx`, `monitor` and `dns` take it too and run SCHED_OTHER at nice 10;
-//! std mutexes have no priority inheritance, so one of them preempted inside its (µs-short, no I/O,
-//! no logging: the locks rule) section still delays the audio thread until it runs again. The
-//! hub's `hub-mix` has the same residual with its jitter buffers. The 256-frame margin covers it
-//! as long as such a wait stays under ~5 ms; the live check is `playback_underruns` flat.
+//! **The `HubLink` mutex.** The thread takes it once per block (the mic send and the return
+//! queue's pop). std mutexes have no priority inheritance, so a SCHED_OTHER holder preempted inside
+//! its (µs-short, no I/O, no logging: the locks rule) section delays the audio thread until it runs
+//! again, a scheduler slice of a few ms on a busy CPU. `vban-rx` takes it for every return packet
+//! (~187/s): at SNV 10.12.2026 cam2 had 30 and cam5 9 underruns against cam3's 0, and cam5's
+//! `vban-rx` waited 3x longer for a CPU than cam3's. So `vban-rx` asks for the same SCHED_FIFO 10
+//! ([`enter_realtime_rx`]): no SCHED_OTHER task can preempt it inside the lock any more (a
+//! higher real-time thread, a threaded IRQ, still can). A packet flood now also runs at FIFO 10:
+//! the loop never blocks while the socket has data, so the SCHED_OTHER threads on CPUs 0-1 get only
+//! what the kernel's RT throttling leaves, and `audio` waits for its CPU until `vban-rx` blocks.
+//! The hub sends ~187 packets a second. Residual: `monitor`
+//! and `dns` take the lock about once a second and stay SCHED_OTHER. The hub's `hub-mix` has the
+//! same residual with its jitter buffers. The live check is `playback_underruns` flat.
 
 use std::io;
 
@@ -39,6 +46,32 @@ pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, O
              cgroup has no real-time runtime)"
         )
     })
+}
+
+/// [`apply_realtime`] for the `vban-rx` thread: the same priority, its own refusal text.
+pub fn apply_realtime_rx(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
+    intercom_audio::realtime::apply_realtime(AUDIO_RT_PRIORITY, set, |e| {
+        format!(
+            "vban-rx: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the return receiver runs \
+             SCHED_OTHER, so a busy CPU can preempt it while it holds the hub link and the audio \
+             thread waits (an underrun, a gap in the headset); the unit needs \
+             LimitRTPRIO={AUDIO_RT_PRIORITY}"
+        )
+    })
+}
+
+/// Run on each `vban-rx` thread before its first packet: ask, and log the outcome (once per audio
+/// run, so a card that keeps failing repeats it every retry).
+/// Returns the outcome it logged.
+pub fn enter_realtime_rx() -> (SchedClass, Option<String>) {
+    let outcome = apply_realtime_rx(set_realtime_fifo_reset_on_fork);
+    match &outcome {
+        (_, Some(warning)) => tracing::warn!("{warning}"),
+        (_, None) => {
+            tracing::info!("vban-rx: the return receiver runs SCHED_FIFO {AUDIO_RT_PRIORITY}")
+        }
+    }
+    outcome
 }
 
 /// Run on the `audio` thread once, before its first run: ask, log the outcome once, and return
@@ -80,6 +113,27 @@ mod tests {
             warning.contains("Operation not permitted"),
             "the errno: {warning}"
         );
+    }
+
+    /// SNV 10.12.2026: the `vban-rx` thread asks for the same class as `audio` (it holds the
+    /// `HubLink` the audio thread waits for), and its refusal names the thread and the grant.
+    #[test]
+    fn the_receive_thread_asks_fifo_10_and_a_refusal_names_it_55() {
+        let mut asked = None;
+        let (class, warning) = apply_realtime_rx(|p| {
+            asked = Some(p);
+            Ok(())
+        });
+        assert_eq!(
+            (asked, class, warning),
+            (Some(10), SchedClass::Fifo(10), None)
+        );
+        let (class, warning) =
+            apply_realtime_rx(|_| Err(io::Error::from_raw_os_error(libc::EPERM)));
+        assert_eq!(class, SchedClass::Other);
+        let warning = warning.expect("one warning");
+        assert!(warning.contains("vban-rx"), "{warning}");
+        assert!(warning.contains("LimitRTPRIO=10"), "{warning}");
     }
 
     /// dev1 and CI have `ulimit -r` 0, so this takes the refused path there and the granted one on

@@ -10,7 +10,7 @@
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -45,8 +45,19 @@ impl ReturnSocket {
         self.0.local_addr()
     }
 
-    /// Discard what queued up while the card opened (it is old audio), then start receiving.
+    /// Discard what queued up while the card opened (it is old audio), then start receiving on a
+    /// SCHED_FIFO thread ([`crate::audio_sched::enter_realtime_rx`]): it holds the `HubLink` the
+    /// real-time audio thread waits for.
     pub fn start(self, hub: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
+        self.start_with(hub, crate::audio_sched::enter_realtime_rx)
+    }
+
+    /// [`ReturnSocket::start`] with `enter` run on the new thread before its first packet.
+    pub fn start_with(
+        self,
+        hub: Arc<Mutex<HubLink>>,
+        enter: impl FnOnce() -> RxSched + Send + 'static,
+    ) -> io::Result<ReturnReceiver> {
         let discarded = discard_queued(&self.0, MAX_DISCARDED_PACKETS)?;
         if discarded > 0 {
             tracing::info!("discarded {discarded} return packets from before the start");
@@ -55,12 +66,18 @@ impl ReturnSocket {
         self.0.set_read_timeout(Some(READ_TIMEOUT))?;
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let sched = Arc::new(OnceLock::new());
+        let thread_sched = Arc::clone(&sched);
         let thread = std::thread::Builder::new()
             .name("vban-rx".to_string())
-            .spawn(move || receive_loop(&self.0, &hub, &thread_stop))?;
+            .spawn(move || {
+                let _ = thread_sched.set(enter());
+                receive_loop(&self.0, &hub, &thread_stop)
+            })?;
         Ok(ReturnReceiver {
             stop,
             thread: Some(thread),
+            sched,
         })
     }
 }
@@ -85,12 +102,21 @@ fn discard_queued(socket: &UdpSocket, limit: usize) -> io::Result<usize> {
 pub struct ReturnReceiver {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
+    sched: Arc<OnceLock<RxSched>>,
 }
+
+/// What the thread's real-time request came to: the class, and the warning it logged if refused.
+pub type RxSched = (crate::audio_sched::SchedClass, Option<String>);
 
 impl ReturnReceiver {
     /// Whether the thread still runs. It only ends when this guard is dropped.
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())
+    }
+
+    /// The thread's real-time request, once it has made it (before its first packet).
+    pub fn sched(&self) -> Option<RxSched> {
+        self.sched.get().cloned()
     }
 }
 
@@ -184,6 +210,55 @@ mod tests {
             assert_eq!(Arc::strong_count(&link), 1, "the thread is gone");
         }
         ReturnSocket::bind(addr).expect("the port is free");
+    }
+
+    /// SNV 10.12.2026: cam2 30 and cam5 9 underruns, cam3 0. `vban-rx` holds the `HubLink` for
+    /// every packet; at SCHED_OTHER a busy CPU preempts it inside the lock and the SCHED_FIFO
+    /// `audio` thread waits past its lead. So the thread asks for the real-time class itself,
+    /// on its own thread, before it takes the first packet.
+    #[test]
+    fn the_receive_thread_asks_for_real_time_before_its_first_packet_55() {
+        let (hub, me) = addresses(6);
+        let sender = UdpSocket::bind((hub, 0)).unwrap();
+        let link = link(hub);
+        let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
+        let to = socket.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(None));
+        let probe = Arc::clone(&asked);
+        let seen_link = Arc::clone(&link);
+        let _receiver = socket
+            .start_with(Arc::clone(&link), move || {
+                let name = std::thread::current().name().map(str::to_string);
+                *probe.lock().unwrap() = Some((name, lock(&seen_link).received_total()));
+                (crate::audio_sched::SchedClass::Other, None)
+            })
+            .unwrap();
+        until("packets arrive", || {
+            sender.send_to(&return_packet("cam7", 1, 3), to).unwrap();
+            lock(&link).received_total() > 0
+        });
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked, Some((Some("vban-rx".to_string()), 0)));
+    }
+
+    /// The production `start` really asks: granted (a box with `LimitRTPRIO=10`) it is FIFO 10,
+    /// refused (dev1 and CI have `ulimit -r` 0) it carries the one warning naming the thread.
+    #[test]
+    fn start_makes_the_real_time_request_55() {
+        let (hub, me) = addresses(7);
+        let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
+        let receiver = socket.start(link(hub)).unwrap();
+        until("the thread asked", || receiver.sched().is_some());
+        match receiver.sched().unwrap() {
+            (crate::audio_sched::SchedClass::Fifo(10), None) => {}
+            (crate::audio_sched::SchedClass::Other, Some(warning)) => {
+                assert!(
+                    warning.starts_with("vban-rx: SCHED_FIFO 10 refused"),
+                    "{warning}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
