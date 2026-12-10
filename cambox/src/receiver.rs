@@ -45,8 +45,19 @@ impl ReturnSocket {
         self.0.local_addr()
     }
 
-    /// Discard what queued up while the card opened (it is old audio), then start receiving.
+    /// Discard what queued up while the card opened (it is old audio), then start receiving on a
+    /// SCHED_FIFO thread ([`crate::audio_sched::enter_realtime_rx`]): it holds the `HubLink` the
+    /// real-time audio thread waits for.
     pub fn start(self, hub: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
+        self.start_with(hub, crate::audio_sched::enter_realtime_rx)
+    }
+
+    /// [`ReturnSocket::start`] with `enter` run on the new thread before its first packet.
+    pub fn start_with(
+        self,
+        hub: Arc<Mutex<HubLink>>,
+        enter: impl FnOnce() + Send + 'static,
+    ) -> io::Result<ReturnReceiver> {
         let discarded = discard_queued(&self.0, MAX_DISCARDED_PACKETS)?;
         if discarded > 0 {
             tracing::info!("discarded {discarded} return packets from before the start");
@@ -57,7 +68,10 @@ impl ReturnSocket {
         let thread_stop = Arc::clone(&stop);
         let thread = std::thread::Builder::new()
             .name("vban-rx".to_string())
-            .spawn(move || receive_loop(&self.0, &hub, &thread_stop))?;
+            .spawn(move || {
+                enter();
+                receive_loop(&self.0, &hub, &thread_stop)
+            })?;
         Ok(ReturnReceiver {
             stop,
             thread: Some(thread),

@@ -4,8 +4,8 @@
 //! that comes later than the lead lets the card run dry, an audible gap in the headset. On 1.9.45
 //! the thread ran SCHED_OTHER at nice 10 and woke later than its 2.7 ms lead many times a minute
 //! (0..50 underruns per 10 s on cam7). A held lead needs a real-time writer, so the thread asks for
-//! SCHED_FIFO [`AUDIO_RT_PRIORITY`] for itself only, with `SCHED_RESET_ON_FORK` (the `vban-rx`
-//! thread it starts on every run stays SCHED_OTHER). The unit grants it with `LimitRTPRIO=10`.
+//! SCHED_FIFO [`AUDIO_RT_PRIORITY`] for itself only, with `SCHED_RESET_ON_FORK`, so a thread it
+//! starts is SCHED_OTHER unless that thread asks for itself. The unit grants it with `LimitRTPRIO=10`.
 //! Refused, the thread logs ONE warning naming that grant and runs on as SCHED_OTHER; the service
 //! never fails over it. The status shows the class the thread really has (`audio_thread_sched`).
 //!
@@ -13,12 +13,15 @@
 //! program (camera-box: capture and emit at 90, the painter at 40), so the picture always goes
 //! first. The thread sleeps in the card's reads between blocks, so it never holds a core.
 //!
-//! **Residual: the `HubLink` mutex.** The thread takes it once per block (the mic send and the
-//! return queue's pop). `vban-rx`, `monitor` and `dns` take it too and run SCHED_OTHER at nice 10;
-//! std mutexes have no priority inheritance, so one of them preempted inside its (µs-short, no I/O,
-//! no logging: the locks rule) section still delays the audio thread until it runs again. The
-//! hub's `hub-mix` has the same residual with its jitter buffers. The 256-frame margin covers it
-//! as long as such a wait stays under ~5 ms; the live check is `playback_underruns` flat.
+//! **The `HubLink` mutex.** The thread takes it once per block (the mic send and the return
+//! queue's pop). std mutexes have no priority inheritance, so a SCHED_OTHER holder preempted inside
+//! its (µs-short, no I/O, no logging: the locks rule) section delays the audio thread until it runs
+//! again, a scheduler slice of a few ms on a busy CPU. `vban-rx` takes it for every return packet
+//! (~187/s): at SNV 10.12.2026 cam2 had 30 and cam5 9 underruns against cam3's 0, and cam5's
+//! `vban-rx` waited 3x longer for a CPU than cam3's. So `vban-rx` asks for the same SCHED_FIFO 10
+//! ([`enter_realtime_rx`]); equal FIFO priorities never preempt each other. Residual: `monitor`
+//! and `dns` take the lock about once a second and stay SCHED_OTHER. The hub's `hub-mix` has the
+//! same residual with its jitter buffers. The live check is `playback_underruns` flat.
 
 use std::io;
 
@@ -39,6 +42,28 @@ pub fn apply_realtime(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, O
              cgroup has no real-time runtime)"
         )
     })
+}
+
+/// [`apply_realtime`] for the `vban-rx` thread: the same priority, its own refusal text.
+pub fn apply_realtime_rx(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass, Option<String>) {
+    intercom_audio::realtime::apply_realtime(AUDIO_RT_PRIORITY, set, |e| {
+        format!(
+            "vban-rx: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the return receiver runs \
+             SCHED_OTHER, so a busy CPU can preempt it while it holds the hub link and the audio \
+             thread waits (an underrun, a gap in the headset); the unit needs \
+             LimitRTPRIO={AUDIO_RT_PRIORITY}"
+        )
+    })
+}
+
+/// Run on each `vban-rx` thread before its first packet: ask, log the outcome once per run.
+pub fn enter_realtime_rx() {
+    match apply_realtime_rx(set_realtime_fifo_reset_on_fork) {
+        (_, Some(warning)) => tracing::warn!("{warning}"),
+        (_, None) => {
+            tracing::info!("vban-rx: the return receiver runs SCHED_FIFO {AUDIO_RT_PRIORITY}")
+        }
+    }
 }
 
 /// Run on the `audio` thread once, before its first run: ask, log the outcome once, and return
@@ -91,7 +116,10 @@ mod tests {
             asked = Some(p);
             Ok(())
         });
-        assert_eq!((asked, class, warning), (Some(10), SchedClass::Fifo(10), None));
+        assert_eq!(
+            (asked, class, warning),
+            (Some(10), SchedClass::Fifo(10), None)
+        );
         let (class, warning) =
             apply_realtime_rx(|_| Err(io::Error::from_raw_os_error(libc::EPERM)));
         assert_eq!(class, SchedClass::Other);
