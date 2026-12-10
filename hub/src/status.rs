@@ -30,7 +30,7 @@ use serde::Serialize;
 
 use crate::matrix::{
     ADAPTER_ALSA, ADAPTER_ALSA_HDMI, ADAPTER_DLINK, ADAPTER_NONE, ADAPTER_PIPEWIRE, ADAPTER_VBAN,
-    ADAPTER_WEBRTC,
+    ADAPTER_WEBRTC, CAMBOX_ROLE,
 };
 use crate::state::{HubState, ParticipantState};
 use crate::webrtc_leg::PhoneFacet;
@@ -502,9 +502,17 @@ fn participant_link(
 
     let detail = match p.adapter.as_str() {
         ADAPTER_VBAN => {
+            // Idle is not a fault (2026-12-10, the owner rejects amber on a rig where nothing is
+            // wrong): a leg that never sent since the start (a muted cambox, an unused feed) and a
+            // muted cambox (the legacy box sends nothing while muted) read ok with `idle` in the
+            // detail. Only a program feed that stopped after it was flowing warns.
+            let mut idle = None;
             if p.in_channels > 0 {
                 match p.last_rx_age_ms {
-                    None => j.warn(format!("no audio from {name} since the hub started")),
+                    None => idle = Some("idle".to_string()),
+                    Some(ms) if ms > LINK_SILENT_MS && p.role == CAMBOX_ROLE => {
+                        idle = Some(format!("idle (mic off {} s)", ms / 1000));
+                    }
                     Some(ms) if ms > LINK_SILENT_MS => {
                         j.warn(format!("no audio from {name} for {} s", ms / 1000))
                     }
@@ -521,7 +529,11 @@ fn participant_link(
                 .map(|a| a.to_string())
                 .or_else(|| p.host.clone())
                 .unwrap_or_else(|| "any sender".to_string());
-            format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s))
+            let line = format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s));
+            match idle {
+                Some(i) => format!("{line}, {i}"),
+                None => line,
+            }
         }
         ADAPTER_ALSA => match &p.alsa {
             Some(a) => {
