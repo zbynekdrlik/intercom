@@ -116,35 +116,51 @@ fn a_refused_realtime_grant_and_an_unlocked_memory_warn_the_hub() {
 }
 
 #[test]
-fn a_silent_cambox_warns_its_link_never_the_hub() {
+fn an_idle_leg_reads_ok_and_only_a_stopped_program_feed_warns() {
+    // 2026-12-10 (owner, via camera-box): a muted cambox and a leg that never sent are idle, not
+    // a fault; the Map shows them green with `idle` in the detail.
     let mut s = healthy();
     s.participants[0].last_rx_age_ms = Some(42_000);
     let st = status(&s);
-    assert_eq!(
-        st.health,
-        Health::Ok,
-        "a muted cambox is normal: {:?}",
-        st.problems
-    );
+    assert_eq!(st.health, Health::Ok, "{:?}", st.problems);
     let cam = link(&st, "cam7");
-    assert_eq!(cam.health, Health::Warn);
-    assert_eq!(cam.problems, ["no audio from cam7 for 42 s"]);
+    assert_eq!(cam.health, Health::Ok, "{:?}", cam.problems);
+    assert!(cam.problems.is_empty(), "{:?}", cam.problems);
+    assert!(
+        cam.detail.contains(", idle (mic off 42 s)"),
+        "{}",
+        cam.detail
+    );
 
-    // At the threshold it is live, one ms past it silent.
+    // At the threshold it is live (no idle note), one ms past it idle.
     s.participants[0].last_rx_age_ms = Some(LINK_SILENT_MS);
-    assert_eq!(link(&status(&s), "cam7").health, Health::Ok);
+    assert!(!link(&status(&s), "cam7").detail.contains("idle"));
     s.participants[0].last_rx_age_ms = Some(LINK_SILENT_MS + 1);
-    assert_eq!(link(&status(&s), "cam7").health, Health::Warn);
+    let cam = status(&s);
+    assert_eq!(link(&cam, "cam7").health, Health::Ok);
+    assert!(link(&cam, "cam7").detail.contains("idle (mic off 5 s)"));
     s.participants[0].last_rx_age_ms = Some(1);
 
-    // Never heard since the start.
+    // Never heard since the start: idle, ok.
     s.participants[1].last_rx_age_ms = None;
     let foh = status(&s);
+    let l = link(&foh, "fohabl");
+    assert_eq!(l.health, Health::Ok);
+    assert!(l.problems.is_empty(), "{:?}", l.problems);
+    assert!(l.detail.contains(", idle"), "{}", l.detail);
+
+    // A program feed that stopped after it was flowing is a real fault: warn on its link.
+    s.participants[1].last_rx_age_ms = Some(42_000);
+    let foh = status(&s);
+    let l = link(&foh, "fohabl");
+    assert_eq!(l.health, Health::Warn);
+    assert_eq!(l.problems, ["no audio from fohabl for 42 s"]);
+    assert!(!l.detail.contains("idle"), "{}", l.detail);
     assert_eq!(
-        link(&foh, "fohabl").problems,
-        ["no audio from fohabl since the hub started"]
+        foh.health,
+        Health::Ok,
+        "a link problem never colours the hub"
     );
-    assert_eq!(foh.health, Health::Ok);
 }
 
 #[test]

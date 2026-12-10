@@ -48,13 +48,17 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   `SCHED_FIFO`, `memory_locked: false`, Dante-leg refusals rising, a picture `last_error` (`warn`; a
   receiver merely between connects is fine), the
   hub's Dante device not running (`bad`). A link's problem stays on its link: a silent cambox is
-  normal between events, so it is `warn` on its link and never colours the hub.
+  normal between events, so it reads `ok` (idle, below) and never colours the hub.
 - **Links:** one per participant that holds a connection (not `adapter = "none"`, not a 0/0
   unrouted one like `mbc`), `kind` = the adapter (`dlink` -> `dante`, `alsa_hdmi` -> `hdmi`),
   `direction` from the channels (in only = `up`, out only = `down`, both = `both`); the `phones`
   participant becomes one `webrtc` link per phone (`phone-<8 hex>`, `to` = its display name). A link
   is `bad` only when the hub's own end is broken (card absent / a side down, HDMI unresolved or
-  aplay not playing, the Dante device down); silent > `LINK_SILENT_MS` (5 s), a rising counter
+  aplay not playing, the Dante device down). **Idle is ok (2026-12-10, owner: no amber when
+  nothing is wrong):** a VBAN leg that never sent since the start, or a cambox silent >
+  `LINK_SILENT_MS` (the legacy box sends nothing while muted), reads `ok` with `, idle` /
+  `, idle (mic off N s)` in `detail`; only a PROGRAM feed silent > `LINK_SILENT_MS` (5 s) after it
+  was flowing warns. A rising counter
   (underruns, resyncs, tx_dropped, rate/decode rejects, xruns, pipe refills, pw-cat exits, a phone's
   lost frames) or a connecting phone is `warn`.
 - **"Rising" = rose within `RISE_WINDOW` (60 s)** by the process's own `StatusWatch` (last value,
