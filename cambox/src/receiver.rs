@@ -186,6 +186,34 @@ mod tests {
         ReturnSocket::bind(addr).expect("the port is free");
     }
 
+    /// SNV 10.12.2026: cam2 30 and cam5 9 underruns, cam3 0. `vban-rx` holds the `HubLink` for
+    /// every packet; at SCHED_OTHER a busy CPU preempts it inside the lock and the SCHED_FIFO
+    /// `audio` thread waits past its lead. So the thread asks for the real-time class itself,
+    /// on its own thread, before it takes the first packet.
+    #[test]
+    fn the_receive_thread_asks_for_real_time_before_its_first_packet_55() {
+        let (hub, me) = addresses(6);
+        let sender = UdpSocket::bind((hub, 0)).unwrap();
+        let link = link(hub);
+        let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
+        let to = socket.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(None));
+        let probe = Arc::clone(&asked);
+        let seen_link = Arc::clone(&link);
+        let _receiver = socket
+            .start_with(Arc::clone(&link), move || {
+                let name = std::thread::current().name().map(str::to_string);
+                *probe.lock().unwrap() = Some((name, lock(&seen_link).received_total()));
+            })
+            .unwrap();
+        until("packets arrive", || {
+            sender.send_to(&return_packet("cam7", 1, 3), to).unwrap();
+            lock(&link).received_total() > 0
+        });
+        let asked = asked.lock().unwrap().clone();
+        assert_eq!(asked, Some((Some("vban-rx".to_string()), 0)));
+    }
+
     #[test]
     fn packets_from_before_the_start_are_never_played_1539() {
         let (hub, me) = addresses(2);

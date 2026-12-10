@@ -82,6 +82,24 @@ mod tests {
         );
     }
 
+    /// SNV 10.12.2026: the `vban-rx` thread asks for the same class as `audio` (it holds the
+    /// `HubLink` the audio thread waits for), and its refusal names the thread and the grant.
+    #[test]
+    fn the_receive_thread_asks_fifo_10_and_a_refusal_names_it_55() {
+        let mut asked = None;
+        let (class, warning) = apply_realtime_rx(|p| {
+            asked = Some(p);
+            Ok(())
+        });
+        assert_eq!((asked, class, warning), (Some(10), SchedClass::Fifo(10), None));
+        let (class, warning) =
+            apply_realtime_rx(|_| Err(io::Error::from_raw_os_error(libc::EPERM)));
+        assert_eq!(class, SchedClass::Other);
+        let warning = warning.expect("one warning");
+        assert!(warning.contains("vban-rx"), "{warning}");
+        assert!(warning.contains("LimitRTPRIO=10"), "{warning}");
+    }
+
     /// dev1 and CI have `ulimit -r` 0, so this takes the refused path there and the granted one on
     /// a box with the grant: either way the label is the thread's real class, and a thread the
     /// audio thread starts afterwards is never real-time.
