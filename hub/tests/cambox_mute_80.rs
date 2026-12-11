@@ -398,8 +398,15 @@ async fn the_levels_api_says_which_cameras_mic_is_live() {
         .json()
         .await
         .unwrap();
+    // intercom#53 added each camera's `headset` proof beside the #80 fields (additive): the #80
+    // fields stay exactly these; neither camera has reported, so both read `no_proof`.
+    let mut cameras = v["cameras"].clone();
+    for cam in cameras.as_array_mut().unwrap() {
+        let headset = cam.as_object_mut().unwrap().remove("headset").unwrap();
+        assert_eq!(headset["state"], "no_proof");
+    }
     assert_eq!(
-        v["cameras"],
+        cameras,
         serde_json::json!([
             {"name": "cam1", "mic_live": false, "last_rx_age_ms": null},
             {"name": "cam2", "mic_live": true, "last_rx_age_ms": 2}
