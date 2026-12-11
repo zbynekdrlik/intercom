@@ -375,6 +375,31 @@ fn a_report_is_taken_only_from_the_cameras_address_53() {
         panic!("not logged after the floor");
     };
     assert!(line.contains("4 refused so far"), "{line}");
+    // A lasting fault the floor held back is still named once: cam2's address keeps sending
+    // non-reports after the line above; the first refusal after the floor logs it.
+    assert_eq!(
+        p.take_text(from(CAM1), &mute, now + Duration::from_secs(12)),
+        TextOutcome::Rejected(None),
+        "a new problem inside the floor waits"
+    );
+    assert!(matches!(
+        p.take_text(from(CAM1), &mute, now + Duration::from_secs(22)),
+        TextOutcome::Rejected(Some(_))
+    ));
+    assert_eq!(
+        p.take_text(from(CAM1), &mute, now + Duration::from_secs(40)),
+        TextOutcome::Rejected(None),
+        "the same refusal again is only counted"
+    );
+    // An accepted report clears it: the same fault later is news again.
+    assert_eq!(
+        p.take_text(from(CAM1), &good, now + Duration::from_secs(41)),
+        TextOutcome::Accepted
+    );
+    assert!(matches!(
+        p.take_text(from(CAM1), &mute, now + Duration::from_secs(52)),
+        TextOutcome::Rejected(Some(_))
+    ));
     // A TEXT packet of a stream no camera sends goes on to the audio demux as before (a known
     // program stream's decode_rejects, issue 1467); so does an audio packet.
     assert_eq!(
@@ -393,8 +418,8 @@ fn a_report_is_taken_only_from_the_cameras_address_53() {
     let views = p.views(now);
     let (name, v) = &views[0];
     assert_eq!(name, "cam1");
-    assert_eq!(v.reports, 2);
-    assert_eq!(v.rejected, 5);
+    assert_eq!(v.reports, 3);
+    assert_eq!(v.rejected, 9);
     assert_eq!(v.played_db, Some(-20.0));
     assert_eq!(v.muted, Some(true));
     assert_eq!(v.box_path, Some("ok"));
@@ -606,6 +631,9 @@ fn the_tone_result_comes_from_the_covering_reports_53() {
     // clear rise over it, else inconclusive, never a false "heard".
     assert_eq!(run_from(-10.0, Some(Some(-12.0))).result, "inconclusive");
     assert_eq!(run_from(-10.0, Some(Some(-3.0))).result, "heard");
+    // Loud before, silence during the tone: nothing played it, a clear not_heard.
+    assert_eq!(run_from(-10.0, Some(Some(-120.0))).result, "not_heard");
+    assert_eq!(run_from(-10.0, Some(None)).result, "not_heard");
     // The pip's -30 dBFS second before the start: the -20 dBFS tone is a clear rise.
     assert_eq!(run_from(-31.0, Some(Some(-21.0))).result, "heard");
     // A report before the tone started (sent the instant it was asked) does not count.

@@ -13,6 +13,8 @@ An anomaly, compared with the previous poll of the same box:
   problem (the box plays silence while the hub feeds it) or its detail turns to `headset
   reports_stopped` (its box stopped reporting; the link does not warn for that, a camera switched
   off after an event is no fault). A camera with no proof (an in-program one) never shows either.
+  At the very end of an event every service camera switched off reads `reports_stopped` too: an
+  exit then is expected (the watch ends with the event anyway), never a fault to chase.
 A muted cambox sends nothing, so a stale cambox stream is NOT an anomaly.
 
 Stdlib only.

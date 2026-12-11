@@ -140,8 +140,11 @@ comment 7038129667.
     (`TextOutcome::NotText`: a program leg's `decode_rejects` still counts it). A camera's report is
     taken only from its current return address IP (`ReturnAddrs::current(slot)`: learned, else the
     TOML host; an IPv4-mapped source counts as its IPv4) and only when it decodes and parses; else
-    `rejected` + a warn when the refused source is new, at most one per camera per
-    `REFUSAL_LOG_FLOOR` 10 s (`headset report for camN from <ip> refused: ... (N refused so far)`).
+    `rejected` + a warn when the refusal changed (another source, or source vs body problem) since
+    the last LOGGED one, at most one per camera per `REFUSAL_LOG_FLOOR` 10 s; a change the floor
+    held back is pending and logged by the next refusal after it, so a lasting fault is always
+    named once; an accepted report clears it (`headset report for camN from <ip> refused: ... (N
+    refused so far)`).
     Locks: the return-address table's for the copy, then the proofs' own; nothing logged under
     either. The cameras come from `cambox_mute::cambox_legs` (the walk the mic-off uses too).
   - **State** (`ProofWatch`, pure; `headset_proof::spawn_evaluator` ticks it on every snapshot the
@@ -183,9 +186,13 @@ comment 7038129667.
     but this POST (verify-strih only reads `tone`). `tone.result`: `playing` (until 2 s + 2.5 s),
     `heard` (a report arriving 0.3 .. 4.5 s after the start said written >= -40 dBFS; when the last
     report before the start was already >= -40, e.g. the cameraman talking, only a rise of
-    `TONE_RISE_DB` 6 dB over it), `inconclusive` (already that loud, no rise: test again in a quiet
-    moment), `not_heard`, `no_report`. The peak is not tone-specific: other loud audio DURING the
-    tone can still read `heard`.
+    `TONE_RISE_DB` 6 dB over it), `inconclusive` (already that loud, a covering report as loud but no rise: test again in a
+    quiet moment), `not_heard` (nothing as loud as the tone during it, also after a loud
+    baseline), `no_report`. The peak is not tone-specific: other loud audio DURING the tone can
+    still read `heard`, and so can the -30 dBFS alive pip when it falls into the window (about
+    half the tests; it went through the same leg, so the return path is still proven, the tone's
+    own level is not). Accepted (review round 2): the box may play below unity
+    (`headphone_gain`), so a threshold just above the pip would fail a quiet-but-working headset.
   - **Page:** a camera strip's mic block gains `data-role="headset"` (`data-camera`, `data-color`
     green / red / grey, a 3 px top border in that colour), the state text (`headset-state`:
     "Slúchadlá hrajú" / "Slúchadlá TICHO!" / "Slúchadlá nehlásia!" / "Kamera nehlási" / "Slúchadlá

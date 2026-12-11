@@ -8,7 +8,8 @@
 //!   VBAN receive task hands every TEXT packet to [`Proofs::take_text`] BEFORE the audio demux. It
 //!   is taken ONLY from the camera's current return address IP ([`ReturnAddrs::current`]: the
 //!   learned source of its stream, else the TOML host) with the stream name of that camera's
-//!   `in_stream`; anything else counts in `rejected`.
+//!   `in_stream`; a report of a proved camera from another address, or one that does not parse,
+//!   counts in `rejected`. A TEXT packet of any other stream goes on to the audio demux unchanged.
 //! - **The state** ([`ProofWatch`], once a second from the published snapshot's `out_level_dbfs`):
 //!   `no_proof` (grey: never reported since the start, e.g. an in-program camera; never red, never
 //!   an alarm), `ok` (green), `silent_while_fed` (red: the box wrote silence for more than
@@ -101,7 +102,8 @@ impl ProofState {
         self.color() == "red"
     }
 
-    /// The problem text on `/api/status` and in the journal while red.
+    /// The problem text in the journal while red (and on `/api/status` for the state that warns
+    /// the link, [`ProofState::warns_link`]).
     pub fn problem(self, silent_s: u32) -> Option<String> {
         match self {
             ProofState::SilentWhileFed => Some(format!(
@@ -390,6 +392,8 @@ impl ToneRun {
             match (self.best, self.baseline) {
                 (Some(best), Some(base)) if best >= base + TONE_RISE_DB => ToneResult::Heard,
                 _ if self.reports == 0 => ToneResult::NoReport,
+                // Nothing as loud as the tone played during it: a clear answer.
+                (best, _) if best.is_none_or(|b| b < TONE_HEARD_DBFS) => ToneResult::NotHeard,
                 _ => ToneResult::Inconclusive,
             }
         } else if self.best.is_some_and(|b| b >= TONE_HEARD_DBFS) {
@@ -449,8 +453,11 @@ pub struct HeadsetView {
 struct CamState {
     latest: Option<Latest>,
     rejected: u64,
-    /// The source of the last refused report, so a refusal is logged once per change.
-    rejected_from: Option<IpAddr>,
+    /// The last LOGGED refusal: its source and whether the source was the camera's (then the body
+    /// was the problem). A refusal is logged when this changes; cleared by an accepted report.
+    refusal_seen: Option<(IpAddr, bool)>,
+    /// A changed refusal the floor held back: the next refusal after the floor logs it.
+    refusal_pending: bool,
     /// When a refusal was last logged ([`REFUSAL_LOG_FLOOR`]).
     refusal_logged: Option<Instant>,
     watch: ProofWatch,
@@ -562,6 +569,9 @@ impl Proofs {
                     at: now,
                     seq,
                 });
+                // A refusal after this one is news again.
+                cam.refusal_seen = None;
+                cam.refusal_pending = false;
                 if let Some(run) = cam.tone.as_mut().filter(|r| r.covers(now)) {
                     run.reports += 1;
                     if let Some(w) = report.written_dbfs {
@@ -572,13 +582,22 @@ impl Proofs {
             }
             (source_ok, _) => {
                 cam.rejected += 1;
-                let new_source = cam.rejected_from.replace(from_ip) != Some(from_ip);
+                // Logged when the refusal changed (another source, or a body / source problem)
+                // since the last LOGGED one, at most once per floor; a change the floor holds
+                // back stays pending, so a lasting fault is always named once.
+                let changed = cam.refusal_seen != Some((from_ip, source_ok));
+                if !(changed || cam.refusal_pending) {
+                    return TextOutcome::Rejected(None);
+                }
                 let floor_passed = cam
                     .refusal_logged
                     .is_none_or(|t| now.saturating_duration_since(t) >= REFUSAL_LOG_FLOOR);
-                if !(new_source && floor_passed) {
+                if !floor_passed {
+                    cam.refusal_pending = true;
                     return TextOutcome::Rejected(None);
                 }
+                cam.refusal_seen = Some((from_ip, source_ok));
+                cam.refusal_pending = false;
                 cam.refusal_logged = Some(now);
                 let why = if source_ok {
                     "it is not a headset report".to_string()
