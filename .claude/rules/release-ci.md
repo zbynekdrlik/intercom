@@ -77,6 +77,11 @@ paths:
   A container job's `run:` steps default to `sh -e` (dash: `set -o pipefail` fails, exit 2), so
   the job sets `defaults.run.shell: bash` (`bash -eo pipefail`).
 - Every local hub build needs `ui/dist` first: `cd ui && trunk build --release` (intercom#48).
+- **The design-before-commit hook reads `#N` out of the WHOLE Bash command** (intercom#75): a
+  heredoc or `-m` text in the same call that names another number (a PR, a songplayer issue)
+  makes it demand a design comment on THAT number. Write commit messages, log lines and comment
+  bodies with the Write tool and pass them with `git commit -F` / `gh ... -F`. A blocked call ran
+  NOTHING (the heredoc's file was never written either).
 - E2E from a lane worktree (no `node_modules` there, intercom#36): skip `npm ci` and borrow the
   main checkout's: a script FILE that `cd`s into the worktree's `tests/e2e` and runs
   `NODE_PATH=<main>/tests/e2e/node_modules PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright

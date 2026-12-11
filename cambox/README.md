@@ -23,8 +23,10 @@ arrive from exactly that address. The gate opens after 8 of them within 1 second
 seconds without one, when the hub's address changes and when the audio starts. While the mic is
 unmuted and the gate is closed, the hub gets packets in the same format whose samples are all zero.
 They are never made from microphone audio. They let the hub learn this camera's address again after
-it changed. Muted, nothing is sent to anybody. The status and the journal carry audio LEVELS (peaks
-in dBFS, once a second and per 10 s), never audio.
+it changed. Muted, no audio is sent to anybody. The status and the journal carry audio LEVELS (peaks
+in dBFS, once a second and per 10 s), never audio. Once a second, muted or not, the hub gets the
+headset report (intercom#53, below): the headset's played peak, the return audio's peak, the mute
+and card flags. Levels only, never audio; it shows the hub that this camera's mic is muted or not.
 
 **This is not authentication.** What remains:
 
@@ -66,6 +68,18 @@ configured one is therefore silent in the headset and gets no microphone audio.
   no fault: the button stays open and the next single press unmutes as usual. The cutter can
   never switch a mic on. Another name or body from the hub is counted in `hub.rejected_packets.not_audio`;
   the same packet from another address is an unconfigured source like any other.
+- **The headset report to the hub** (intercom#53). Once a second the `monitor` thread sends the
+  configured hub (its current address, the hub's VBAN port, from an ephemeral port of its own) ONE
+  VBAN TEXT packet (sub-protocol 0x40, UTF-8) with this camera's stream name and the frame counter
+  = a report sequence. Body: `hs1 w=<written peak dBFS|-> r=<received peak dBFS|-> p=<ok|swf|nf>
+  m=<muted 0|1> st=<starved 0|1> c=<card running 0|1>` (the codec is `intercom_vban::HeadsetReport`;
+  `w` = `levels.written_peak_dbfs`, `r` = `levels.received_peak_dbfs`, `p` = `headset_path`, `st` =
+  `playback_starved`). Sent muted or not, never from the audio thread; no audio, no config key, no
+  status field changes. A failing send is one warning (`headset report: sending to the hub fails`)
+  and one info when it works again. The hub shows it per camera on the cutters' level page (green /
+  red / grey) and warns when the box plays silence while it feeds it. A hub before 1.9.57 does
+  not know it: it counts each report in that camera's `decode_rejects` and its `/api/status`
+  link warns, so install the 1.9.57 hub before this cambox. An in-program intercom never sends it.
 - **One hub only** (owner, 30.11.2026): no second target, no duplicate traffic. Our stream name
   from any other address is dropped and counted, so two senders are never interleaved.
 - **Return latency.** The return queue has a fixed depth of 768 frames (16 ms) and never adapts.

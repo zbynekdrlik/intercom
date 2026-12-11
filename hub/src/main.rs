@@ -22,11 +22,13 @@ use std::sync::mpsc::SyncSender;
 use intercom_hub::alsa_card::AlsaLegStats;
 use intercom_hub::alsa_leg::{spawn_alsa_capture, spawn_alsa_playback, AlsaCaptureConfig};
 use intercom_hub::block_clock::{run_batch, BlockGrid};
+use intercom_hub::cambox_mute::Cameras;
 use intercom_hub::dante_guard::{check_bind, DanteGuard};
 use intercom_hub::dlink_leg::{spawn_dlink, DlinkLegConfig, DlinkStats};
 use intercom_hub::engine::{Engine, InputBlock};
 use intercom_hub::hdmi_audio::HdmiLegStats;
 use intercom_hub::hdmi_leg::{spawn_alsa_hdmi_sink, AlsaHdmiSinkConfig};
+use intercom_hub::headset_proof::{Proofs, TextOutcome};
 use intercom_hub::http::{router, AppState};
 use intercom_hub::inputs::input_buffers;
 use intercom_hub::levels_http::start_level_controls;
@@ -183,6 +185,9 @@ async fn main() -> Result<()> {
         outputs.iter().map(|(_, _, h)| h.clone()).collect(),
     );
     let engine = Arc::new(Engine::new(matrix.clone()));
+    // The cameras' headset proofs (intercom#53): fed by the receive task's TEXT reports, judged
+    // once a second from the published snapshot, shown on the level page and /api/status.
+    let proofs = Proofs::from_matrix(&matrix, return_addrs.clone());
     let jitter: Arc<Mutex<Vec<JitterBuffer>>> = Arc::new(Mutex::new(input_buffers(&matrix)));
 
     // --- The in-hub WebRTC phone leg (intercom#42): the hub itself is the phones' WebRTC
@@ -295,6 +300,7 @@ async fn main() -> Result<()> {
             }
         });
     }
+    intercom_hub::headset_proof::spawn_evaluator(&proofs, live_rx.clone());
 
     // --- receive task: demux packets, bring each stream to the hub rate, push into its buffer --
     // Each VBAN input stream owns a rate converter (issue 1345: fohabl-strih arrives at 96 kHz). The
@@ -314,6 +320,7 @@ async fn main() -> Result<()> {
         sample_rate,
         dante_guard: dante_guard.clone(),
         vban_port,
+        proofs: proofs.clone(),
     });
 
     // --- block/mix thread: pop a block from every buffer, mix N-1, send each cambox's stream --
@@ -379,7 +386,7 @@ async fn main() -> Result<()> {
             &dante_guard,
             live_rx.clone(),
             levels_file.clone(),
-            return_addrs.clone(),
+            Cameras::from_matrix(&matrix, return_addrs.clone()).with_proofs(proofs.clone()),
             usage
                 .clone()
                 .map(intercom_hub::ui_usage_http::UsageApi::control),
@@ -400,7 +407,7 @@ async fn main() -> Result<()> {
         live: live_rx,
         video: video_state,
         turn,
-        status: Arc::new(intercom_hub::status::StatusBoard::new()),
+        status: Arc::new(intercom_hub::status::StatusBoard::new().with_headset(proofs)),
     };
     let listener = tokio::net::TcpListener::bind(http_addr)
         .await
@@ -447,6 +454,7 @@ fn spawn_vban_receive(rx: VbanReceive) {
         sample_rate,
         dante_guard,
         vban_port,
+        proofs,
     } = rx;
     tokio::spawn(async move {
         let mut buf = vec![0u8; 65536];
@@ -458,7 +466,7 @@ fn spawn_vban_receive(rx: VbanReceive) {
             (0..n).map(|_| DecodeRejects::default()).collect();
         loop {
             // The Dante leg's datagrams are dropped inside, before any parsing (intercom#25).
-            match intercom_hub::pktinfo::recv_admitted(
+            let (len, from) = match intercom_hub::pktinfo::recv_admitted(
                 &vban_socket,
                 &mut buf,
                 &dante_guard,
@@ -466,57 +474,71 @@ fn spawn_vban_receive(rx: VbanReceive) {
             )
             .await
             {
-                Ok((len, from)) => match classify_packet(&input_streams, &buf[..len]) {
-                    RoutedPacket::Audio {
-                        id,
-                        audio,
-                        sample_rate: rate,
-                    } => {
-                        // The arrival time, before any lock: the resampler leg's rate fit times
-                        // every packet by it (issue 1461).
-                        let arrived = Instant::now();
-                        if let Some(rejects) = decode_rejects.get_mut(id) {
-                            note_decoded(rejects, &audio.stream_name, from, arrived);
-                        }
-                        if learn_filter.is_new(id, from.ip()) {
-                            let change = return_addrs
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .learn(id, from.ip());
-                            if let Some(change) = change {
-                                tracing::info!("{}", change.log_line());
-                            }
-                        }
-                        let Some(conv) = converters.get_mut(id) else {
-                            continue;
-                        };
-                        let converted = to_hub_rate(conv, audio, rate);
-                        if let Some(slot) = rate_stats.get(id) {
-                            slot.publish(conv);
-                        }
-                        if let Some(audio) = converted {
-                            // Held only for the append: the real-time hub-mix thread takes the
-                            // same lock every block (issue 1401). Nothing is logged under it.
-                            if let Ok(mut jb) = jitter.lock() {
-                                if let Some(b) = jb.get_mut(id) {
-                                    b.push_at(&audio, arrived);
-                                }
-                            }
-                        }
-                    }
-                    RoutedPacket::Undecodable { id, stream, reason } => {
-                        if let Some(rejects) = decode_rejects.get_mut(id) {
-                            note_undecodable(rejects, &stream, from, &reason, Instant::now());
-                            if let Some(slot) = rate_stats.get(id) {
-                                slot.publish_decode_rejects(rejects.count());
-                            }
-                        }
-                    }
-                    RoutedPacket::Foreign => {}
-                },
+                Ok(got) => got,
                 Err(e) => {
                     tracing::warn!(error = %e, "VBAN recv error");
+                    continue;
                 }
+            };
+            // A camera's headset report (intercom#53, a VBAN TEXT packet) is taken BEFORE the
+            // audio demux, which would count it as a decode reject; logged after its locks.
+            match proofs.take_text(from, &buf[..len], Instant::now()) {
+                TextOutcome::NotText => {}
+                TextOutcome::Rejected(Some(line)) => {
+                    tracing::warn!("{line}");
+                    continue;
+                }
+                TextOutcome::Rejected(None) | TextOutcome::Accepted => {
+                    continue;
+                }
+            }
+            match classify_packet(&input_streams, &buf[..len]) {
+                RoutedPacket::Audio {
+                    id,
+                    audio,
+                    sample_rate: rate,
+                } => {
+                    // The arrival time, before any lock: the resampler leg's rate fit times
+                    // every packet by it (issue 1461).
+                    let arrived = Instant::now();
+                    if let Some(rejects) = decode_rejects.get_mut(id) {
+                        note_decoded(rejects, &audio.stream_name, from, arrived);
+                    }
+                    if learn_filter.is_new(id, from.ip()) {
+                        let change = return_addrs
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .learn(id, from.ip());
+                        if let Some(change) = change {
+                            tracing::info!("{}", change.log_line());
+                        }
+                    }
+                    let Some(conv) = converters.get_mut(id) else {
+                        continue;
+                    };
+                    let converted = to_hub_rate(conv, audio, rate);
+                    if let Some(slot) = rate_stats.get(id) {
+                        slot.publish(conv);
+                    }
+                    if let Some(audio) = converted {
+                        // Held only for the append: the real-time hub-mix thread takes the
+                        // same lock every block (issue 1401). Nothing is logged under it.
+                        if let Ok(mut jb) = jitter.lock() {
+                            if let Some(b) = jb.get_mut(id) {
+                                b.push_at(&audio, arrived);
+                            }
+                        }
+                    }
+                }
+                RoutedPacket::Undecodable { id, stream, reason } => {
+                    if let Some(rejects) = decode_rejects.get_mut(id) {
+                        note_undecodable(rejects, &stream, from, &reason, Instant::now());
+                        if let Some(slot) = rate_stats.get(id) {
+                            slot.publish_decode_rejects(rejects.count());
+                        }
+                    }
+                }
+                RoutedPacket::Foreign => {}
             }
         }
     });
@@ -535,6 +557,8 @@ struct VbanReceive {
     /// Drops a datagram that arrived on the Dante leg (intercom#25).
     dante_guard: Arc<DanteGuard>,
     vban_port: u16,
+    /// The cameras' headset proofs: the TEXT reports go there (intercom#53).
+    proofs: Proofs,
 }
 
 /// The running in-hub WebRTC phone leg (intercom#42).

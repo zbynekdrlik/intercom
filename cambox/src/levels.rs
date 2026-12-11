@@ -65,6 +65,15 @@ pub enum HeadsetPath {
 }
 
 impl HeadsetPath {
+    /// The headset report's code for it (intercom#53).
+    pub fn wire(self) -> intercom_vban::BoxPath {
+        match self {
+            HeadsetPath::Ok => intercom_vban::BoxPath::Ok,
+            HeadsetPath::SilentWhileFed => intercom_vban::BoxPath::SilentWhileFed,
+            HeadsetPath::NoFeed => intercom_vban::BoxPath::NoFeed,
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             HeadsetPath::Ok => "ok",

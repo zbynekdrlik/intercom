@@ -28,6 +28,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
+use crate::headset_proof::{ProofState, Proofs};
 use crate::matrix::{
     ADAPTER_ALSA, ADAPTER_ALSA_HDMI, ADAPTER_DLINK, ADAPTER_NONE, ADAPTER_PIPEWIRE, ADAPTER_VBAN,
     ADAPTER_WEBRTC, CAMBOX_ROLE,
@@ -715,6 +716,8 @@ struct BoardState {
 pub struct StatusBoard {
     run_id: String,
     inner: Mutex<BoardState>,
+    /// The cameras' headset proofs (intercom#53): a red camera warns its link.
+    headset: Option<Proofs>,
 }
 
 impl StatusBoard {
@@ -735,7 +738,14 @@ impl StatusBoard {
         StatusBoard {
             run_id,
             inner: Mutex::new(BoardState::default()),
+            headset: None,
         }
+    }
+
+    /// Judge the cambox links with the hub's headset proofs too (intercom#53).
+    pub fn with_headset(mut self, proofs: Proofs) -> Self {
+        self.headset = Some(proofs);
+        self
     }
 
     pub fn run_id(&self) -> &str {
@@ -747,7 +757,10 @@ impl StatusBoard {
     pub fn status(&self, state: &HubState, now: Instant) -> HubStatus {
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = &mut *guard;
-        let status = hub_status(state, &self.run_id, &mut b.watch, now);
+        let mut status = hub_status(state, &self.run_id, &mut b.watch, now);
+        if let Some(proofs) = &self.headset {
+            apply_headset(&mut status.links, proofs);
+        }
         match b.hub {
             None => tracing::info!(
                 health = ?status.health,
@@ -783,6 +796,29 @@ impl StatusBoard {
             .map(|l| (l.id.clone(), l.health))
             .collect();
         status
+    }
+}
+
+/// A camera's headset proof on its link (intercom#53): `silent_while_fed` = `warn` with the
+/// `headset ...` problem; every camera that reported names its state in the detail (also
+/// `reports_stopped`, which never warns the link: a camera switched off after an event is no
+/// fault). A grey `no_proof` camera (an in-program one) changes nothing (camera-box: never red,
+/// never an alarm).
+pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
+    for link in links.iter_mut() {
+        let Some((state, silent_s)) = proofs.state_of(&link.id) else {
+            continue;
+        };
+        if state.warns_link() {
+            link.problems.extend(state.problem(silent_s));
+            if link.health == Health::Ok {
+                link.health = Health::Warn;
+            }
+        }
+        if state != ProofState::NoProof {
+            link.detail
+                .push_str(&format!(" · headset {}", state.code()));
+        }
     }
 }
 

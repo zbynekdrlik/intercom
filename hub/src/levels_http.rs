@@ -20,7 +20,7 @@
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use std::future::Future;
 
@@ -38,10 +38,10 @@ use tokio::sync::watch;
 
 use crate::cambox_mute::{self, CameraMic, Cameras, MuteRefusal};
 use crate::dante_guard::{check_bind, DanteGuard};
+use crate::headset_proof::ToneRefusal;
 use crate::levels::{is_loopback_host, LevelState, Levels};
 use crate::matrix::Matrix;
 use crate::pip::PipState;
-use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
 use crate::ui_usage_http::UsageApi;
 
@@ -106,6 +106,13 @@ pub struct MuteAnswer {
     pub sent: usize,
 }
 
+/// `POST /api/cambox/{name}/tone` answer (intercom#53): the tone started into that camera.
+#[derive(Debug, Serialize)]
+pub struct ToneAnswer {
+    pub camera: String,
+    pub seconds: u32,
+}
+
 /// `POST /api/pip` body: exactly `{"enabled": <bool>}`.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +165,10 @@ pub fn control_router_with_usage(state: ControlState, usage: Option<UsageApi>) -
             "/api/cambox/:name/mute",
             axum::routing::post(post_cambox_mute),
         )
+        .route(
+            "/api/cambox/:name/tone",
+            axum::routing::post(post_cambox_tone),
+        )
         .layer(middleware::from_fn(loopback_host_only))
         .with_state(state)
 }
@@ -208,13 +219,12 @@ pub async fn start_level_controls(
     dante_guard: &Arc<DanteGuard>,
     live: watch::Receiver<Arc<HubState>>,
     levels_file: PathBuf,
-    return_addrs: Arc<Mutex<ReturnAddrs>>,
+    cameras: Cameras,
     usage: Option<UsageApi>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Option<SocketAddr>> {
     let addr = crate::levels::check_control_bind(&matrix.hub.control_bind)?;
     check_bind(dante_guard, "control_bind", addr)?;
-    let cameras = Cameras::from_matrix(matrix, return_addrs);
     let state = ControlState {
         levels: matrix.levels.clone(),
         live,
@@ -537,5 +547,60 @@ async fn post_cambox_mute(
             )
                 .into_response()
         }
+    }
+}
+
+/// The headset test tone (intercom#53, camera-box's point 3): [`crate::headset_proof::TONE_SECONDS`]
+/// of a tone into THIS camera's headset only, never into any program, phone or other camera; only
+/// on this request (the operator's button or the pre-event check). 200 `{camera, seconds}`, 404 an
+/// unknown camera, 409 while another tone plays, 400 a body other than `{}`. Logged at info with
+/// the peer. The result shows on `GET /api/levels` `cameras[].headset.tone`.
+async fn post_cambox_tone(
+    State(state): State<ControlState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    Path(name): Path<String>,
+    body: Result<Json<PostMute>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let peer = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    if let Err(e) = body {
+        tracing::warn!(camera = %name, %peer, error = %e.body_text(), "headset test tone refused: bad body");
+        return (
+            StatusCode::BAD_REQUEST,
+            format!("tone '{name}': body must be {{}}: {}", e.body_text()),
+        )
+            .into_response();
+    }
+    let proofs = state.cameras.proofs();
+    match proofs.start_tone(&name, std::time::Instant::now()) {
+        Ok(()) => {
+            tracing::info!(
+                camera = %name,
+                seconds = proofs.tone_seconds(),
+                "headset test tone into {name}'s headset only, from {peer}"
+            );
+            Json(ToneAnswer {
+                camera: name,
+                seconds: proofs.tone_seconds(),
+            })
+            .into_response()
+        }
+        Err(ToneRefusal::Unknown) => {
+            tracing::warn!(camera = %name, %peer, "headset test tone refused: no such camera");
+            (
+                StatusCode::NOT_FOUND,
+                format!("no camera '{name}' on this hub"),
+            )
+                .into_response()
+        }
+        Err(ToneRefusal::NotReporting) => (
+            StatusCode::CONFLICT,
+            format!("camera '{name}' sends no headset report now (an in-program camera, or its box stopped): a test tone would prove nothing"),
+        )
+            .into_response(),
+        Err(ToneRefusal::Busy) => (
+            StatusCode::CONFLICT,
+            "another headset test tone is playing; try again in a few seconds".to_string(),
+        )
+            .into_response(),
     }
 }

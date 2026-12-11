@@ -66,6 +66,7 @@ fn the_switch_posts_an_empty_object_to_the_cameras_route() {
     let cam = CameraMic {
         name: "cam3".into(),
         mic_live: true,
+        headset: None,
     };
     assert!(mic_is_live(&[cam], "cam3"));
 }

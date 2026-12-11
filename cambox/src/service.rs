@@ -8,7 +8,7 @@
 //! | `vban-rx` | receives return packets, one thread per audio run |
 //! | `dns` | looks the hub up, when it is a name |
 //! | `button` | reads the power button (not with `button = false`) |
-//! | `monitor` | the status snapshot, its log lines, the stuck-button watch |
+//! | `monitor` | the status snapshot, its log lines, the headset report to the hub, the stuck-button watch |
 //! | `log` | writes the log |
 //!
 //! Every thread lives as long as the process, except `vban-rx`. A panic in any of them, or an
@@ -32,6 +32,7 @@ use crate::card::Card;
 use crate::config::{Config, HubTarget};
 use crate::hub::HubLink;
 use crate::receive_watch::{ReceiveEvent, ReceiveWatch};
+use crate::report::ReportSender;
 use crate::resolver::{self, Lookup};
 use crate::sender::lock;
 use crate::status::{Board, Status, StatusBuilder, SNAPSHOT_EVERY};
@@ -172,8 +173,9 @@ fn start_threads<C: Card>(
         board.clone(),
         StatusBuilder::new(config),
     );
+    let hub_port = ports.hub_port;
     spawn("monitor", shared, move || {
-        monitor(&s, &button, builder, &board)
+        monitor(&s, &button, builder, &board, ReportSender::new(hub_port))
     })?;
 
     let (sender, stopped) = mpsc::channel();
@@ -186,13 +188,29 @@ fn start_threads<C: Card>(
     Ok(stopped)
 }
 
-fn monitor(shared: &Shared, button: &ButtonShared, mut builder: StatusBuilder, board: &Board) {
+fn monitor(
+    shared: &Shared,
+    button: &ButtonShared,
+    mut builder: StatusBuilder,
+    board: &Board,
+    mut reports: ReportSender,
+) {
     let mut watch = ReceiveWatch::default();
     let mut count = 0;
     while !shared.stopping() {
         button_reader::mute_if_stuck(&shared.mute, button);
         let now = Instant::now();
         let status = builder.build(shared, button, now);
+        // The headset report to the hub (intercom#53), once a second, muted or not; no lock held.
+        if let Some((to, report)) = builder.report() {
+            if let Some(event) = reports.send(to, builder.stream_name(), &report) {
+                if event.is_warning() {
+                    tracing::warn!("{}", event.line());
+                } else {
+                    tracing::info!("{}", event.line());
+                }
+            }
+        }
         for line in builder.take_log() {
             if line.warn {
                 tracing::warn!("{}", line.text);

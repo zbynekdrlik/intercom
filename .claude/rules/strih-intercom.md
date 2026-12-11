@@ -153,6 +153,13 @@ identical by construction. **The one non-audio packet (intercom#80):** the cutte
 a VBAN TEXT `mute` on the camera's return stream to the same address and port 6980
 (`hub/src/cambox_mute.rs`, `.claude/rules/strih-intercom-levels.md`); camera-box was told first. An
 audio decoder (the in-program intercom, `VbanHeader::decode`) refuses it as not audio.
+**The one non-audio packet the OTHER way (intercom#53):** an `intercom-cambox` sends its hub a
+VBAN TEXT headset report once a second on its own mic stream name to the hub's VBAN port
+(`hub/src/headset_proof.rs`, `.claude/rules/strih-intercom-levels.md` "The headset proof"); the
+receive task takes a TEXT packet of a proved camera's stream before `classify_packet`, so a report
+is never a `decode_rejects` count on a 1.9.57+ hub (a TEXT packet of any other stream still goes
+to the demux as before). camera-box agreed (issue 53 comment 7624945129): it grades only who owns
+the card and UDP 6980, never packet contents.
 
 ## Each return leg follows its own stream's source (issue 1431, a joint event)
 

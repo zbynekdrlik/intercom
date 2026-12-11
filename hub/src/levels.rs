@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::headset_proof::TestTone;
 use crate::matrix::{gain_linear, Participant, Point};
 use crate::pip::PipSwitch;
 
@@ -132,6 +133,9 @@ pub struct Levels {
     /// The alive pip's live switch (intercom#36): stored in the same state file, changed through
     /// the same control listener, ON when nothing is stored.
     pip: PipSwitch,
+    /// The headset test tone's request slot (intercom#53): the control route sets it, the engine
+    /// reads it once per block. Never stored.
+    tone: TestTone,
 }
 
 /// Serialized as its sliders' [`LevelState`]s, read when serde runs: a snapshot built on the
@@ -267,6 +271,7 @@ pub fn resolve(
         values: values.into(),
         writer: Arc::new(Mutex::new(())),
         pip: PipSwitch::default(),
+        tone: TestTone::default(),
     })
 }
 
@@ -365,6 +370,11 @@ impl Levels {
     /// The alive pip's switch (intercom#36).
     pub fn pip(&self) -> &PipSwitch {
         &self.pip
+    }
+
+    /// The headset test tone's slot (intercom#53).
+    pub fn test_tone(&self) -> &TestTone {
+        &self.tone
     }
 
     /// Record how many listener legs get the pip (`Matrix::from_toml`, before the matrix is

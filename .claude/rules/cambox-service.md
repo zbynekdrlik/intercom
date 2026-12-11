@@ -56,6 +56,18 @@ value with it first.
   snapshot to `HeadsetWatch` and logs what `take_log` returns, off the audio thread. Thresholds are
   constants there: fed > -50 dBFS (the hub's pip is -30 every 10 s), silent <= -90, more than 3 s,
   no_feed after 12 s, starved < 99 %. `healthy` is NOT changed by them (camera-box's contract).
+- **The headset report to the hub (intercom#53, `report.rs`).** Once a second the `monitor`
+  thread sends the hub ONE VBAN TEXT packet on our own stream name (`intercom_vban::HeadsetReport`,
+  body `hs1 w=.. r=.. p=ok|swf|nf m=0|1 st=0|1 c=0|1`, <= 53 bytes) from its own non-blocking
+  ephemeral socket (`ReportSender`) to the hub's current address and VBAN port, muted or not.
+  `StatusBuilder::build` fills it from the same second it judged (`report()`); nothing of it runs on
+  the audio thread and it takes no lock of its own (the address comes from the
+  snapshot's view). A failing send = one warn per transition. The README's PRIVACY text says it
+  goes while muted (levels + flags, never audio). A hub before 1.9.57 counts it in
+  `decode_rejects`: the hub goes in first. Tests: `report.rs`, `status_tests.rs`
+  (the status tests, out of `status.rs` for its size) `each_second_carries_the_headset_report_for_the_hub_53`, `tests/hub_report_53.rs` (the real
+  sender into the hub's real `Proofs`). The hub side: `.claude/rules/strih-intercom-levels.md`
+  "The headset proof".
 - **The playback lead (intercom#55, `lead.rs`).** Sidetone latency = `snd_pcm_delay` after the
   write + the 1 ms capture packet (the capture period cancels out). `PlaybackLead` is a PI
   controller on the 1 s mean of the pre-write delay (goal margin + 23.5: the USB estimate counts

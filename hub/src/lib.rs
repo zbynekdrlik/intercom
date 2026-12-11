@@ -30,6 +30,7 @@ pub mod drm_output_audio_match;
 pub mod engine;
 pub mod hdmi_audio;
 pub mod hdmi_leg;
+pub mod headset_proof;
 pub mod http;
 pub mod http_serve;
 pub mod inputs;

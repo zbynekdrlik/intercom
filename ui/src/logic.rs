@@ -65,14 +65,106 @@ pub struct LevelsBody {
 }
 
 /// One camera on `GET /api/levels` `cameras` (intercom#80).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct CameraMic {
     /// The hub's participant name (`cam3`).
     pub name: String,
     /// Its stream arrives, so the cameraman's mic is open.
     #[serde(default)]
     pub mic_live: bool,
+    /// What its headset plays (intercom#53); absent from a hub before #53.
+    #[serde(default)]
+    pub headset: Option<Headset>,
 }
+
+/// A camera's headset proof (intercom#53, `cameras[].headset`): the box's own report of what it
+/// played, judged by the hub against its mix.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Headset {
+    /// `no_proof` / `ok` / `silent_while_fed` / `reports_stopped` / `gone`.
+    pub state: String,
+    /// `green` / `red` / `grey`.
+    pub color: String,
+    #[serde(default)]
+    pub played_db: Option<f64>,
+    #[serde(default)]
+    pub tone: Option<ToneResult>,
+}
+
+/// The last test tone's result (`cameras[].headset.tone`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ToneResult {
+    /// `playing` / `heard` / `not_heard` / `no_report` / `inconclusive`.
+    pub result: String,
+}
+
+/// The camera's headset, `None` when the hub gives none.
+pub fn headset_of<'a>(cameras: &'a [CameraMic], name: &str) -> Option<&'a Headset> {
+    cameras
+        .iter()
+        .find(|c| c.name == name)
+        .and_then(|c| c.headset.as_ref())
+}
+
+/// The headset's colour for `data-color`: grey without a proof.
+pub fn headset_color(headset: Option<&Headset>) -> &'static str {
+    match headset.map(|h| h.color.as_str()) {
+        Some("green") => "green",
+        Some("red") => "red",
+        _ => "grey",
+    }
+}
+
+/// The headset's state under the strip, in Slovak. Grey is never an alarm (camera-box: an
+/// in-program camera has no report).
+pub fn headset_text(headset: Option<&Headset>) -> &'static str {
+    match headset.map(|h| h.state.as_str()) {
+        Some("ok") => "Slúchadlá hrajú",
+        Some("silent_while_fed") => "Slúchadlá TICHO!",
+        Some("reports_stopped") => "Slúchadlá nehlásia!",
+        Some("gone") => "Kamera nehlási",
+        _ => "Slúchadlá bez dôkazu",
+    }
+}
+
+/// The last test tone's result, in Slovak; empty before the first test.
+pub fn tone_text(headset: Option<&Headset>) -> &'static str {
+    match headset
+        .and_then(|h| h.tone.as_ref())
+        .map(|t| t.result.as_str())
+    {
+        Some("playing") => "Test: hrá tón…",
+        Some("heard") => "Test: tón prešiel",
+        Some("not_heard") => "Test: tón NEPREŠIEL",
+        Some("no_report") => "Test: bez hlásenia",
+        Some("inconclusive") => "Test: nerozhodný, skús v tichu",
+        _ => "",
+    }
+}
+
+/// Whether the test tone can prove anything now: only a camera that reports (green, or red
+/// while it plays silence); the hub refuses the others (an in-program camera, a stopped box).
+pub fn headset_testable(headset: Option<&Headset>) -> bool {
+    matches!(
+        headset.map(|h| h.state.as_str()),
+        Some("ok") | Some("silent_while_fed")
+    )
+}
+
+/// The route that plays the test tone into a camera's headset (intercom#53).
+pub fn tone_path(camera: &str) -> String {
+    format!("/api/cambox/{}/tone", encode_component(camera))
+}
+
+/// The tone route's body: exactly `{}`.
+pub const TONE_BODY: &str = "{}";
+
+/// The test button under a camera's strip.
+pub const HEADSET_TEST_LABEL: &str = "Test slúchadiel";
+
+/// After a tone started, its button waits this long (the 2 s tone + the 2.5 s the result waits
+/// for reports).
+pub const TONE_HOLD_MS: u32 = 5000;
 
 /// The camera a strip belongs to: the strip's ONLY source is that camera, whole (`["cam3"]`).
 /// The master, a group slider and a one-channel source have no mic switch.
@@ -341,6 +433,13 @@ impl Status {
     }
     pub fn unreachable() -> Self {
         Status::new(StatusState::Bad, "Hub nedostupný — skúšam znova")
+    }
+    /// The hub started the test tone into `label`'s headset (intercom#53).
+    pub fn tone_started(label: &str) -> Self {
+        Status::new(
+            StatusState::Good,
+            format!("{label}: testovací tón v slúchadlách (2 s)"),
+        )
     }
     pub fn send_failed() -> Self {
         Status::new(StatusState::Bad, "Hub nedostupný — zmena sa neuložila")
