@@ -371,6 +371,8 @@ async fn main() -> Result<()> {
         "intercom-hub starting"
     );
 
+    // The UI usage log (intercom#75): one store, fed by both listeners' pages and the tray.
+    let usage = intercom_hub::ui_usage_store::start_beside(&levels_file);
     if !matrix.levels.is_empty() {
         start_level_controls(
             &matrix,
@@ -378,6 +380,9 @@ async fn main() -> Result<()> {
             live_rx.clone(),
             levels_file.clone(),
             return_addrs.clone(),
+            usage
+                .clone()
+                .map(intercom_hub::ui_usage_http::UsageApi::control),
             shutdown_signal(),
         )
         .await?;
@@ -405,7 +410,8 @@ async fn main() -> Result<()> {
         listener,
         router(state)
             .merge(phone_router(PhoneApi::new(phone_leg)))
-            .merge(intercom_hub::config_api::config_router(config_api)),
+            .merge(intercom_hub::config_api::config_router(config_api))
+            .merge(intercom_hub::ui_usage_http::phone_ingest(usage)),
         dante_guard,
         shutdown_signal(),
     )

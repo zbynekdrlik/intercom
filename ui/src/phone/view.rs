@@ -449,7 +449,7 @@ pub fn PhoneView(ui: PhoneUi, refs: PhoneRefs, act: Act) -> impl IntoView {
             // The red layer's tap is the cameraman's "try now": skip the backoff.
             on:click=move |_| act.run(|p| p.reconnect_now())
         >
-            <button type="button" class="lost-btn">
+            <button type="button" class="lost-btn" data-role="lost-retry">
                 <span class="lost-text">"ODPOJENÉ"</span>
                 <span class="lost-sub">"Interkom nehrá. Pripájam znova — ťukni pre pokus hneď."</span>
             </button>
@@ -462,7 +462,7 @@ pub fn PhoneView(ui: PhoneUi, refs: PhoneRefs, act: Act) -> impl IntoView {
             hidden=move || !ui.tap_layer.get()
             on:click=move |_| ui.tap_layer.set(false)
         >
-            <button type="button" class="tap-btn">
+            <button type="button" class="tap-btn" data-role="tap-sound">
                 <SpeakerIcon class="" size="64" />
                 <span class="tap-text">"Ťukni pre zvuk"</span>
                 <span class="tap-sub">"Prehliadač pustí zvuk až po prvom dotyku."</span>

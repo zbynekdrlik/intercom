@@ -14,8 +14,9 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use intercom_tray::{
-    choose_launch, fetch_version, icon_rgba, is_executable, lock_path, status_from, ControlUrl,
-    HubStatus, ICON_SIZE, POLL_TIMEOUT,
+    choose_launch, fetch_version, icon_rgba, is_executable, lock_path, now_ms, record_use,
+    record_use_now, status_from, ControlUrl, HubStatus, ICON_SIZE, POLL_TIMEOUT, USAGE_COPY_URL,
+    USAGE_EXIT, USAGE_OPEN,
 };
 
 /// How often the hub is read.
@@ -136,13 +137,17 @@ pub fn run(control: ControlUrl, open_at_start: bool) -> Result<(), String> {
             shown = now;
         }
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            // intercom#75: every menu item's use goes to the hub's usage log.
             if ev.id == *open_item.id() {
+                record_use(control.addr, USAGE_OPEN);
                 mix.open(open_in_browser);
             } else if ev.id == *copy_item.id() {
+                record_use(control.addr, USAGE_COPY_URL);
                 gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&url);
                 tracing::info!(%url, "URL copied");
             } else if ev.id == *exit_item.id() {
                 tracing::info!("exit from the menu (the hub keeps running)");
+                record_use_now(control.addr, USAGE_EXIT, now_ms());
                 mix.save();
                 gtk::main_quit();
                 return ControlFlow::Break;

@@ -127,6 +127,10 @@ comment 7038129667.
   it off within ~1 s, the hub journal has the line above, the camera's journal `microphone MUTED
   remotely by the cutter`, its status `mute_reason` `cutter`; one press of his button unmutes. An
   older cambox ignores the packet (`hub.rejected_packets.not_audio` + 1 per copy).
+- **The usage log (intercom#75):** the control listener also takes `POST /api/ui-usage` (the level
+  page and the tray menu) and serves `GET /api/ui-usage/summary`, under the same guard
+  (`levels_http::control_router_with_usage`; `control_router` = without it, for the older tests).
+  `.claude/rules/ui-usage.md`.
 - `/api/state` (main listener) gains, additively, a read-only `levels` array (omitted without
   sliders) and per participant with outputs `out_level_dbfs` (the max of `OutputBlock::peak_abs`
   over the status second, on the hub-mix thread, into a vector allocated once). No existing field
@@ -329,6 +333,8 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
     (openbox sends WM_DELETE; `xdotool windowclose` DESTROYS the window instead), then a restart.
     WebKit's `libEGL warning: ... DRI3` lines under Xvfb are noise. No systray host under Xvfb, so
     the menu's second Open (the raise) is checked live only.
+- **Usage (intercom#75):** each menu item posts its click (`tray` / `open`, `copy-url`, `exit`) to
+  the control listener's `/api/ui-usage` (`.claude/rules/ui-usage.md`).
 - **URL:** `--url` (default `http://127.0.0.1:8791/`), refused unless `http://<loopback>:<port>`.
   One tray per session (`$XDG_RUNTIME_DIR/intercom-tray.lock`).
 - **Ships** in the hub tarball; camera-box installs and starts it as a session app like

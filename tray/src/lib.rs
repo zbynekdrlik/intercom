@@ -164,6 +164,89 @@ pub fn fetch_version(addr: SocketAddr, timeout: Duration) -> Result<String, Stri
     parse_version_answer(&raw)
 }
 
+/// The tray menu's controls as the hub's usage log names them (intercom#75): page `tray`, kind
+/// `click`. The level page the menu opens records its own controls.
+pub const USAGE_OPEN: &str = "open";
+pub const USAGE_COPY_URL: &str = "copy-url";
+pub const USAGE_EXIT: &str = "exit";
+
+/// The timeout of each step of one usage post (connect, write, each read). Exit waits for its post
+/// inline: about 1 s at worst against a hub that accepts and then hangs, nothing when none
+/// listens.
+pub const USAGE_TIMEOUT: Duration = Duration::from_millis(300);
+
+/// The JSON batch of one menu click at `ts_ms` (UTC unix ms): the hub's `/api/ui-usage` wire.
+pub fn usage_body(control: &str, ts_ms: i64) -> String {
+    serde_json::json!({
+        "events": [{"ts_ms": ts_ms, "page": "tray", "control": control, "kind": "click"}]
+    })
+    .to_string()
+}
+
+/// `POST /api/ui-usage` of one menu click to the control listener at `addr` (HTTP/1.0, a loopback
+/// Host for its DNS-rebinding guard); `Ok` when the hub stored it (204).
+pub fn post_usage(
+    addr: SocketAddr,
+    control: &str,
+    ts_ms: i64,
+    timeout: Duration,
+) -> Result<(), String> {
+    let body = usage_body(control, ts_ms);
+    let mut s = TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("{addr}: {e}"))?;
+    s.set_read_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    s.set_write_timeout(Some(timeout))
+        .map_err(|e| e.to_string())?;
+    let req = format!(
+        "POST /api/ui-usage HTTP/1.0\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes())
+        .map_err(|e| format!("{addr}: {e}"))?;
+    let mut raw = Vec::new();
+    s.take(MAX_ANSWER)
+        .read_to_end(&mut raw)
+        .map_err(|e| format!("{addr}: {e}"))?;
+    let text = String::from_utf8_lossy(&raw);
+    let code = text
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .unwrap_or("?");
+    if code == "204" {
+        Ok(())
+    } else {
+        Err(format!("HTTP {code}"))
+    }
+}
+
+/// Now, UTC unix ms.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Record one menu click without holding the menu: posted from its own short-lived thread. A
+/// failure is a debug line (usage is statistics; the hub may be down, the status line shows it).
+pub fn record_use(addr: SocketAddr, control: &'static str) {
+    let ts = now_ms();
+    let spawned = std::thread::Builder::new()
+        .name("tray-usage".into())
+        .spawn(move || record_use_now(addr, control, ts));
+    if let Err(e) = spawned {
+        tracing::debug!(error = %e, control, "usage: no thread for the post");
+    }
+}
+
+/// Record one menu click now, on this thread (Exit: the process ends right after).
+pub fn record_use_now(addr: SocketAddr, control: &str, ts_ms: i64) {
+    match post_usage(addr, control, ts_ms, USAGE_TIMEOUT) {
+        Ok(()) => tracing::debug!(control, "usage: menu click recorded"),
+        Err(e) => tracing::debug!(control, error = %e, "usage: menu click not recorded"),
+    }
+}
+
 /// The version from a raw HTTP answer: status 200 and a JSON body `{"version": "..."}`.
 pub fn parse_version_answer(raw: &[u8]) -> Result<String, String> {
     let text = String::from_utf8_lossy(raw);

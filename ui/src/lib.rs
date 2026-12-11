@@ -13,6 +13,9 @@
 //!   decisions), tested on the host.
 //! - [`phone_away`]: the phone page's away episode (why it was gone, sent with a reconnect's
 //!   offer, intercom#36), tested on the host.
+//! - [`usage_logic`] + [`usage`]: the per-control usage log (intercom#75): one generic capture
+//!   listener per page, batches to the hub's `/api/ui-usage`; the rules tested on the host, the
+//!   "every control has a name" check in a browser (`ui/tests/usage_dom_75.rs`).
 //! - [`phone`]: the phone page (WebRTC session, WebAudio meters, picture, wake lock), tested with
 //!   `wasm-bindgen-test` and end to end by `tests/e2e/phone.spec.js`, `webrtc*.spec.js`,
 //!   `ice.spec.js` and `picture-sw*.spec.js`.
@@ -24,6 +27,8 @@ mod net;
 pub mod phone;
 pub mod phone_away;
 pub mod phone_logic;
+pub mod usage;
+pub mod usage_logic;
 
 use leptos::prelude::*;
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -62,7 +67,17 @@ pub fn start() {
     };
     console_error_panic_hook::set_once();
     let version = body_attr("data-version").unwrap_or_default();
+    let usage_page = match Page::from_attr(&page) {
+        Some(Page::Levels) => Some("levels"),
+        Some(Page::Phone) => Some("phone"),
+        None => None,
+    };
     leptos::mount::mount_to_body(move || view! { <App page=page version=version /> });
+    // intercom#75: every control's use, recorded generically (never in the wasm tests, which mount
+    // their components without a shell).
+    if let Some(p) = usage_page {
+        usage::install(p);
+    }
 }
 
 /// The root: the page the shell names.

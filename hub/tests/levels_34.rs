@@ -1015,6 +1015,7 @@ async fn a_taken_control_port_leaves_the_hub_running_without_sliders() {
         live(&m),
         dir.path().join("levels.toml"),
         Default::default(),
+        None,
         std::future::pending(),
     )
     .await
@@ -1035,6 +1036,7 @@ async fn a_free_control_port_serves_the_sliders() {
         live(&m),
         dir.path().join("levels.toml"),
         Default::default(),
+        None,
         std::future::pending(),
     )
     .await
@@ -1064,6 +1066,7 @@ async fn a_control_bind_the_dante_guard_refuses_still_stops_the_hub() {
         live(&m),
         dir.path().join("l.toml"),
         Default::default(),
+        None,
         std::future::pending(),
     )
     .await
