@@ -100,4 +100,19 @@ async fn only_camera_strips_have_the_switch_and_it_follows_the_mic() {
     settle().await;
     assert!(button.disabled());
     assert!(!mixer.mic_can_switch_off("cam3"));
+    // A poll that still shows the mic live keeps it waiting; one that shows it off ends the wait.
+    mixer.show_cameras(vec![CameraMic {
+        name: "cam3".into(),
+        mic_live: true,
+    }]);
+    settle().await;
+    assert!(button.disabled(), "the hub still counts its last packets");
+    mixer.show_cameras(vec![CameraMic {
+        name: "cam3".into(),
+        mic_live: false,
+    }]);
+    settle().await;
+    assert!(mixer.mic_busy.get_untracked().is_empty());
+    assert_eq!(state.text_content().unwrap(), "Mikrofón vypnutý");
+    assert!(button.disabled(), "off: nothing to switch off");
 }

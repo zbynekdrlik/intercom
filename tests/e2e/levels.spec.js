@@ -437,7 +437,10 @@ test("the cutter switches an open camera mic off and the camera box gets the mut
     await expect(off).toBeEnabled();
 
     await off.click();
-    await expect(page.locator('[data-role="status"]')).toHaveText("Kamera 5: mikrofón vypnutý");
+    await expect(page.locator('[data-role="status"]')).toHaveText(
+      "Kamera 5: príkaz na vypnutie mikrofónu odoslaný",
+    );
+    await expect(off).toBeDisabled(); // while the hub still counts the stream's last packets
     await expect.poll(() => commands.length, { timeout: 5000 }).toBe(3);
     await page.waitForTimeout(300);
     expect(commands.length).toBe(3);

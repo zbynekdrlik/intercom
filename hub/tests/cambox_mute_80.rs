@@ -407,10 +407,29 @@ async fn the_levels_api_says_which_cameras_mic_is_live() {
     );
 }
 
-#[test]
-fn a_hub_with_no_camera_leaves_the_levels_api_as_it_was() {
+#[tokio::test]
+async fn a_hub_with_no_camera_leaves_the_levels_api_as_it_was() {
     let m = matrix();
-    let body = intercom_hub::levels_http::levels_body(&m.levels, &HubState::snapshot(&m, "t", &[]));
-    let v = serde_json::to_value(body).unwrap();
+    let router = control_router(ControlState {
+        levels: m.levels.clone(),
+        live: tokio::sync::watch::channel(Arc::new(HubState::snapshot(&m, "t", &[]))).1,
+        levels_file: std::env::temp_dir().join("intercom-mute-80-unused.toml"),
+        cameras: Cameras::default(),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(intercom_hub::http_serve::serve(
+        listener,
+        router,
+        DanteGuard::new(None, Vec::new()),
+        std::future::pending(),
+    ));
+    let v: serde_json::Value = reqwest::get(format!("http://{addr}/api/levels"))
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     assert!(v.get("cameras").is_none(), "{v}");
+    assert!(!v["levels"].as_array().unwrap().is_empty());
 }

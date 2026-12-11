@@ -77,5 +77,5 @@ fn the_switch_speaks_slovak() {
     assert_eq!(mic_state_text(false), "Mikrofón vypnutý");
     let s = Status::mic_off("Kamera 3");
     assert_eq!(s.state, StatusState::Good);
-    assert_eq!(s.text, "Kamera 3: mikrofón vypnutý");
+    assert_eq!(s.text, "Kamera 3: príkaz na vypnutie mikrofónu odoslaný");
 }

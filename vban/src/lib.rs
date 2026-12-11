@@ -205,12 +205,7 @@ impl VbanHeader {
 
     /// Get stream name as string
     pub fn stream_name_str(&self) -> &str {
-        let end = self
-            .stream_name
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(VBAN_STREAM_NAME_SIZE);
-        std::str::from_utf8(&self.stream_name[..end]).unwrap_or("")
+        name_str(&self.stream_name)
     }
 }
 
@@ -226,6 +221,26 @@ pub fn sample_rate_to_index(rate: u32) -> Option<u8> {
 /// The format byte of a VBAN TEXT packet whose body is UTF-8 text (the VBAN spec's
 /// `VBAN_DATATYPE_BYTE8` + `VBAN_TXT_UTF8`).
 pub const VBAN_TEXT_UTF8: u8 = 0x10;
+
+/// The body of the hub's mute command to a camera box (intercom#80). Both sides use this one.
+pub const VBAN_TEXT_MUTE: &str = "mute";
+
+/// Whether `data` is a VBAN TEXT packet, judged by its magic and sub-protocol only: a check that
+/// never allocates, for a receiver that sees mostly audio packets.
+pub fn is_text_packet(data: &[u8]) -> bool {
+    data.len() >= VBAN_HEADER_SIZE
+        && &data[0..4] == VBAN_MAGIC
+        && data[4] & 0xE0 == VbanProtocol::Text as u8
+}
+
+/// A header's stream name as a string (up to its first NUL; empty when not UTF-8).
+fn name_str(name: &[u8; VBAN_STREAM_NAME_SIZE]) -> &str {
+    let end = name
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(VBAN_STREAM_NAME_SIZE);
+    std::str::from_utf8(&name[..end]).unwrap_or("")
+}
 
 /// The longest TEXT body [`VbanText::decode`] accepts. The intercom's commands are one word
 /// (intercom#80: `mute`); anything longer is not ours.
@@ -294,12 +309,7 @@ impl VbanText {
 
     /// The stream name as a string (up to its first NUL).
     pub fn stream_name_str(&self) -> &str {
-        let end = self
-            .stream_name
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(VBAN_STREAM_NAME_SIZE);
-        std::str::from_utf8(&self.stream_name[..end]).unwrap_or("")
+        name_str(&self.stream_name)
     }
 }
 
@@ -574,6 +584,28 @@ mod tests {
         assert_eq!(text.body, "mute");
         let audio = VbanHeader::decode(&packet).unwrap_err().to_string();
         assert!(audio.contains("Not a VBAN audio packet"), "{audio}");
+        assert!(is_text_packet(&packet));
+        assert_eq!(VBAN_TEXT_MUTE, "mute");
+    }
+
+    #[test]
+    fn the_cheap_text_check_reads_only_the_magic_and_the_sub_protocol_80() {
+        let audio = VbanHeader::new("cam1", 48000, 2, VbanCodec::Pcm16)
+            .unwrap()
+            .encode(256);
+        assert!(!is_text_packet(&audio));
+        let text = VbanText::encode("cam1", 1, "x");
+        assert!(
+            is_text_packet(&text[..VBAN_HEADER_SIZE]),
+            "a header is enough"
+        );
+        assert!(!is_text_packet(&text[..VBAN_HEADER_SIZE - 1]));
+        let mut serial = text.clone();
+        serial[4] = 0x20;
+        assert!(!is_text_packet(&serial));
+        let mut magic = text;
+        magic[1] = b'X';
+        assert!(!is_text_packet(&magic));
     }
 
     #[test]

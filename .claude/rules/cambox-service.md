@@ -41,7 +41,10 @@ value with it first.
   and the next single press must unmute exactly as after his own mute. Accepted race: a press
   decided in the same instant as the command toggles from the muted state (it unmutes); the
   cutter sees the mic live again and can press again. Never add an unmute command (owner: off
-  only). Tests: `mute.rs`, `hub.rs`, `receiver.rs` (`_80`), `tests/hub_mute_80.rs` (the hub's
+  only). Trust: the source IP is the only check, the same as for the return audio (the rig LAN is
+  trusted); a host spoofing the hub's IP can at worst switch a mic off. `wire::mute_command` turns
+  an audio packet away by its two header bytes (`is_text_packet`) before any decode: it runs for
+  every return packet inside the `HubLink` lock on the real-time `vban-rx` thread. Tests: `mute.rs`, `hub.rs`, `receiver.rs` (`_80`), `tests/hub_mute_80.rs` (the hub's
   real packet through the real `HubLink` + `Mute`).
 - **The button** follows `button-vectors.json`, which camera-box reads too. Work out each expected
   result from the rule, never from this code's output. Any loss re-opens ALL devices.

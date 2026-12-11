@@ -23,8 +23,8 @@ use crate::matrix::{Matrix, CAMBOX_ROLE};
 use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
 
-/// The command's body; the camera box matches it exactly.
-pub const MUTE_COMMAND: &str = "mute";
+/// The command's body; the camera box matches it exactly (the one shared constant).
+pub const MUTE_COMMAND: &str = intercom_vban::VBAN_TEXT_MUTE;
 
 /// Copies of one command (UDP may lose one).
 pub const MUTE_REPEATS: usize = 3;

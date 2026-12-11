@@ -168,6 +168,13 @@ impl Mixer {
         }
     }
 
+    /// The hub's cameras from a poll; a camera whose mic shows off is no longer busy.
+    pub fn show_cameras(self, cameras: Vec<CameraMic>) {
+        self.mic_busy
+            .update(|b| b.retain(|n| mic_is_live(&cameras, n)));
+        self.cameras.set(cameras);
+    }
+
     /// Whether `camera`'s mic is open and no switch-off is under way: the button's enabled state.
     pub fn mic_can_switch_off(self, camera: &str) -> bool {
         self.cameras.with(|c| mic_is_live(c, camera))
@@ -175,8 +182,8 @@ impl Mixer {
     }
 
     /// Switch `camera`'s mic off (intercom#80): POST the mute route, the status line says how it
-    /// went. The button stays disabled for [`MIC_OFF_HOLD_MS`] after a success, while the hub
-    /// still counts the stream's last packets.
+    /// went. After a success the button stays disabled until a poll shows the mic off
+    /// ([`Mixer::show_cameras`]), at most [`MIC_OFF_HOLD_MS`].
     pub fn mic_off(self, camera: String, label: String) {
         if !self.mic_can_switch_off(&camera) {
             return;
@@ -373,7 +380,7 @@ impl Mixer {
                         }
                     }
                 }
-                self.cameras.set(body.cameras.clone());
+                self.show_cameras(body.cameras.clone());
                 self.show_meter(&body);
                 self.show_pip(&body, mark);
                 if let Some(s) = status_after_poll(self.status.get_untracked().state) {

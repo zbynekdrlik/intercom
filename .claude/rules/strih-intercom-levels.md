@@ -120,8 +120,9 @@ comment 7038129667.
   ONLY source is a camera (`logic::camera_of`, read untracked when the strips are built, so the
   1 s poll never rebuilds them) gets `data-role="mic"` (`data-camera`, `data-live`), the state
   text "Mikrofón zapnutý/vypnutý" (`mic-state`) and the "Vypnúť mikrofón" button (`mic-off`),
-  enabled only while live and not for 2.5 s after a success; the status line says `<label>:
-  mikrofón vypnutý`. The box's side: `.claude/rules/cambox-service.md`. Live check after the hub
+  enabled only while live; after a success it waits until a poll shows the mic off (at most 5 s:
+  1 s live window + 1 s snapshot + 1 s poll); the status line says `<label>: príkaz na vypnutie
+  mikrofónu odoslaný` (the hub only knows it SENT it; the mic state shows the effect). The box's side: `.claude/rules/cambox-service.md`. Live check after the hub
   AND cambox installs: with a cameraman talking, the strip reads "Mikrofón zapnutý"; a click turns
   it off within ~1 s, the hub journal has the line above, the camera's journal `microphone MUTED
   remotely by the cutter`, its status `mute_reason` `cutter`; one press of his button unmutes. An

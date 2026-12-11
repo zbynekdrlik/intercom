@@ -110,9 +110,10 @@ pub fn mic_state_text(live: bool) -> &'static str {
 /// The button that switches a cameraman's mic off (never on: he does that with his button).
 pub const MIC_OFF_LABEL: &str = "Vypnúť mikrofón";
 
-/// After a mic switched off, the button stays disabled this long: the hub still sees the stream's
-/// last packets for up to a second.
-pub const MIC_OFF_HOLD_MS: u32 = 2500;
+/// After the mute command went out, the button stays disabled until a poll shows the mic off, or
+/// at most this long. The hub counts a mic live for 1 s after its last packet, publishes its
+/// snapshot once a second and the page polls once a second: about 3 s in the worst case.
+pub const MIC_OFF_HOLD_MS: u32 = 5000;
 
 /// The alive pip (intercom#36): the hub's short tone in every cameraman's ear every
 /// `interval_s` seconds, `GET /api/levels` `pip` and the `POST /api/pip` answer.
@@ -347,11 +348,15 @@ impl Status {
     pub fn refused(body: &str) -> Self {
         Status::new(StatusState::Bad, format!("Hub zmenu odmietol: {body}"))
     }
-    /// After the hub took a change: stored, or applied but not stored.
-    /// The cutter switched `label`'s mic off (intercom#80).
+    /// The hub sent `label`'s box the mute command (intercom#80). Only that: whether the mic
+    /// really went off is what the strip's mic state shows next.
     pub fn mic_off(label: &str) -> Self {
-        Status::new(StatusState::Good, format!("{label}: mikrofón vypnutý"))
+        Status::new(
+            StatusState::Good,
+            format!("{label}: príkaz na vypnutie mikrofónu odoslaný"),
+        )
     }
+    /// After the hub took a change: stored, or applied but not stored.
     pub fn saved(saved: bool) -> Self {
         if saved {
             Status::new(StatusState::Good, "Pripojené — uložené")

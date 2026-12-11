@@ -2,7 +2,8 @@
 //! intercom builds (`src/intercom.rs`, MIT, dev `d15f3275e5`) and the hub's return packet.
 
 use intercom_vban::{
-    VbanCodec, VbanHeader, VbanText, VBAN_HEADER_SIZE, VBAN_MAGIC, VBAN_STREAM_NAME_SIZE,
+    is_text_packet, VbanCodec, VbanHeader, VbanText, VBAN_HEADER_SIZE, VBAN_MAGIC,
+    VBAN_STREAM_NAME_SIZE, VBAN_TEXT_MUTE,
 };
 
 use crate::gate::Payload;
@@ -45,14 +46,17 @@ pub fn mic_packet(name: &NameField, counter: u32, payload: &Payload<'_>) -> Vec<
     packet
 }
 
-/// The body of the hub's mute command (intercom#80): a VBAN TEXT packet on this camera's stream.
-pub const MUTE_COMMAND: &str = "mute";
-
-/// The command id of a mute command for the stream `name` (its frame counter), else `None`: not
-/// a TEXT packet, another stream name or another body. The sender's address is the caller's check.
+/// The command id of the hub's mute command (intercom#80: a VBAN TEXT `mute`) for the stream
+/// `name` (its frame counter), else `None`: not a TEXT packet, another stream name or another
+/// body. The sender's address is the caller's check. Every return audio packet passes here on the
+/// real-time `vban-rx` thread inside the `HubLink` lock, so an audio packet is turned away by
+/// two header bytes, never by a decode that allocates its error.
 pub fn mute_command(data: &[u8], name: &NameField) -> Option<u32> {
+    if !is_text_packet(data) {
+        return None;
+    }
     let text = VbanText::decode(data).ok()?;
-    (text.stream_name == *name && text.body == MUTE_COMMAND).then_some(text.frame_counter)
+    (text.stream_name == *name && text.body == VBAN_TEXT_MUTE).then_some(text.frame_counter)
 }
 
 /// Why a packet is not a return packet of this camera's stream.
@@ -286,5 +290,18 @@ mod tests {
         ] {
             assert_eq!(parse_return(&data, &name_field("cam7")), Err(reason));
         }
+    }
+
+    /// intercom#80: only the hub's TEXT `mute` on our own name is a command; an audio packet, a
+    /// short datagram, another name or body never is.
+    #[test]
+    fn only_a_text_mute_on_our_name_is_a_mute_command_80() {
+        let ours = name_field("cam7");
+        let mute = |name: &str, body: &str| VbanText::encode(name, 9, body);
+        assert_eq!(mute_command(&mute("cam7", "mute"), &ours), Some(9));
+        assert_eq!(mute_command(&return_packet("cam7", 9, 1), &ours), None);
+        assert_eq!(mute_command(&mute("cam7", "mute")[..20], &ours), None);
+        assert_eq!(mute_command(&mute("cam3", "mute"), &ours), None);
+        assert_eq!(mute_command(&mute("cam7", "unmute"), &ours), None);
     }
 }
