@@ -64,3 +64,22 @@ def test_the_fetch_names_its_own_user_agent(monkeypatch):
     monkeypatch.setattr(ew.urllib.request, "urlopen", fake_urlopen)
     assert ew.fetch("https://x") == {"lost_ticks": 0}
     assert seen["ua"] and "Python-urllib" not in seen["ua"]
+
+
+def status(*links):
+    return {"links": [{"id": i, "problems": p} for i, p in links]}
+
+
+def test_a_camera_whose_headset_turns_red_is_an_anomaly_53():
+    red = "headset silent while fed: the box played silence for 16 s while the hub sent it audio"
+    prev = snap(_status=status(("cam5", []), ("cam2", ["no audio from cam2 for 9 s"])))
+    cur = snap(_status=status(("cam5", [red]), ("cam2", ["no audio from cam2 for 9 s"])))
+    found = ew.anomalies(prev, cur)
+    assert found == [f"cam5 {red}"]
+    # Still red at the next poll: no new anomaly; a hub without /api/status: none.
+    assert ew.anomalies(cur, cur) == []
+    assert ew.anomalies(snap(), snap(_status=None)) == []
+    stopped = "headset reports stopped: the box sent no report for 5 s"
+    assert ew.anomalies(snap(_status=None), snap(_status=status(("cam3", [stopped])))) == [
+        f"cam3 {stopped}"
+    ]

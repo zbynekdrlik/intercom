@@ -8,7 +8,10 @@ An anomaly, compared with the previous poll of the same box:
 - `lost_ticks` grows (a block lost on every output);
 - a participant's `underruns` or `overruns` grows by more than BURST in one poll;
 - the in-hub WebRTC relay is not `allocated` or its `failures` grow;
-- a WebRTC phone's ICE state turns `failed` / `disconnected`.
+- a WebRTC phone's ICE state turns `failed` / `disconnected`;
+- a camera's headset proof turns red (intercom#53): its `/api/status` link gains a `headset ...`
+  problem (the box plays silence while the hub feeds it, or its reports stopped). A camera with no
+  proof (an in-program one) never has that problem.
 A muted cambox sends nothing, so a stale cambox stream is NOT an anomaly.
 
 Stdlib only.
@@ -27,10 +30,10 @@ BOXES = {"strih-snv": "https://interkom.newlevel.media", "strih-pp": "https://in
 BURST = 20
 
 
-def fetch(base: str) -> dict | None:
+def fetch(base: str, path: str = "/api/state") -> dict | None:
     try:
         # Cloudflare answers urllib's default User-Agent with 403 (checked 22.11.2026).
-        req = urllib.request.Request(base + "/api/state", headers={"User-Agent": "intercom-event-watch/1"})
+        req = urllib.request.Request(base + path, headers={"User-Agent": "intercom-event-watch/1"})
         with urllib.request.urlopen(req, timeout=10) as r:
             return json.loads(r.read())
     except (urllib.error.URLError, TimeoutError, ValueError, OSError):
@@ -61,7 +64,28 @@ def anomalies(prev: dict, cur: dict) -> list[str]:
         for ph in w.get("phones", []):
             if ph.get("ice_state") in ("failed", "disconnected"):
                 out.append(f"webrtc phone {ph.get('display')} ice {ph.get('ice_state')}")
+    out.extend(headset_anomalies(prev.get("_status"), cur.get("_status")))
     return out
+
+
+def headset_problems(status: dict | None) -> dict[str, list[str]]:
+    """Per link id, its `headset ...` problems on /api/status (intercom#53)."""
+    out: dict[str, list[str]] = {}
+    for link in (status or {}).get("links", []):
+        found = [p for p in link.get("problems", []) if p.startswith("headset")]
+        if found:
+            out[link.get("id", "?")] = found
+    return out
+
+
+def headset_anomalies(prev: dict | None, cur: dict | None) -> list[str]:
+    """A camera whose headset proof turned red since the last poll (an older hub has none)."""
+    before = headset_problems(prev)
+    return [
+        f"{cam} {'; '.join(problems)}"
+        for cam, problems in headset_problems(cur).items()
+        if cam not in before
+    ]
 
 
 def main() -> int:
@@ -79,6 +103,8 @@ def main() -> int:
                     return 0
                 continue
             misses[box] = 0
+            # The av-rig status: the cameras' headset proofs (intercom#53). None = not readable.
+            cur["_status"] = fetch(base, "/api/status")
             if box in last:
                 found = anomalies(last[box], cur)
                 if found:
