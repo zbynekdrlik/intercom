@@ -7,6 +7,11 @@
 //! The cause tells a mute the cameraman chose (`user`, or `start` before his first press) from one a
 //! fault forced on an open mic (its code). A fault while the mic is muted already changes nothing he
 //! hears, so it keeps the cause he chose; the status shows the fault elsewhere.
+//!
+//! The cutter can switch an open mic OFF from the level page (intercom#80, [`Mute::remote`]): the
+//! hub's TEXT command. It is no fault: it leaves the epoch alone, so the button reader keeps its
+//! devices open and the cameraman's next single press unmutes exactly as after his own mute. The
+//! cutter never switches a mic on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -20,6 +25,8 @@ pub enum Cause {
     User,
     /// A fault muted an open mic. The code is in the status.
     Fault(&'static str),
+    /// The cutter switched the open mic off from the level page (intercom#80).
+    Cutter,
 }
 
 impl Cause {
@@ -28,6 +35,7 @@ impl Cause {
         match self {
             Cause::Start => "start",
             Cause::User => "user",
+            Cause::Cutter => "cutter",
             Cause::Fault(code) => code,
         }
     }
@@ -95,6 +103,21 @@ impl Mute {
         }
     }
 
+    /// The cutter's remote mute (intercom#80): mute an open mic with cause `cutter`. `false` when
+    /// it was muted already (nothing changes, not even the cause). The epoch stays, so a press read
+    /// before still counts: it toggles the mic from what it is NOW, i.e. unmutes it.
+    pub fn remote(&self) -> bool {
+        let mut state = self.lock();
+        if state.muted {
+            return false;
+        }
+        state.muted = true;
+        state.cause = Cause::Cutter;
+        "muted remotely by the cutter".clone_into(&mut state.reason);
+        self.muted.store(true, Ordering::SeqCst);
+        true
+    }
+
     /// A single press that was read in `epoch`. `None` when a fault came in between, else whether
     /// the mic is muted now.
     pub fn press(&self, epoch: u64) -> Option<bool> {
@@ -159,5 +182,42 @@ mod tests {
         mute.press(mute.epoch());
         mute.fault("card_error", "x");
         assert_eq!(mute.cause(), Cause::User);
+    }
+
+    /// intercom#80: the cutter switches an open mic off; the cameraman's next single press
+    /// unmutes it as usual (the epoch did not move), and a second remote mute changes nothing.
+    #[test]
+    fn the_cutter_mutes_an_open_mic_and_the_next_press_unmutes_it_80() {
+        let mute = Mute::default();
+        let epoch = mute.epoch();
+        assert_eq!(mute.press(epoch), Some(false), "the cameraman unmutes");
+        assert!(mute.remote(), "the cutter's mute takes");
+        assert!(mute.is_muted());
+        assert_eq!(mute.cause(), Cause::Cutter);
+        assert_eq!(mute.cause().code(), "cutter");
+        assert_eq!(mute.status(), (true, "muted remotely by the cutter".into()));
+        assert_eq!(
+            mute.epoch(),
+            epoch,
+            "no fault: the button reader stays open"
+        );
+        assert!(!mute.remote(), "muted already: nothing to do");
+        assert_eq!(mute.cause(), Cause::Cutter);
+        assert_eq!(mute.press(epoch), Some(false), "one press unmutes");
+        assert!(!mute.is_muted());
+        assert_eq!(mute.cause(), Cause::User);
+        assert_eq!(mute.status(), (false, "unmuted by the button".into()));
+    }
+
+    #[test]
+    fn a_remote_mute_never_changes_a_mic_that_is_muted_already_80() {
+        let mute = Mute::default();
+        assert!(!mute.remote());
+        assert_eq!(mute.cause(), Cause::Start);
+        assert_eq!(mute.status(), (true, "muted since the start".into()));
+        mute.press(mute.epoch());
+        mute.press(mute.epoch());
+        assert!(!mute.remote());
+        assert_eq!(mute.cause(), Cause::User, "his own mute stays his");
     }
 }

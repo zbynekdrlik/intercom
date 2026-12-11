@@ -25,6 +25,7 @@ fn level(name: &str, label: &str, db: f64, muted: bool, master: bool) -> Level {
         muted,
         min_db: -60.0,
         max_db: 12.0,
+        sources: Vec::new(),
         master: Some(master),
     }
 }

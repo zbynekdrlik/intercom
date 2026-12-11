@@ -175,7 +175,7 @@ fn run_once<C: Card>(
         .fault("audio_restart", "muted since the card was opened");
     lock(&shared.hub).start_run();
     let receiver = socket
-        .start(Arc::clone(&shared.hub))
+        .start(Arc::clone(&shared.hub), Arc::clone(&shared.mute))
         .map_err(|e| format!("cannot start receiving: {e}"))?;
     shared.set_run(RunState::Running, None);
     tracing::info!("audio: running, UDP {} and the card are open", ports.listen);

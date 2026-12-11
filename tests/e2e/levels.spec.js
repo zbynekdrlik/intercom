@@ -7,6 +7,7 @@
 // hub's version, the cans' meter is live, a reload keeps the values, the mixer fits a 1366-wide
 // notebook screen (and a narrower window scrolls the faders, never the page), and the console stays
 // completely empty.
+const dgram = require("dgram");
 const fs = require("fs");
 const path = require("path");
 const { test, expect } = require("@playwright/test");
@@ -94,7 +95,8 @@ test("the alive pip switch turns the pip off and on live and the hub stores it",
   await expect(pip).toHaveAttribute("data-enabled", "true");
   await expect(pip).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator('[data-role="pip-state"]')).toHaveText("Zapnuté");
-  expect(await statePip(request)).toEqual({ enabled: true, interval_s: 10, legs: 1 });
+  // Two listener legs: the phones and cam5's camera-box return (intercom#80).
+  expect(await statePip(request)).toEqual({ enabled: true, interval_s: 10, legs: 2 });
 
   await pip.click();
   await expect(pip).toHaveAttribute("data-enabled", "false");
@@ -387,6 +389,72 @@ test("the cans' meter follows one camera's fader and the master", async ({ page 
     await expect.poll(meterDb, { timeout: 10000 }).toBeGreaterThan(-40);
   } finally {
     stop();
+  }
+  expect(consoleSeen).toEqual([]);
+});
+
+// intercom#80 (owner 11.12.2026): the cutter switches a cameraman's forgotten mic OFF from this
+// page instead of walking to the camera. cam5 is a camera-box leg whose return goes to
+// 127.0.0.85:6980: a UDP socket there stands in for the box. Its mic counts as open while its
+// stream arrives (a muted box sends nothing); a click sends the box the VBAN TEXT `mute` three
+// times with one command id; once its stream stops, the page shows the mic off again.
+const CAM5_BOX = "127.0.0.85";
+
+function vbanText(buf) {
+  if (buf.length < 28 || buf.toString("ascii", 0, 4) !== "VBAN" || (buf[4] & 0xe0) !== 0x40) return null;
+  const name = buf.toString("ascii", 8, 24).replace(/\0+$/, "");
+  return { name, id: buf.readUInt32LE(24), body: buf.toString("utf8", 28) };
+}
+
+test("the cutter switches an open camera mic off and the camera box gets the mute command", async ({ page }) => {
+  const consoleSeen = watchConsole(page);
+  const box = dgram.createSocket("udp4");
+  const commands = [];
+  box.on("message", (msg) => {
+    const text = vbanText(msg);
+    if (text) commands.push(text);
+  });
+  await new Promise((resolve, reject) => {
+    box.once("error", reject);
+    box.bind(6980, CAM5_BOX, resolve);
+  });
+  let stop = () => {};
+  try {
+    await page.goto("/");
+    const mic = strip(page, "cam5").locator('[data-role="mic"]');
+    const off = mic.locator('[data-role="mic-off"]');
+    // Only the camera-box strip has the switch; its mic is off before the box sends.
+    await expect(page.locator('[data-role="mic"]')).toHaveCount(1);
+    await expect(mic).toHaveAttribute("data-live", "false");
+    await expect(mic.locator('[data-role="mic-state"]')).toHaveText("Mikrofón vypnutý");
+    await expect(off).toHaveText("Vypnúť mikrofón");
+    await expect(off).toBeDisabled();
+
+    // The cameraman talks: his stream arrives from the box's address.
+    stop = startTone({ port: env.VBAN_PORT, stream: "cam5", channels: 1, from: CAM5_BOX });
+    await expect(mic).toHaveAttribute("data-live", "true", { timeout: 10000 });
+    await expect(mic.locator('[data-role="mic-state"]')).toHaveText("Mikrofón zapnutý");
+    await expect(off).toBeEnabled();
+
+    await off.click();
+    await expect(page.locator('[data-role="status"]')).toHaveText(
+      "Kamera 5: príkaz na vypnutie mikrofónu odoslaný",
+    );
+    await expect(off).toBeDisabled(); // while the hub still counts the stream's last packets
+    await expect.poll(() => commands.length, { timeout: 5000 }).toBe(3);
+    await page.waitForTimeout(300);
+    expect(commands.length).toBe(3);
+    for (const c of commands) expect(c).toEqual({ name: "cam5", id: commands[0].id, body: "mute" });
+
+    // The box muted: its stream stops, the page shows the mic off and the button disabled.
+    stop();
+    stop = () => {};
+    await expect(mic).toHaveAttribute("data-live", "false", { timeout: 10000 });
+    await expect(mic.locator('[data-role="mic-state"]')).toHaveText("Mikrofón vypnutý");
+    await expect(off).toBeDisabled();
+  } finally {
+    stop();
+    box.close();
   }
   expect(consoleSeen).toEqual([]);
 });

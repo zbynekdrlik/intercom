@@ -1,8 +1,8 @@
 # The level-sliders E2E hub (intercom#34, per source since intercom#38): a minimal routing on
 # loopback ports shaped like strih-snv's cutters mix, one slider per source plus a master.
 # start-levels-hub.js fills the @...@ placeholders (ports, the state file in a fresh scratch dir)
-# and starts the real intercom-hub on the result. No VBAN leg sends anywhere (no participant has a
-# VBAN output), no Janus, no picture, no Dante device. The phones are the in-hub WebRTC leg on a
+# and starts the real intercom-hub on the result. One VBAN leg sends: cam5's return (intercom#80,
+# to loopback 127.0.0.85), no Janus, no picture, no Dante device. The phones are the in-hub WebRTC leg on a
 # loopback UDP port (no phone ever connects): the one listener leg, so the hub has the alive pip
 # and the page its switch (intercom#36).
 
@@ -66,13 +66,17 @@ in_stream = "cam4"
 in_channels = 1
 out_channels = 0
 
+# intercom#80: cam5 is a real camera box leg (role cambox, a VBAN return to 127.0.0.85:6980, which
+# nothing receives until levels.spec.js's mute test binds it), so its strip has the mic switch.
 [[participant]]
 name = "cam5"
-role = "program_ref"
+role = "cambox"
 adapter = "vban"
+host = "127.0.0.85"
 in_stream = "cam5"
+out_stream = "cam5"
 in_channels = 1
-out_channels = 0
+out_channels = 1
 
 [[participant]]
 name = "cam6"

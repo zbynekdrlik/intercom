@@ -17,7 +17,9 @@ use crate::config::{usable_hub_address, HubTarget};
 use crate::gate::{GateState, MicAudio, PayloadKind, ReturnGate};
 use crate::levels::peak;
 use crate::return_queue::{CardClock, ReturnQueue, BLOCK_FRAMES};
-use crate::wire::{has_name, mic_packet, name_field, parse_return, NameField, Reject};
+use crate::wire::{
+    has_name, mic_packet, mute_command, name_field, parse_return, NameField, Reject,
+};
 
 /// A lookup that takes longer makes the hub's address stale.
 pub const LOOKUP_STALE_AFTER: Duration = Duration::from_secs(5);
@@ -34,6 +36,10 @@ pub struct MicPacket {
     pub bytes: Vec<u8>,
     pub kind: PayloadKind,
 }
+
+/// The hub sends each mute command a few times (UDP, intercom#80) with one id: a repeat of the
+/// last applied id within this long is the same command.
+pub const COMMAND_REPEAT_WINDOW: Duration = Duration::from_secs(2);
 
 /// A sender on another address than the hub's, using our stream name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +64,10 @@ pub enum Event {
     NewUnconfigured(Ipv4Addr),
     SendFailing(String),
     SendWorks,
+    /// The hub's mute command (intercom#80): the receive thread mutes the mic after the lock.
+    RemoteMute {
+        id: u32,
+    },
 }
 
 #[derive(Debug, Default, Clone)]
@@ -116,6 +126,8 @@ pub struct HubLink {
     received_peak: u16,
     /// Return packets since the status took the peak.
     received_since_peak: u64,
+    /// The last mute command taken from the hub: its id and when (intercom#80).
+    last_command: Option<(u32, Instant)>,
 }
 
 impl HubLink {
@@ -143,6 +155,7 @@ impl HubLink {
             clock: CardClock::default(),
             received_peak: 0,
             received_since_peak: 0,
+            last_command: None,
         }
     }
 
@@ -199,10 +212,15 @@ impl HubLink {
 
     // --- receive -------------------------------------------------------------------------------
 
-    /// A datagram arrived from `from`. Only the hub's own address feeds its gate and queue.
+    /// A datagram arrived from `from`. Only the hub's own address feeds its gate and queue, and
+    /// only it can mute the mic (intercom#80: a TEXT `mute` on our own stream name; another name
+    /// or body is counted as a non-audio reject, like before).
     pub fn receive(&mut self, from: Ipv4Addr, data: &[u8], now: Instant) -> Option<Event> {
         if self.address != Some(from) {
             return self.receive_unconfigured(from, data, now);
+        }
+        if let Some(id) = mute_command(data, &self.stream) {
+            return self.mute_command(id, now);
         }
         let packet = match parse_return(data, &self.stream) {
             Ok(packet) => packet,
@@ -224,6 +242,18 @@ impl HubLink {
         let card_s = self.clock.seconds(now);
         self.queue.push(&packet.samples, card_s, now);
         None
+    }
+
+    /// One copy of the hub's mute command: the first of its id is the event, its repeats are not.
+    fn mute_command(&mut self, id: u32, now: Instant) -> Option<Event> {
+        let repeat = self.last_command.is_some_and(|(last, at)| {
+            last == id && now.saturating_duration_since(at) < COMMAND_REPEAT_WINDOW
+        });
+        if repeat {
+            return None;
+        }
+        self.last_command = Some((id, now));
+        Some(Event::RemoteMute { id })
     }
 
     fn receive_unconfigured(&mut self, ip: Ipv4Addr, data: &[u8], now: Instant) -> Option<Event> {
@@ -717,6 +747,78 @@ mod tests {
         assert!(
             depth <= crate::return_queue::TARGET_FRAMES + BLOCK_FRAMES,
             "{depth}"
+        );
+    }
+
+    fn mute(name: &str, id: u32, body: &str) -> Vec<u8> {
+        intercom_vban::VbanText::encode(name, id, body)
+    }
+
+    /// intercom#80: the hub's TEXT `mute` on our own stream name is a mute event, once per
+    /// command id: the hub sends each command a few times.
+    #[test]
+    fn the_hubs_mute_command_is_one_event_per_command_80() {
+        let mut hub = hub();
+        let t0 = Instant::now();
+        assert_eq!(
+            hub.receive(A, &mute("cam7", 41, "mute"), t0),
+            Some(Event::RemoteMute { id: 41 })
+        );
+        for ms in [20, 40, 1999] {
+            let at = t0 + Duration::from_millis(ms);
+            assert_eq!(
+                hub.receive(A, &mute("cam7", 41, "mute"), at),
+                None,
+                "a repeat"
+            );
+        }
+        let next = t0 + Duration::from_millis(500);
+        assert_eq!(
+            hub.receive(A, &mute("cam7", 42, "mute"), next),
+            Some(Event::RemoteMute { id: 42 }),
+            "a new command"
+        );
+        // The same id again long after (a restarted hub can reuse an id): a new command.
+        let later = next + COMMAND_REPEAT_WINDOW;
+        assert_eq!(
+            hub.receive(A, &mute("cam7", 42, "mute"), later),
+            Some(Event::RemoteMute { id: 42 })
+        );
+        assert_eq!(
+            hub.view(later).rx.packets,
+            0,
+            "a command is no audio packet"
+        );
+        assert!(hub.view(later).rx.rejected.is_empty());
+    }
+
+    /// intercom#80: only the hub's address, our own stream name and the body `mute` can mute.
+    #[test]
+    fn a_mute_command_from_anyone_else_or_for_anything_else_is_ignored_80() {
+        let mut hub = hub();
+        let now = Instant::now();
+        // Another sender with our stream name: counted as an unconfigured source, never a mute.
+        assert_eq!(
+            hub.receive(B, &mute("cam7", 1, "mute"), now),
+            Some(Event::NewUnconfigured(B))
+        );
+        assert_eq!(hub.receive(C, &mute("cam3", 2, "mute"), now), None);
+        // From the hub, but another stream name or another body: a non-audio reject as before.
+        assert_eq!(hub.receive(A, &mute("cam3", 3, "mute"), now), None);
+        assert_eq!(hub.receive(A, &mute("cam7", 4, "unmute"), now), None);
+        assert_eq!(hub.receive(A, &mute("cam7", 5, "MUTE"), now), None);
+        let view = hub.view(now);
+        assert_eq!(
+            view.rx.rejected,
+            BTreeMap::from([(Reject::NotAudio, 3)]),
+            "the wrong name and the two wrong bodies"
+        );
+        assert_eq!((hub.unconfigured_packets(), hub.foreign_packets()), (1, 1));
+        // A named hub with no address yet takes no command at all: the sender is a stranger.
+        let mut named = named();
+        assert_eq!(
+            named.receive(A, &mute("cam7", 6, "mute"), now),
+            Some(Event::NewUnconfigured(A))
         );
     }
 }

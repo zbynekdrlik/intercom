@@ -132,6 +132,42 @@ h1 { font-size: 1.4rem; margin: 0; }
   cursor: pointer;
 }
 
+/* A camera's mic (intercom#80): green while the cameraman's mic is open, the cutter's switch-off
+   button under it (enabled only then). Off only: he switches it on with his own button. */
+.strip-mic {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+.strip-mic-state {
+  font-size: 0.66rem;
+  line-height: 1.15;
+  text-align: center;
+  color: var(--muted);
+}
+.strip-mic.is-live .strip-mic-state { color: var(--good); font-weight: 700; }
+.strip-mic-off {
+  width: 100%;
+  padding: 5px 2px;
+  border: 1px solid var(--bad);
+  border-radius: 10px;
+  background: #3a1a1a;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.66rem;
+  font-weight: 700;
+  line-height: 1.15;
+  cursor: pointer;
+}
+.strip-mic-off:disabled {
+  border-color: var(--line);
+  background: #1f242c;
+  color: var(--muted);
+  cursor: default;
+}
+
 /* The master trims the whole output: set apart from the source strips. */
 .strip.is-master { margin-left: 8px; border: 2px solid var(--accent); }
 .strip.is-master .strip-label { color: var(--accent); }

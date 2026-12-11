@@ -23,8 +23,11 @@ function header(stream, channels, counter) {
 }
 
 /** Start sending; returns a function that stops it. */
-function startTone({ port, stream, channels, amplitude = 10000, hz = 997 }) {
+function startTone({ port, stream, channels, amplitude = 10000, hz = 997, from }) {
   const sock = dgram.createSocket("udp4");
+  // `from` = the sender's own loopback address (intercom#80: the hub sends a camera's return and
+  // its mute command to the address the camera's stream comes from).
+  if (from) sock.bind(0, from);
   const start = process.hrtime.bigint();
   let sent = 0;
   let phase = 0;

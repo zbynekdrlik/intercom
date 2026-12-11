@@ -35,6 +35,10 @@ pub fn log(events: impl IntoIterator<Item = Event>) {
             }
             Event::SendFailing(error) => tracing::warn!("hub: sending the mic fails: {error}"),
             Event::SendWorks => tracing::info!("hub: sending the mic works again"),
+            // The receive thread applies it (`receiver::apply`); one that reaches the log was not.
+            Event::RemoteMute { id } => {
+                tracing::warn!("hub: the cutter's mute command {id} was not applied")
+            }
         }
     }
 }

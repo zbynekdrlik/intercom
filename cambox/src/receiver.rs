@@ -5,7 +5,8 @@
 //! port, so the next run can bind it again (cam5, 29.11.2026: an old thread kept the port).
 //!
 //! Changed from camera-box: only the hub's own address is played ([`HubLink`]), a panic ends
-//! the whole process, and a repeated socket error pauses and is logged once.
+//! the whole process, and a repeated socket error pauses and is logged once. The hub's mute
+//! command (intercom#80) is applied here, after the `HubLink` lock ([`apply`]).
 
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
@@ -14,7 +15,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use crate::hub::HubLink;
+use crate::hub::{Event, HubLink};
+use crate::mute::Mute;
 use crate::sender::{lock, log};
 
 /// How long one receive waits before the loop looks at its stop flag. It also bounds the drop.
@@ -47,15 +49,16 @@ impl ReturnSocket {
 
     /// Discard what queued up while the card opened (it is old audio), then start receiving on a
     /// SCHED_FIFO thread ([`crate::audio_sched::enter_realtime_rx`]): it holds the `HubLink` the
-    /// real-time audio thread waits for.
-    pub fn start(self, hub: Arc<Mutex<HubLink>>) -> io::Result<ReturnReceiver> {
-        self.start_with(hub, crate::audio_sched::enter_realtime_rx)
+    /// real-time audio thread waits for. `mute` takes the hub's mute command (intercom#80).
+    pub fn start(self, hub: Arc<Mutex<HubLink>>, mute: Arc<Mute>) -> io::Result<ReturnReceiver> {
+        self.start_with(hub, mute, crate::audio_sched::enter_realtime_rx)
     }
 
     /// [`ReturnSocket::start`] with `enter` run on the new thread before its first packet.
     pub fn start_with(
         self,
         hub: Arc<Mutex<HubLink>>,
+        mute: Arc<Mute>,
         enter: impl FnOnce() -> RxSched + Send + 'static,
     ) -> io::Result<ReturnReceiver> {
         let discarded = discard_queued(&self.0, MAX_DISCARDED_PACKETS)?;
@@ -72,7 +75,7 @@ impl ReturnSocket {
             .name("vban-rx".to_string())
             .spawn(move || {
                 let _ = thread_sched.set(enter());
-                receive_loop(&self.0, &hub, &thread_stop)
+                receive_loop(&self.0, &hub, &mute, &thread_stop)
             })?;
         Ok(ReturnReceiver {
             stop,
@@ -131,7 +134,24 @@ impl Drop for ReturnReceiver {
     }
 }
 
-fn receive_loop(socket: &UdpSocket, hub: &Mutex<HubLink>, stop: &AtomicBool) {
+/// Act on what the hub reported, after its lock was released: the hub's mute command mutes the
+/// mic (intercom#80), everything else is logged.
+pub fn apply(event: Option<Event>, mute: &Mute) {
+    match event {
+        Some(Event::RemoteMute { id }) => {
+            if mute.remote() {
+                tracing::info!("microphone MUTED remotely by the cutter (hub command {id})");
+            } else {
+                tracing::info!(
+                    "the cutter's mute command {id} arrived; the microphone was muted already"
+                );
+            }
+        }
+        other => log(other),
+    }
+}
+
+fn receive_loop(socket: &UdpSocket, hub: &Mutex<HubLink>, mute: &Mute, stop: &AtomicBool) {
     let mut buffer = [0u8; MAX_DATAGRAM];
     let mut failing = false;
     while !stop.load(Ordering::SeqCst) {
@@ -139,7 +159,7 @@ fn receive_loop(socket: &UdpSocket, hub: &Mutex<HubLink>, stop: &AtomicBool) {
             Ok((len, SocketAddr::V4(from))) => {
                 failing = false;
                 let event = lock(hub).receive(*from.ip(), &buffer[..len], Instant::now());
-                log(event);
+                apply(event, mute);
             }
             Ok((_, SocketAddr::V6(_))) => {} // never on an IPv4 socket
             Err(e)
@@ -198,7 +218,7 @@ mod tests {
             let socket = ReturnSocket::bind(addr).unwrap();
             addr.set_port(port_of(&socket));
             assert!(ReturnSocket::bind(addr).is_err(), "the port is held");
-            let receiver = socket.start(Arc::clone(&link)).unwrap();
+            let receiver = socket.start(Arc::clone(&link), Arc::default()).unwrap();
             until("the run receives", || {
                 sender.send_to(&return_packet("cam7", 0, 1), addr).unwrap();
                 lock(&link).received_total() > 0
@@ -227,7 +247,7 @@ mod tests {
         let probe = Arc::clone(&asked);
         let seen_link = Arc::clone(&link);
         let _receiver = socket
-            .start_with(Arc::clone(&link), move || {
+            .start_with(Arc::clone(&link), Arc::default(), move || {
                 let name = std::thread::current().name().map(str::to_string);
                 *probe.lock().unwrap() = Some((name, lock(&seen_link).received_total()));
                 (crate::audio_sched::SchedClass::Other, None)
@@ -247,7 +267,7 @@ mod tests {
     fn start_makes_the_real_time_request_55() {
         let (hub, me) = addresses(7);
         let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
-        let receiver = socket.start(link(hub)).unwrap();
+        let receiver = socket.start(link(hub), Arc::default()).unwrap();
         until("the thread asked", || receiver.sched().is_some());
         match receiver.sched().unwrap() {
             (crate::audio_sched::SchedClass::Fifo(10), None) => {}
@@ -273,7 +293,7 @@ mod tests {
         }
         // The last of them is there, so all are (one sender keeps its order on loopback).
         std::thread::sleep(Duration::from_millis(50));
-        let _receiver = socket.start(Arc::clone(&link)).unwrap();
+        let _receiver = socket.start(Arc::clone(&link), Arc::default()).unwrap();
         until("new packets arrive", || {
             sender.send_to(&return_packet("cam7", 99, 7), to).unwrap();
             lock(&link).received_total() >= 5
@@ -312,7 +332,7 @@ mod tests {
         let hub = link(hub_ip);
         let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
         let to = socket.local_addr().unwrap();
-        let _receiver = socket.start(Arc::clone(&hub)).unwrap();
+        let _receiver = socket.start(Arc::clone(&hub), Arc::default()).unwrap();
         let senders = [hub_ip, others[0], others[1]].map(|ip| UdpSocket::bind((ip, 0)).unwrap());
         // The card's time is made up: a slow runner must not look like a card that stood still.
         let t0 = Instant::now();
@@ -349,5 +369,40 @@ mod tests {
             .err()
             .unwrap();
         assert!(error.contains(&format!("{me}:{port}")), "{error}");
+    }
+
+    /// intercom#80 over real sockets: the hub's mute command, sent three times, mutes an open mic
+    /// once with the cutter's cause; the same command from another address never does; the next
+    /// single press unmutes.
+    #[test]
+    fn the_hubs_mute_command_mutes_the_mic_and_a_press_unmutes_it_80() {
+        let (hub_ip, me) = addresses(8);
+        let stranger = UdpSocket::bind((Ipv4Addr::new(127, 56, 8, 3), 0)).unwrap();
+        let hub_sock = UdpSocket::bind((hub_ip, 0)).unwrap();
+        let link = link(hub_ip);
+        let mute = Arc::new(crate::mute::Mute::default());
+        let epoch = mute.epoch();
+        assert_eq!(mute.press(epoch), Some(false), "the cameraman talks");
+        let socket = ReturnSocket::bind(SocketAddrV4::new(me, 0)).unwrap();
+        let to = socket.local_addr().unwrap();
+        let _receiver = socket.start(Arc::clone(&link), Arc::clone(&mute)).unwrap();
+        let command = intercom_vban::VbanText::encode("cam7", 7, "mute");
+        // A stranger first: ignored, counted as an unconfigured sender of our name.
+        stranger.send_to(&command, to).unwrap();
+        until("the stranger is counted", || {
+            lock(&link).unconfigured_packets() == 1
+        });
+        assert!(!mute.is_muted(), "a stranger cannot mute");
+        for _ in 0..3 {
+            hub_sock.send_to(&command, to).unwrap();
+        }
+        until("the hub's command mutes", || mute.is_muted());
+        assert_eq!(mute.cause(), crate::mute::Cause::Cutter);
+        assert_eq!(mute.status().1, "muted remotely by the cutter");
+        assert_eq!(mute.epoch(), epoch);
+        assert_eq!(mute.press(epoch), Some(false), "his next press unmutes");
+        // The two repeats were the same command: they never mute him again.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!mute.is_muted());
     }
 }

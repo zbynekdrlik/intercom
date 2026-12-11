@@ -31,6 +31,21 @@ value with it first.
 - **Fixed for camera-box:** unit `intercom-cambox.service`, main thread `intercom-cambox`, exit 78 for a
   config error, 70 for a panic. The `audio` thread opens both PCMs. Neither the card nor UDP 6980 is
   held during the 2 s wait.
+- **The cutter's remote mic OFF (intercom#80).** The hub's VBAN TEXT `mute` (sub-protocol 0x40,
+  `intercom_vban::VbanText`, the frame counter = the command id) is taken in `HubLink::receive`
+  ONLY from the hub's current address and with our own stream name (`wire::mute_command`), one
+  `Event::RemoteMute` per id within `COMMAND_REPEAT_WINDOW` (2 s; the hub sends 3 copies). The
+  receive thread applies it AFTER the lock (`receiver::apply` -> `Mute::remote`): an open mic is
+  muted with `Cause::Cutter` (`mute_reason` `cutter`, healthy), a muted one is left alone. It does
+  NOT move the epoch: a fault's epoch bump makes the button reader close and re-open its devices,
+  and the next single press must unmute exactly as after his own mute. Accepted race: a press
+  decided in the same instant as the command toggles from the muted state (it unmutes); the
+  cutter sees the mic live again and can press again. Never add an unmute command (owner: off
+  only). Trust: the source IP is the only check, the same as for the return audio (the rig LAN is
+  trusted); a host spoofing the hub's IP can at worst switch a mic off. `wire::mute_command` turns
+  an audio packet away by its two header bytes (`is_text_packet`) before any decode: it runs for
+  every return packet inside the `HubLink` lock on the real-time `vban-rx` thread. Tests: `mute.rs`, `hub.rs`, `receiver.rs` (`_80`), `tests/hub_mute_80.rs` (the hub's
+  real packet through the real `HubLink` + `Mute`).
 - **The button** follows `button-vectors.json`, which camera-box reads too. Work out each expected
   result from the rule, never from this code's output. Any loss re-opens ALL devices.
 - **Fake card:** `tests/support/fake_card.rs` runs the real service in a child process; locked files

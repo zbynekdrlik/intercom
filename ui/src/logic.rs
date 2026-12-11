@@ -27,6 +27,9 @@ pub struct Level {
     pub muted: bool,
     pub min_db: f64,
     pub max_db: f64,
+    /// What it trims (`"cam3"` = every channel of a participant, `"prog:1"` = one channel).
+    #[serde(default)]
+    pub sources: Vec<String>,
     /// Only `true` makes the master strip (`level.master === true` in the old page).
     #[serde(default)]
     pub master: Option<bool>,
@@ -56,7 +59,61 @@ pub struct LevelsBody {
     /// The alive pip's switch (intercom#36); absent on a hub with no listener leg.
     #[serde(default)]
     pub pip: Option<Pip>,
+    /// Each camera's mic (intercom#80); absent on a hub with no camera or before #80.
+    #[serde(default)]
+    pub cameras: Vec<CameraMic>,
 }
+
+/// One camera on `GET /api/levels` `cameras` (intercom#80).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct CameraMic {
+    /// The hub's participant name (`cam3`).
+    pub name: String,
+    /// Its stream arrives, so the cameraman's mic is open.
+    #[serde(default)]
+    pub mic_live: bool,
+}
+
+/// The camera a strip belongs to: the strip's ONLY source is that camera, whole (`["cam3"]`).
+/// The master, a group slider and a one-channel source have no mic switch.
+pub fn camera_of(level: &Level, cameras: &[CameraMic]) -> Option<String> {
+    match level.sources.as_slice() {
+        [only] if !level.is_master() && cameras.iter().any(|c| &c.name == only) => {
+            Some(only.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Whether `name`'s mic is open now.
+pub fn mic_is_live(cameras: &[CameraMic], name: &str) -> bool {
+    cameras.iter().any(|c| c.name == name && c.mic_live)
+}
+
+/// The route that switches a camera's mic off; the hub allows only a-z 0-9 _ - in names.
+pub fn mute_path(camera: &str) -> String {
+    format!("/api/cambox/{}/mute", encode_component(camera))
+}
+
+/// The mute route's body: exactly `{}` (the hub refuses anything else).
+pub const MUTE_BODY: &str = "{}";
+
+/// The mic's state under the strip.
+pub fn mic_state_text(live: bool) -> &'static str {
+    if live {
+        "Mikrofón zapnutý"
+    } else {
+        "Mikrofón vypnutý"
+    }
+}
+
+/// The button that switches a cameraman's mic off (never on: he does that with his button).
+pub const MIC_OFF_LABEL: &str = "Vypnúť mikrofón";
+
+/// After the mute command went out, the button stays disabled until a poll shows the mic off, or
+/// at most this long. The hub counts a mic live for 1 s after its last packet, publishes its
+/// snapshot once a second and the page polls once a second: about 3 s in the worst case.
+pub const MIC_OFF_HOLD_MS: u32 = 5000;
 
 /// The alive pip (intercom#36): the hub's short tone in every cameraman's ear every
 /// `interval_s` seconds, `GET /api/levels` `pip` and the `POST /api/pip` answer.
@@ -129,7 +186,12 @@ pub fn put_body(db: f64, muted: bool) -> String {
 
 /// The API path of one slider (`encodeURIComponent` of a name the hub only allows as a-z 0-9 _ -).
 pub fn level_path(name: &str) -> String {
-    let mut out = String::from("/api/levels/");
+    format!("/api/levels/{}", encode_component(name))
+}
+
+/// `encodeURIComponent`.
+fn encode_component(name: &str) -> String {
+    let mut out = String::new();
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
             out.push(b as char);
@@ -285,6 +347,14 @@ impl Status {
     }
     pub fn refused(body: &str) -> Self {
         Status::new(StatusState::Bad, format!("Hub zmenu odmietol: {body}"))
+    }
+    /// The hub sent `label`'s box the mute command (intercom#80). Only that: whether the mic
+    /// really went off is what the strip's mic state shows next.
+    pub fn mic_off(label: &str) -> Self {
+        Status::new(
+            StatusState::Good,
+            format!("{label}: príkaz na vypnutie mikrofónu odoslaný"),
+        )
     }
     /// After the hub took a change: stored, or applied but not stored.
     pub fn saved(saved: bool) -> Self {
