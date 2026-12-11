@@ -30,7 +30,8 @@ use std::time::{Duration, Instant};
 use intercom_vban::{is_text_packet, HeadsetReport, VbanText};
 use serde::Serialize;
 
-use crate::matrix::{Matrix, CAMBOX_ROLE};
+use crate::cambox_mute::{cambox_legs, CamboxLeg};
+use crate::matrix::Matrix;
 use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
 
@@ -57,6 +58,9 @@ pub const TONE_SECONDS: u32 = 2;
 pub const TONE_FADE_MS: u32 = 20;
 /// The tone counts as heard when a report covering it says the box wrote at least this.
 pub const TONE_HEARD_DBFS: f32 = -40.0;
+/// When the last report before the tone was already at least [`TONE_HEARD_DBFS`], the tone is heard
+/// only when a covering report is this much louder than it.
+pub const TONE_RISE_DB: f32 = 6.0;
 /// Reports this long after the tone's end still cover it (a report covers the second before it,
 /// plus the box's queue and lead).
 pub const TONE_GRACE_MS: u64 = 2_500;
@@ -103,13 +107,25 @@ impl ProofState {
             ProofState::SilentWhileFed => Some(format!(
                 "headset silent while fed: the box played silence for {silent_s} s while the hub sent it audio"
             )),
-            ProofState::ReportsStopped => Some(
-                "headset reports stopped: the box sent no report for 5 s".to_string(),
-            ),
+            ProofState::ReportsStopped => Some(format!(
+                "headset reports stopped: the box sent no report for {} s",
+                REPORTS_STOPPED_MS / 1000
+            )),
             _ => None,
         }
     }
+
+    /// Whether this state warns the camera's `/api/status` link. Only a box that plays silence
+    /// while we feed it: stopped reports are also every camera switched off after an event, and
+    /// the owner wants no amber when nothing is wrong (2026-12-10), so they show on the page, in
+    /// the journal and in the link's detail only.
+    pub fn warns_link(self) -> bool {
+        self == ProofState::SilentWhileFed
+    }
 }
+
+/// A refused report is logged at most once per camera in this long (the rest are counted).
+pub const REFUSAL_LOG_FLOOR: Duration = Duration::from_secs(10);
 
 /// The last report taken from a camera.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -209,8 +225,9 @@ impl ProofWatch {
             return None;
         }
         Some(if state.is_red() {
+            // ONE warning when it turns red; a change between two red states is an info line.
             Transition {
-                warn: true,
+                warn: !before.is_red(),
                 text: format!(
                     "headset proof: {camera} RED ({}): {}",
                     state.code(),
@@ -328,6 +345,8 @@ pub fn tone_blocks(sample_rate: u32, block_frames: usize) -> u32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct ToneRun {
     started: Instant,
+    /// The written peak of the last report before the start: what played without the tone.
+    baseline: Option<f32>,
     /// The loudest written peak of a report covering it.
     best: Option<f32>,
     reports: u32,
@@ -340,6 +359,9 @@ pub enum ToneResult {
     Heard,
     NotHeard,
     NoReport,
+    /// Something else was already as loud as the tone (the cameraman talking, a cutter, the
+    /// program): the reports cannot tell the tone apart. Try again in a quiet moment.
+    Inconclusive,
 }
 
 impl ToneResult {
@@ -349,6 +371,7 @@ impl ToneResult {
             ToneResult::Heard => "heard",
             ToneResult::NotHeard => "not_heard",
             ToneResult::NoReport => "no_report",
+            ToneResult::Inconclusive => "inconclusive",
         }
     }
 }
@@ -359,8 +382,16 @@ fn tone_window_end(started: Instant) -> Instant {
 
 impl ToneRun {
     fn result(&self, now: Instant) -> ToneResult {
+        let loud_before = self.baseline.is_some_and(|b| b >= TONE_HEARD_DBFS);
         if now < tone_window_end(self.started) {
             ToneResult::Playing
+        } else if loud_before {
+            // Heard only as a clear rise over what already played (the tone is -20 dBFS).
+            match (self.best, self.baseline) {
+                (Some(best), Some(base)) if best >= base + TONE_RISE_DB => ToneResult::Heard,
+                _ if self.reports == 0 => ToneResult::NoReport,
+                _ => ToneResult::Inconclusive,
+            }
         } else if self.best.is_some_and(|b| b >= TONE_HEARD_DBFS) {
             ToneResult::Heard
         } else if self.reports == 0 {
@@ -414,24 +445,14 @@ pub struct HeadsetView {
     pub tone: Option<ToneView>,
 }
 
-/// One camera the hub proves.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProofCamera {
-    pub name: String,
-    /// The participant id (the engine's output index for the tone).
-    pub id: usize,
-    /// The index into [`ReturnAddrs`].
-    pub slot: usize,
-    /// The stream name the box sends (its mic's, the participant's `in_stream`).
-    pub in_stream: String,
-}
-
 #[derive(Debug, Default)]
 struct CamState {
     latest: Option<Latest>,
     rejected: u64,
     /// The source of the last refused report, so a refusal is logged once per change.
     rejected_from: Option<IpAddr>,
+    /// When a refusal was last logged ([`REFUSAL_LOG_FLOOR`]).
+    refusal_logged: Option<Instant>,
     watch: ProofWatch,
     tone: Option<ToneRun>,
 }
@@ -441,8 +462,6 @@ struct CamState {
 pub enum TextOutcome {
     /// Not a TEXT packet: the audio demux takes it.
     NotText,
-    /// A TEXT packet that is none of our cameras' (dropped silently).
-    Foreign,
     Accepted,
     /// Refused; the line to log (after the lock) when the refusal is new.
     Rejected(Option<String>),
@@ -453,13 +472,27 @@ pub enum TextOutcome {
 pub enum ToneRefusal {
     Unknown,
     Busy,
+    /// The camera does not report now (`no_proof`, `reports_stopped`, `gone`).
+    NotReporting,
+}
+
+/// Whether a camera in `state` may get the test tone: it reports now.
+pub fn tone_allowed(state: ProofState) -> bool {
+    matches!(state, ProofState::Ok | ProofState::SilentWhileFed)
+}
+
+/// A VBAN header's 16-byte stream name up to its first NUL (the caller checked the length).
+fn raw_stream_name(data: &[u8]) -> &[u8] {
+    let name = &data[8..24];
+    let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    &name[..end]
 }
 
 /// The cameras' proofs, shared by the receive task, the 1 s evaluator, the control routes and
 /// `/api/status`. Every lock is held for a copy or a counter only; nothing is logged under it.
 #[derive(Debug, Clone, Default)]
 pub struct Proofs {
-    cameras: Arc<[ProofCamera]>,
+    cameras: Arc<[CamboxLeg]>,
     addrs: Arc<Mutex<ReturnAddrs>>,
     state: Arc<Mutex<Vec<CamState>>>,
     tone: TestTone,
@@ -469,20 +502,10 @@ pub struct Proofs {
 impl Proofs {
     /// Every `cambox` participant with a VBAN return leg and an incoming stream, in slot order.
     pub fn from_matrix(matrix: &Matrix, addrs: Arc<Mutex<ReturnAddrs>>) -> Self {
-        let cameras: Vec<ProofCamera> = matrix
-            .vban_outputs()
+        // A camera proves its headset only with an incoming stream (its reports come on it).
+        let cameras: Vec<CamboxLeg> = cambox_legs(matrix)
             .into_iter()
-            .enumerate()
-            .filter_map(|(slot, (id, _, _))| {
-                let p = &matrix.participants[id];
-                (p.role == CAMBOX_ROLE).then_some(())?;
-                Some(ProofCamera {
-                    name: p.name.clone(),
-                    id,
-                    slot,
-                    in_stream: p.in_stream.clone()?,
-                })
-            })
+            .filter(|l| l.in_stream.is_some())
             .collect();
         let state = cameras.iter().map(|_| CamState::default()).collect();
         Proofs {
@@ -494,7 +517,7 @@ impl Proofs {
         }
     }
 
-    pub fn cameras(&self) -> &[ProofCamera] {
+    pub fn cameras(&self) -> &[CamboxLeg] {
         &self.cameras
     }
 
@@ -508,15 +531,14 @@ impl Proofs {
         if !is_text_packet(data) {
             return TextOutcome::NotText;
         }
-        let Ok(text) = VbanText::decode(data) else {
-            return TextOutcome::Foreign;
-        };
+        // The stream name straight from the header: a TEXT packet that is none of our cameras'
+        // goes on to the audio demux as before (a known stream's `decode_rejects`, issue 1467).
         let Some(index) = self
             .cameras
             .iter()
-            .position(|c| c.in_stream == text.stream_name_str())
+            .position(|c| c.in_stream.as_deref().map(str::as_bytes) == Some(raw_stream_name(data)))
         else {
-            return TextOutcome::Foreign;
+            return TextOutcome::NotText;
         };
         let camera = &self.cameras[index];
         // Copied out of the table's lock (the block loop takes it every block).
@@ -527,7 +549,9 @@ impl Proofs {
             .current(camera.slot)
             .map(|a| canonical(a.ip()));
         let from_ip = canonical(from.ip());
-        let report = HeadsetReport::parse(&text.body);
+        let report = VbanText::decode(data)
+            .ok()
+            .and_then(|t| HeadsetReport::parse(&t.body));
         let mut state = self.lock();
         let cam = &mut state[index];
         match (expected == Some(from_ip), report) {
@@ -538,7 +562,6 @@ impl Proofs {
                     at: now,
                     seq,
                 });
-                cam.rejected_from = None;
                 if let Some(run) = cam.tone.as_mut().filter(|r| r.covers(now)) {
                     run.reports += 1;
                     if let Some(w) = report.written_dbfs {
@@ -549,19 +572,24 @@ impl Proofs {
             }
             (source_ok, _) => {
                 cam.rejected += 1;
-                let new = cam.rejected_from.replace(from_ip) != Some(from_ip);
+                let new_source = cam.rejected_from.replace(from_ip) != Some(from_ip);
+                let floor_passed = cam
+                    .refusal_logged
+                    .is_none_or(|t| now.saturating_duration_since(t) >= REFUSAL_LOG_FLOOR);
+                if !(new_source && floor_passed) {
+                    return TextOutcome::Rejected(None);
+                }
+                cam.refusal_logged = Some(now);
                 let why = if source_ok {
-                    "its body is not a headset report".to_string()
+                    "it is not a headset report".to_string()
                 } else {
                     let want = expected.map_or("no address yet".to_string(), |ip| ip.to_string());
                     format!("it is not from the camera's address ({want})")
                 };
-                TextOutcome::Rejected(new.then(|| {
-                    format!(
-                        "headset report for {} from {from_ip} refused: {why}",
-                        camera.name
-                    )
-                }))
+                TextOutcome::Rejected(Some(format!(
+                    "headset report for {} from {from_ip} refused: {why} ({} refused so far)",
+                    camera.name, cam.rejected
+                )))
             }
         }
     }
@@ -588,18 +616,26 @@ impl Proofs {
             .collect()
     }
 
-    /// Start the test tone into `name`'s headset.
+    /// Start the test tone into `name`'s headset. Only a camera that reports now (`ok` or
+    /// `silent_while_fed`): a tone into a camera that cannot report its result (an in-program
+    /// one, a stopped box) proves nothing and goes through audio this hub cannot check.
     pub fn start_tone(&self, name: &str, now: Instant) -> Result<(), ToneRefusal> {
         let index = self
             .cameras
             .iter()
             .position(|c| c.name == name)
             .ok_or(ToneRefusal::Unknown)?;
+        let mut state = self.lock();
+        let cam = &mut state[index];
+        if !tone_allowed(cam.watch.state()) {
+            return Err(ToneRefusal::NotReporting);
+        }
         self.tone
             .start(self.cameras[index].id, self.tone_blocks)
             .map_err(|_| ToneRefusal::Busy)?;
-        self.lock()[index].tone = Some(ToneRun {
+        cam.tone = Some(ToneRun {
             started: now,
+            baseline: cam.latest.map(|l| l.report.written_dbfs.unwrap_or(-120.0)),
             best: None,
             reports: 0,
         });
@@ -662,4 +698,26 @@ fn view(s: &CamState, now: Instant) -> HeadsetView {
             best_db: t.best,
         }),
     }
+}
+
+/// Judge every camera's headset proof once a second, on each snapshot the block loop publishes
+/// (its `out_level_dbfs` is the second the proof compares with), and log a change into or out of
+/// red after the lock. No task on a hub without a cambox leg.
+pub fn spawn_evaluator(proofs: &Proofs, mut live: tokio::sync::watch::Receiver<Arc<HubState>>) {
+    if proofs.cameras().is_empty() {
+        return;
+    }
+    let proofs = proofs.clone();
+    tokio::spawn(async move {
+        while live.changed().await.is_ok() {
+            let snap = live.borrow_and_update().clone();
+            for t in proofs.tick(&snap, Instant::now()) {
+                if t.warn {
+                    tracing::warn!("{}", t.text);
+                } else {
+                    tracing::info!("{}", t.text);
+                }
+            }
+        }
+    });
 }

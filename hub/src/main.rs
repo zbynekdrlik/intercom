@@ -300,7 +300,7 @@ async fn main() -> Result<()> {
             }
         });
     }
-    spawn_headset_proof(&proofs, live_rx.clone());
+    intercom_hub::headset_proof::spawn_evaluator(&proofs, live_rx.clone());
 
     // --- receive task: demux packets, bring each stream to the hub rate, push into its buffer --
     // Each VBAN input stream owns a rate converter (issue 1345: fohabl-strih arrives at 96 kHz). The
@@ -488,7 +488,7 @@ fn spawn_vban_receive(rx: VbanReceive) {
                     tracing::warn!("{line}");
                     continue;
                 }
-                TextOutcome::Rejected(None) | TextOutcome::Accepted | TextOutcome::Foreign => {
+                TextOutcome::Rejected(None) | TextOutcome::Accepted => {
                     continue;
                 }
             }
@@ -559,28 +559,6 @@ struct VbanReceive {
     vban_port: u16,
     /// The cameras' headset proofs: the TEXT reports go there (intercom#53).
     proofs: Proofs,
-}
-
-/// Judge every camera's headset proof once a second, on each snapshot the block loop publishes
-/// (its `out_level_dbfs` is the second the proof compares with), and log a change into or out of
-/// red after the lock (intercom#53). No task on a hub without a cambox leg.
-fn spawn_headset_proof(proofs: &Proofs, mut live: tokio::sync::watch::Receiver<Arc<HubState>>) {
-    if proofs.cameras().is_empty() {
-        return;
-    }
-    let proofs = proofs.clone();
-    tokio::spawn(async move {
-        while live.changed().await.is_ok() {
-            let snap = live.borrow_and_update().clone();
-            for t in proofs.tick(&snap, Instant::now()) {
-                if t.warn {
-                    tracing::warn!("{}", t.text);
-                } else {
-                    tracing::info!("{}", t.text);
-                }
-            }
-        }
-    });
 }
 
 /// The running in-hub WebRTC phone leg (intercom#42).

@@ -592,6 +592,11 @@ async fn post_cambox_tone(
             )
                 .into_response()
         }
+        Err(ToneRefusal::NotReporting) => (
+            StatusCode::CONFLICT,
+            format!("camera '{name}' sends no headset report now (an in-program camera, or its box stopped): a test tone would prove nothing"),
+        )
+            .into_response(),
         Err(ToneRefusal::Busy) => (
             StatusCode::CONFLICT,
             "another headset test tone is playing; try again in a few seconds".to_string(),

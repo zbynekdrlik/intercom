@@ -44,6 +44,28 @@ pub struct CamboxLeg {
     pub name: String,
     pub slot: usize,
     pub stream: String,
+    /// The participant id (the engine's output index: the headset test tone, intercom#53).
+    pub id: usize,
+    /// The stream the box sends (its mic's, and its headset report's, intercom#53).
+    pub in_stream: Option<String>,
+}
+
+/// Every `cambox` participant with a VBAN return leg, in slot order: the one walk the mute
+/// command and the headset proofs share.
+pub fn cambox_legs(matrix: &Matrix) -> Vec<CamboxLeg> {
+    matrix
+        .vban_outputs()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (id, _, _))| matrix.participants[*id].role == CAMBOX_ROLE)
+        .map(|(slot, (id, stream, _))| CamboxLeg {
+            name: matrix.participants[id].name.clone(),
+            slot,
+            stream,
+            id,
+            in_stream: matrix.participants[id].in_stream.clone(),
+        })
+        .collect()
 }
 
 /// Where a mute command for one camera goes now.
@@ -69,29 +91,17 @@ pub struct Cameras {
     legs: Vec<CamboxLeg>,
     addrs: Arc<Mutex<ReturnAddrs>>,
     /// Their headset proofs (intercom#53): the hub's shared ones once [`Cameras::with_proofs`]
-    /// set them, else a set of its own (nothing feeds it: every camera reads `no_proof`).
+    /// set them, else none (no camera shows a `headset`, every tone is a 404).
     proofs: Proofs,
 }
 
 impl Cameras {
     /// Every `cambox` participant with a VBAN return leg, in slot order.
     pub fn from_matrix(matrix: &Matrix, addrs: Arc<Mutex<ReturnAddrs>>) -> Self {
-        let legs = matrix
-            .vban_outputs()
-            .into_iter()
-            .enumerate()
-            .filter(|(_, (id, _, _))| matrix.participants[*id].role == CAMBOX_ROLE)
-            .map(|(slot, (id, stream, _))| CamboxLeg {
-                name: matrix.participants[id].name.clone(),
-                slot,
-                stream,
-            })
-            .collect();
-        let proofs = Proofs::from_matrix(matrix, Arc::clone(&addrs));
         Cameras {
-            legs,
+            legs: cambox_legs(matrix),
             addrs,
-            proofs,
+            proofs: Proofs::default(),
         }
     }
 

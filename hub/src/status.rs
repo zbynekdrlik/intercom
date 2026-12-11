@@ -799,16 +799,18 @@ impl StatusBoard {
     }
 }
 
-/// A camera's headset proof on its link (intercom#53): red = `warn` with the `headset ...`
-/// problem; every proven or reporting camera names its state in the detail. A grey camera
-/// (`no_proof`, e.g. an in-program one) changes nothing (camera-box: never red, never an alarm).
+/// A camera's headset proof on its link (intercom#53): `silent_while_fed` = `warn` with the
+/// `headset ...` problem; every camera that reported names its state in the detail (also
+/// `reports_stopped`, which never warns the link: a camera switched off after an event is no
+/// fault). A grey `no_proof` camera (an in-program one) changes nothing (camera-box: never red,
+/// never an alarm).
 pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
     for link in links.iter_mut() {
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
             continue;
         };
-        if let Some(problem) = state.problem(silent_s) {
-            link.problems.push(problem);
+        if state.warns_link() {
+            link.problems.extend(state.problem(silent_s));
             if link.health == Health::Ok {
                 link.health = Health::Warn;
             }

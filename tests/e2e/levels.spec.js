@@ -490,16 +490,30 @@ test("a camera box's headset report shows green, red when silent while fed, and 
   const consoleSeen = watchConsole(page);
   const box = dgram.createSocket("udp4");
   let peaks = [];
+  // Since the last report: the peak the stand-in box "played" (what it received).
+  let played = 0;
   box.on("message", (msg) => {
     const p = returnPeak(msg);
-    if (p !== null) peaks.push(p);
+    if (p !== null) {
+      peaks.push(p);
+      played = Math.max(played, p);
+    }
   });
   await new Promise((resolve, reject) => {
     box.once("error", reject);
     box.bind(6980, CAM5_BOX, resolve);
   });
+  // A fixed written level, or "follow": report what really arrived in the last second (as a box
+  // whose headset plays what it gets).
   let written = "-20.0";
-  const timer = setInterval(() => box.send(headsetReport(written), env.VBAN_PORT, "127.0.0.1"), 1000);
+  const timer = setInterval(() => {
+    let w = written;
+    if (written === "follow") {
+      w = played > 0 ? (20 * Math.log10(played / 32768)).toFixed(1) : "-120.0";
+    }
+    played = 0;
+    box.send(headsetReport(w), env.VBAN_PORT, "127.0.0.1");
+  }, 1000);
   try {
     await page.goto("/");
     const headset = strip(page, "cam5").locator('[data-role="headset"]');
@@ -527,6 +541,9 @@ test("a camera box's headset report shows green, red when silent while fed, and 
     await expect(headset).toHaveAttribute("data-color", "green", { timeout: 10000 });
 
     // The test tone: into cam5's return only, -20 dBFS (~3277), far above the -30 dBFS pip (~1036).
+    // The box now reports what it really gets: quiet (or the pip) before, the tone during it.
+    written = "follow";
+    await page.waitForTimeout(2500);
     peaks = [];
     const test_ = headset.locator('[data-role="headset-test"]');
     await expect(test_).toHaveText("Test slúchadiel");

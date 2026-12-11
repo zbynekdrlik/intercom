@@ -103,7 +103,7 @@ async fn the_headset_follows_the_hub_and_the_test_waits_53() {
         .unwrap()
         .unchecked_into();
     assert_eq!(button.text_content().unwrap(), "Test slúchadiel");
-    assert!(!button.disabled());
+    assert!(button.disabled(), "no proof: the hub refuses a tone");
 
     mixer.show_cameras(vec![cam("ok", "green", None)]);
     settle().await;
@@ -112,6 +112,7 @@ async fn the_headset_follows_the_hub_and_the_test_waits_53() {
         Some("green")
     );
     assert_eq!(text("[data-role=headset-state]"), "Slúchadlá hrajú");
+    assert!(!button.disabled(), "it reports: the test can prove it");
 
     mixer.show_cameras(vec![cam("silent_while_fed", "red", Some("not_heard"))]);
     settle().await;
@@ -125,4 +126,7 @@ async fn the_headset_follows_the_hub_and_the_test_waits_53() {
     mixer.tone_busy.set(Vec::new());
     settle().await;
     assert!(!button.disabled());
+    mixer.show_cameras(vec![cam("reports_stopped", "red", None)]);
+    settle().await;
+    assert!(button.disabled(), "its box stopped reporting");
 }

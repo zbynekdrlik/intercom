@@ -10,8 +10,9 @@ An anomaly, compared with the previous poll of the same box:
 - the in-hub WebRTC relay is not `allocated` or its `failures` grow;
 - a WebRTC phone's ICE state turns `failed` / `disconnected`;
 - a camera's headset proof turns red (intercom#53): its `/api/status` link gains a `headset ...`
-  problem (the box plays silence while the hub feeds it, or its reports stopped). A camera with no
-  proof (an in-program one) never has that problem.
+  problem (the box plays silence while the hub feeds it) or its detail turns to `headset
+  reports_stopped` (its box stopped reporting; the link does not warn for that, a camera switched
+  off after an event is no fault). A camera with no proof (an in-program one) never shows either.
 A muted cambox sends nothing, so a stale cambox stream is NOT an anomaly.
 
 Stdlib only.
@@ -69,10 +70,12 @@ def anomalies(prev: dict, cur: dict) -> list[str]:
 
 
 def headset_problems(status: dict | None) -> dict[str, list[str]]:
-    """Per link id, its `headset ...` problems on /api/status (intercom#53)."""
+    """Per link id, its red headset proof on /api/status (intercom#53)."""
     out: dict[str, list[str]] = {}
     for link in (status or {}).get("links", []):
         found = [p for p in link.get("problems", []) if p.startswith("headset")]
+        if (link.get("detail") or "").endswith(" · headset reports_stopped"):
+            found.append("headset reports stopped")
         if found:
             out[link.get("id", "?")] = found
     return out

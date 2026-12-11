@@ -2,8 +2,8 @@
 //! the Slovak texts, the tone route).
 
 use intercom_ui::logic::{
-    headset_color, headset_of, headset_text, parse_levels, tone_path, tone_text, Status,
-    StatusState, HEADSET_TEST_LABEL, TONE_BODY,
+    headset_color, headset_of, headset_testable, headset_text, parse_levels, tone_path, tone_text,
+    Status, StatusState, HEADSET_TEST_LABEL, TONE_BODY,
 };
 
 const BODY: &str = r#"{"version":"1","levels":[],"outputs":[],"cameras":[
@@ -43,6 +43,11 @@ fn colour_and_texts_follow_the_state_53() {
     assert_eq!(tone_text(h("cam3")), "Test: tón prešiel");
     assert_eq!(tone_text(h("cam5")), "Test: tón NEPREŠIEL");
     assert_eq!(tone_text(h("cam1")), "");
+    // The test proves something only on a camera that reports now.
+    assert_eq!(
+        [h("cam1"), h("cam3"), h("cam5"), h("cam7")].map(headset_testable),
+        [false, true, true, false]
+    );
     let stopped = parse_levels(
         r#"{"levels":[],"cameras":[{"name":"c","headset":{"state":"reports_stopped","color":"red","tone":{"result":"no_report"}}},
             {"name":"d","headset":{"state":"gone","color":"grey","tone":{"result":"playing"}}}]}"#,
@@ -61,6 +66,15 @@ fn colour_and_texts_follow_the_state_53() {
         "Kamera nehlási"
     );
     assert_eq!(headset_color(headset_of(&stopped.cameras, "d")), "grey");
+    assert!(!headset_testable(headset_of(&stopped.cameras, "c")));
+    let unsure = parse_levels(
+        r#"{"levels":[],"cameras":[{"name":"e","headset":{"state":"ok","color":"green","tone":{"result":"inconclusive"}}}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        tone_text(headset_of(&unsure.cameras, "e")),
+        "Test: nerozhodný, skús v tichu"
+    );
     assert_eq!(
         tone_text(headset_of(&stopped.cameras, "d")),
         "Test: hrá tón…"

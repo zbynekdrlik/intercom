@@ -79,7 +79,9 @@ def test_a_camera_whose_headset_turns_red_is_an_anomaly_53():
     # Still red at the next poll: no new anomaly; a hub without /api/status: none.
     assert ew.anomalies(cur, cur) == []
     assert ew.anomalies(snap(), snap(_status=None)) == []
-    stopped = "headset reports stopped: the box sent no report for 5 s"
-    assert ew.anomalies(snap(_status=None), snap(_status=status(("cam3", [stopped])))) == [
-        f"cam3 {stopped}"
-    ]
+    # Stopped reports warn no link: the detail names them, the watch still sees them.
+    quiet = {"links": [{"id": "cam3", "problems": [], "detail": "10.77.9.63 rx 0/s · headset ok"}]}
+    stopped = {"links": [{"id": "cam3", "problems": [],
+                          "detail": "10.77.9.63 rx 0/s · headset reports_stopped"}]}
+    assert ew.anomalies(snap(_status=quiet), snap(_status=stopped)) == ["cam3 headset reports stopped"]
+    assert ew.anomalies(snap(_status=stopped), snap(_status=stopped)) == []

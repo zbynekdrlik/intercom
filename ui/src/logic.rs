@@ -94,7 +94,7 @@ pub struct Headset {
 /// The last test tone's result (`cameras[].headset.tone`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ToneResult {
-    /// `playing` / `heard` / `not_heard` / `no_report`.
+    /// `playing` / `heard` / `not_heard` / `no_report` / `inconclusive`.
     pub result: String,
 }
 
@@ -137,8 +137,18 @@ pub fn tone_text(headset: Option<&Headset>) -> &'static str {
         Some("heard") => "Test: tón prešiel",
         Some("not_heard") => "Test: tón NEPREŠIEL",
         Some("no_report") => "Test: bez hlásenia",
+        Some("inconclusive") => "Test: nerozhodný, skús v tichu",
         _ => "",
     }
+}
+
+/// Whether the test tone can prove anything now: only a camera that reports (green, or red
+/// while it plays silence); the hub refuses the others (an in-program camera, a stopped box).
+pub fn headset_testable(headset: Option<&Headset>) -> bool {
+    matches!(
+        headset.map(|h| h.state.as_str()),
+        Some("ok") | Some("silent_while_fed")
+    )
 }
 
 /// The route that plays the test tone into a camera's headset (intercom#53).

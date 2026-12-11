@@ -28,8 +28,8 @@ use crate::logic::{
     SEND_THROTTLE_MS,
 };
 use crate::logic::{
-    headset_color, headset_of, headset_text, tone_path, tone_text, HEADSET_TEST_LABEL, TONE_BODY,
-    TONE_HOLD_MS,
+    headset_color, headset_of, headset_testable, headset_text, tone_path, tone_text,
+    HEADSET_TEST_LABEL, TONE_BODY, TONE_HOLD_MS,
 };
 use crate::net;
 
@@ -681,7 +681,8 @@ pub fn LevelsBoard(mixer: Mixer, version: String) -> impl IntoView {
                 mixer.cameras.with(|c| tone_text(headset_of(c, &c6)))
             }),
             test_enabled: Signal::derive(move || {
-                !mixer.tone_busy.with(|b| b.iter().any(|n| n == &c7))
+                mixer.cameras.with(|c| headset_testable(headset_of(c, &c7)))
+                    && !mixer.tone_busy.with(|b| b.iter().any(|n| n == &c7))
             }),
             on_test: Callback::new(move |()| mixer.test_headset(c8.clone(), test_label.clone())),
         })

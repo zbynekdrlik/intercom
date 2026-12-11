@@ -156,6 +156,12 @@ fn from(ip: Ipv4Addr) -> SocketAddr {
     SocketAddr::from((ip, 40000))
 }
 
+/// Make `cam` report at `at` (one report + the 1 s tick), as a service camera does before a test.
+fn reporting(p: &Proofs, m: &Matrix, cam: &str, ip: Ipv4Addr, written: f32, at: Instant) {
+    p.take_text(from(ip), &packet(cam, 0, &report(Some(written))), at);
+    p.tick(&HubState::snapshot(m, "t", &[]), at);
+}
+
 /// One second of the watch: a new report (when `written` is Some(..)) and our mix's level.
 struct Clock {
     t0: Instant,
@@ -294,7 +300,7 @@ fn only_a_new_report_counts_a_silent_second_53() {
     let mut w = ProofWatch::default();
     let mut c = Clock::new();
     c.second(&mut w, Some(Some(-120.0)), Some(-20.0));
-    // Four ticks within the 5 s stop limit with no new report: the run stays at 1.
+    // Three ticks within the 5 s stop limit with no new report: the run stays at 1.
     let mut ticks = 0;
     while ticks < 3 {
         c.second(&mut w, None, Some(-20.0));
@@ -356,16 +362,24 @@ fn a_report_is_taken_only_from_the_cameras_address_53() {
         p.take_text(from(CAM2), &good, now),
         TextOutcome::Rejected(None)
     );
-    // A body that is not a report, from the right address.
+    // A body that is not a report, from the right address: refused; logged once the 10 s floor
+    // since the last refusal line passed (a forger alternating sources cannot flood the journal).
     let mute = VbanText::encode("cam1", 9, "mute");
-    assert!(matches!(
-        p.take_text(from(CAM1), &mute, now),
-        TextOutcome::Rejected(Some(_))
-    ));
-    // A stream no camera sends, an audio packet, an IPv6 source.
+    assert_eq!(
+        p.take_text(from(CAM1), &mute, now + Duration::from_secs(5)),
+        TextOutcome::Rejected(None)
+    );
+    let TextOutcome::Rejected(Some(line)) =
+        p.take_text(from(CAM2), &mute, now + Duration::from_secs(11))
+    else {
+        panic!("not logged after the floor");
+    };
+    assert!(line.contains("4 refused so far"), "{line}");
+    // A TEXT packet of a stream no camera sends goes on to the audio demux as before (a known
+    // program stream's decode_rejects, issue 1467); so does an audio packet.
     assert_eq!(
         p.take_text(from(CAM1), &packet("prog", 1, &report(None)), now),
-        TextOutcome::Foreign
+        TextOutcome::NotText
     );
     let audio = VbanHeader::new("cam1", 48000, 1, intercom_vban::VbanCodec::Pcm16)
         .unwrap()
@@ -380,7 +394,7 @@ fn a_report_is_taken_only_from_the_cameras_address_53() {
     let (name, v) = &views[0];
     assert_eq!(name, "cam1");
     assert_eq!(v.reports, 2);
-    assert_eq!(v.rejected, 4);
+    assert_eq!(v.rejected, 5);
     assert_eq!(v.played_db, Some(-20.0));
     assert_eq!(v.muted, Some(true));
     assert_eq!(v.box_path, Some("ok"));
@@ -440,6 +454,30 @@ fn the_tick_judges_each_camera_from_its_own_mix_53() {
     let l2 = link("cam2");
     assert!(l2.problems.iter().all(|x| !x.starts_with("headset")));
     assert!(l2.detail.ends_with(" · headset ok"), "{}", l2.detail);
+
+    // cam1's reports stop: red -> red is an info line, never a second warning; the link no
+    // longer warns (a camera switched off after an event is no fault) but names the state.
+    let mut later = Vec::new();
+    for s in 1..=5u64 {
+        let at = t0 + Duration::from_secs(RED_SILENT_S as u64 + 1 + s);
+        p.take_text(
+            from(CAM2),
+            &packet("cam2", 100 + s as u32, &report(Some(-6.0))),
+            at,
+        );
+        later.extend(p.tick(&snap, at));
+    }
+    assert_eq!(p.state_of("cam1").unwrap().0, ProofState::ReportsStopped);
+    assert_eq!(later.len(), 1, "{later:?}");
+    assert!(!later[0].warn && later[0].text.contains("cam1 RED (reports_stopped)"));
+    let status = board.status(&snap, t0);
+    let l1 = status.links.iter().find(|l| l.id == "cam1").unwrap();
+    assert!(l1.problems.iter().all(|x| !x.starts_with("headset")));
+    assert!(
+        l1.detail.ends_with(" · headset reports_stopped"),
+        "{}",
+        l1.detail
+    );
 }
 
 /// A grey camera changes nothing on its link (camera-box point 2: never an alarm).
@@ -485,12 +523,15 @@ fn the_tone_reaches_only_that_cameras_headset_53() {
     input.set(prog, vec![vec![1000; 256], vec![1000; 256]]);
     input.set(cam1, vec![vec![-500; 256]]);
     let plain = e.mix_block(&input, 256);
-    assert_eq!(
-        p.start_tone("nope", Instant::now()),
-        Err(ToneRefusal::Unknown)
-    );
-    p.start_tone("cam2", Instant::now()).unwrap();
-    assert_eq!(p.start_tone("cam1", Instant::now()), Err(ToneRefusal::Busy));
+    let now = Instant::now();
+    assert_eq!(p.start_tone("nope", now), Err(ToneRefusal::Unknown));
+    // Only a camera that reports now: an in-program one proves nothing.
+    assert_eq!(p.start_tone("cam2", now), Err(ToneRefusal::NotReporting));
+    assert!(!m.levels.test_tone().is_playing());
+    reporting(&p, &m, "cam1", CAM1, -40.0, now);
+    reporting(&p, &m, "cam2", CAM2, -40.0, now);
+    p.start_tone("cam2", now).unwrap();
+    assert_eq!(p.start_tone("cam1", now), Err(ToneRefusal::Busy));
     let mut peak = 0i32;
     for tick in 0..375u64 {
         let out = e.mix_tick(&input, 256, 1000 + tick);
@@ -536,9 +577,11 @@ fn the_tone_reaches_only_that_cameras_headset_53() {
 #[test]
 fn the_tone_result_comes_from_the_covering_reports_53() {
     let m = matrix();
-    let t0 = Instant::now();
-    let run = |written: Option<Option<f32>>| {
+    let base = Instant::now();
+    let t0 = base + Duration::from_secs(1);
+    let run_from = |before: f32, written: Option<Option<f32>>| {
         let p = Proofs::from_matrix(&m, table(&m));
+        reporting(&p, &m, "cam1", CAM1, before, base);
         p.start_tone("cam1", t0).unwrap();
         // Drain the slot as the engine would.
         while m.levels.test_tone().take_block().is_some() {}
@@ -552,14 +595,22 @@ fn the_tone_result_comes_from_the_covering_reports_53() {
         assert_eq!(tone(t0 + Duration::from_secs(1)).result, "playing");
         tone(t0 + Duration::from_secs(5))
     };
+    let run = |written| run_from(-120.0, written);
     let heard = run(Some(Some(-21.0)));
     assert_eq!((heard.result, heard.best_db), ("heard", Some(-21.0)));
     const { assert!(TONE_HEARD_DBFS < -21.0) };
     assert_eq!(run(Some(Some(-70.0))).result, "not_heard");
     assert_eq!(run(Some(None)).result, "not_heard");
     assert_eq!(run(None).result, "no_report");
+    // Something already as loud as the tone (the cameraman talking, a cutter): heard only as a
+    // clear rise over it, else inconclusive, never a false "heard".
+    assert_eq!(run_from(-10.0, Some(Some(-12.0))).result, "inconclusive");
+    assert_eq!(run_from(-10.0, Some(Some(-3.0))).result, "heard");
+    // The pip's -30 dBFS second before the start: the -20 dBFS tone is a clear rise.
+    assert_eq!(run_from(-31.0, Some(Some(-21.0))).result, "heard");
     // A report before the tone started (sent the instant it was asked) does not count.
     let p = Proofs::from_matrix(&m, table(&m));
+    reporting(&p, &m, "cam2", CAM2, -120.0, base);
     p.start_tone("cam2", t0).unwrap();
     while m.levels.test_tone().take_block().is_some() {}
     p.take_text(from(CAM2), &packet("cam2", 1, &report(Some(-6.0))), t0);
@@ -617,11 +668,7 @@ async fn post(c: &Control, path: &str, body: &str) -> (u16, String) {
 async fn the_level_routes_show_the_headset_and_start_the_tone_53() {
     let m = matrix();
     let p = Proofs::from_matrix(&m, table(&m));
-    p.take_text(
-        from(CAM1),
-        &packet("cam1", 1, &report(Some(-18.5))),
-        Instant::now(),
-    );
+    reporting(&p, &m, "cam1", CAM1, -18.5, Instant::now());
     let c = control(&m, &p).await;
     let body: serde_json::Value = reqwest::get(format!("{}/api/levels", c.base))
         .await
@@ -640,6 +687,12 @@ async fn the_level_routes_show_the_headset_and_start_the_tone_53() {
     assert_eq!(cams[1]["headset"]["color"], "grey");
 
     assert_eq!(post(&c, "/api/cambox/cam9/tone", "{}").await.0, 404);
+    // cam2 never reported (an in-program camera): no tone.
+    let (status, body) = post(&c, "/api/cambox/cam2/tone", "{}").await;
+    assert_eq!(status, 409);
+    assert!(body.contains("sends no headset report"), "{body}");
+    assert!(!m.levels.test_tone().is_playing());
+    reporting(&p, &m, "cam2", CAM2, -18.5, Instant::now());
     assert_eq!(post(&c, "/api/cambox/cam1/tone", "{\"x\":1}").await.0, 400);
     let (status, body) = post(&c, "/api/cambox/cam1/tone", "{}").await;
     assert_eq!(status, 200, "{body}");
@@ -681,7 +734,7 @@ fn main_wires_the_proofs_53() {
         .find("match classify_packet(&input_streams, &buf[..len])")
         .unwrap();
     assert!(text < demux);
-    assert!(main.contains("spawn_headset_proof(&proofs, live_rx.clone());"));
+    assert!(main.contains("headset_proof::spawn_evaluator(&proofs, live_rx.clone());"));
     assert!(main.contains(".with_proofs(proofs.clone())"));
     assert!(main.contains("StatusBoard::new().with_headset(proofs)"));
 }

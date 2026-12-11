@@ -64,8 +64,8 @@ value with it first.
   the audio thread and it takes no lock of its own (the address comes from the
   snapshot's view). A failing send = one warn per transition. The README's PRIVACY text says it
   goes while muted (levels + flags, never audio). A hub before 1.9.57 counts it in
-  `decode_rejects`: the hub goes in first. Tests: `report.rs`, `status.rs`
-  `each_second_carries_the_headset_report_for_the_hub_53`, `tests/hub_report_53.rs` (the real
+  `decode_rejects`: the hub goes in first. Tests: `report.rs`, `status_tests.rs`
+  (the status tests, out of `status.rs` for its size) `each_second_carries_the_headset_report_for_the_hub_53`, `tests/hub_report_53.rs` (the real
   sender into the hub's real `Proofs`). The hub side: `.claude/rules/strih-intercom-levels.md`
   "The headset proof".
 - **The playback lead (intercom#55, `lead.rs`).** Sidetone latency = `snd_pcm_delay` after the
