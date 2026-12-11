@@ -9,6 +9,7 @@
 //! input channel (a participant sent fewer channels than a point references) contributes silence,
 //! so the engine never panics on a short block.
 
+use crate::headset_proof::{TestTone, ToneWave};
 use crate::matrix::Matrix;
 use crate::pip::{PipSwitch, PipWave};
 
@@ -107,6 +108,10 @@ pub struct Engine {
     pip: PipWave,
     /// The live on/off switch (shared with the level controls and `/api/state`).
     pip_switch: PipSwitch,
+    /// The headset test tone (intercom#53): its slot (shared with the control route) and its
+    /// samples, built once here.
+    tone: TestTone,
+    tone_wave: ToneWave,
 }
 
 impl Engine {
@@ -119,12 +124,16 @@ impl Engine {
             .collect();
         let pip = PipWave::new(matrix.hub.sample_rate, matrix.hub.block_frames);
         let pip_switch = matrix.levels.pip().clone();
+        let tone = matrix.levels.test_tone().clone();
+        let tone_wave = ToneWave::new(matrix.hub.sample_rate, matrix.hub.block_frames);
         Engine {
             matrix,
             master_of,
             pip_targets,
             pip,
             pip_switch,
+            tone,
+            tone_wave,
         }
     }
 
@@ -212,6 +221,18 @@ impl Engine {
             let wave = self.pip.block_slice(tick);
             if !wave.is_empty() && self.pip_switch.is_on() {
                 for (planes, _) in acc.iter_mut().zip(&self.pip_targets).filter(|(_, t)| **t) {
+                    for plane in planes.iter_mut() {
+                        for (v, s) in plane.iter_mut().zip(wave) {
+                            *v += *s;
+                        }
+                    }
+                }
+            }
+            // The headset test tone (intercom#53): into ONE camera's return leg only, after the
+            // trims; one relaxed load per block while none plays, nothing allocated or logged.
+            if let Some((id, left)) = self.tone.take_block() {
+                let wave = self.tone_wave.block(left);
+                if let Some(planes) = acc.get_mut(id) {
                     for plane in planes.iter_mut() {
                         for (v, s) in plane.iter_mut().zip(wave) {
                             *v += *s;

@@ -19,6 +19,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::headset_proof::{HeadsetView, Proofs};
 use crate::matrix::{Matrix, CAMBOX_ROLE};
 use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
@@ -67,6 +68,9 @@ pub enum MuteRefusal {
 pub struct Cameras {
     legs: Vec<CamboxLeg>,
     addrs: Arc<Mutex<ReturnAddrs>>,
+    /// Their headset proofs (intercom#53): the hub's shared ones once [`Cameras::with_proofs`]
+    /// set them, else a set of its own (nothing feeds it: every camera reads `no_proof`).
+    proofs: Proofs,
 }
 
 impl Cameras {
@@ -83,7 +87,22 @@ impl Cameras {
                 stream,
             })
             .collect();
-        Cameras { legs, addrs }
+        let proofs = Proofs::from_matrix(matrix, Arc::clone(&addrs));
+        Cameras {
+            legs,
+            addrs,
+            proofs,
+        }
+    }
+
+    /// The hub's shared headset proofs (the receive task feeds them, intercom#53).
+    pub fn with_proofs(mut self, proofs: Proofs) -> Self {
+        self.proofs = proofs;
+        self
+    }
+
+    pub fn proofs(&self) -> &Proofs {
+        &self.proofs
     }
 
     pub fn legs(&self) -> &[CamboxLeg] {
@@ -110,8 +129,10 @@ impl Cameras {
         })
     }
 
-    /// Each camera's mic state for `GET /api/levels`, from the hub's latest snapshot.
+    /// Each camera's mic state and headset proof for `GET /api/levels`, from the hub's latest
+    /// snapshot.
     pub fn mics(&self, snapshot: &HubState) -> Vec<CameraMic> {
+        let headsets = self.proofs.views(std::time::Instant::now());
         self.legs
             .iter()
             .map(|leg| {
@@ -124,6 +145,10 @@ impl Cameras {
                     name: leg.name.clone(),
                     mic_live: mic_live(last_rx_age_ms),
                     last_rx_age_ms,
+                    headset: headsets
+                        .iter()
+                        .find(|(name, _)| *name == leg.name)
+                        .map(|(_, view)| view.clone()),
                 }
             })
             .collect()
@@ -131,7 +156,7 @@ impl Cameras {
 }
 
 /// One camera on `GET /api/levels` `cameras` (additive, intercom#80).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct CameraMic {
     /// The participant name; the level page puts it on the strip whose only source it is.
     pub name: String,
@@ -139,6 +164,10 @@ pub struct CameraMic {
     pub mic_live: bool,
     /// Since its last packet, null before the first one.
     pub last_rx_age_ms: Option<u64>,
+    /// What its headset plays, from the box's reports (intercom#53); omitted for a camera the
+    /// hub cannot prove (a cambox leg without an incoming stream).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub headset: Option<HeadsetView>,
 }
 
 /// Whether a camera whose last packet is `last_rx_age_ms` old has its mic open.
