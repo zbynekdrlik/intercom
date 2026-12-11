@@ -105,6 +105,27 @@ comment 7038129667.
   bool}` -> 200 with the slider + `saved`, 400 for a bad body or a value outside the range (nothing
   changes), 404 for an unknown name. Each change logs `level <name> <old> -> <new> dB (muted=..)
   from <peer>`; `http_serve` attaches the peer as `ConnectInfo` on every connection for that.
+- **The cutter's remote mic OFF (intercom#80, owner 11.12.2026).** `POST /api/cambox/{name}/mute`
+  with exactly `{}` (a JSON body, so a cross-site form POST needs a preflight the routes never
+  answer; same Host / Origin guard). `name` = a `cambox` participant with a VBAN return leg
+  (`cambox_mute::Cameras`, built from `Matrix::vban_outputs` in slot order). It sends the box the
+  VBAN TEXT `mute` (`MUTE_REPEATS` 3, `MUTE_GAP` 20 ms, one `command_id` = wall-clock ms) from a
+  fresh ephemeral socket to `ReturnAddrs::current(slot)` (the learned source of the camera's
+  stream, else the TOML host; the same address its return audio goes to) with the leg's
+  `out_stream`. 200 `{camera, stream, to, sent}`, 404 unknown camera, 503 address unknown, 400 any
+  other body, 502 a failed send; each use logged at info `cambox mic switched OFF by the cutter
+  from <peer>` (camera, to, stream, id, sent). `GET /api/levels` adds `cameras: [{name, mic_live,
+  last_rx_age_ms}]` (omitted without a cambox leg; live = a packet within `MIC_LIVE_MS` 1 s: a
+  muted box sends nothing). Off only: the cameraman unmutes with his button. Page: a strip whose
+  ONLY source is a camera (`logic::camera_of`, read untracked when the strips are built, so the
+  1 s poll never rebuilds them) gets `data-role="mic"` (`data-camera`, `data-live`), the state
+  text "Mikrofón zapnutý/vypnutý" (`mic-state`) and the "Vypnúť mikrofón" button (`mic-off`),
+  enabled only while live and not for 2.5 s after a success; the status line says `<label>:
+  mikrofón vypnutý`. The box's side: `.claude/rules/cambox-service.md`. Live check after the hub
+  AND cambox installs: with a cameraman talking, the strip reads "Mikrofón zapnutý"; a click turns
+  it off within ~1 s, the hub journal has the line above, the camera's journal `microphone MUTED
+  remotely by the cutter`, its status `mute_reason` `cutter`; one press of his button unmutes. An
+  older cambox ignores the packet (`hub.rejected_packets.not_audio` + 1 per copy).
 - `/api/state` (main listener) gains, additively, a read-only `levels` array (omitted without
   sliders) and per participant with outputs `out_level_dbfs` (the max of `OutputBlock::peak_abs`
   over the status second, on the hub-mix thread, into a vector allocated once). No existing field
@@ -163,7 +184,10 @@ path, never a second. A change from either side changes the config's ETag.
   (the strip row scrolls, the page does not); feeds the hub's `cam3` leg a real VBAN tone
   (`vban-tone.js`, the header as `VbanHeader::encode` writes it, paced on the wall clock) and
   watches the meter stay up with every other source muted, go to `ticho` when Kamera 3 or the
-  master is muted, and rise again. One hub serves all tests, so a `beforeEach` resets every slider
+  master is muted, and rise again; cam5 is a camera-box leg (return to `127.0.0.85:6980`, so the
+  pip test counts 2 listener legs) whose mute test (intercom#80) binds that address as the box,
+  sends cam5's stream FROM it (`startTone({from})`), clicks "Vypnúť mikrofón" and reads the three
+  TEXT packets. One hub serves all tests, so a `beforeEach` resets every slider
   to 0 dB (without it a `--repeat-each` run fails on the previous test's mute).
   CI: `web-e2e` `needs: rust` and downloads its `intercom-hub-linux-amd64` artifact (chmod 0755: an
   artifact drops the mode).

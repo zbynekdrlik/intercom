@@ -149,7 +149,10 @@ hub must speak exactly this: it demuxes incoming `camN` into that participant's 
 (unknown names dropped), and sends each cambox's mixed **stereo PCM16** output back as stream `camN`
 to port 6980 of the address `camN`'s own stream arrives from (issue 1431, below; the TOML `host`,
 `camN.lan` on SNV, is only the start-up address). Because the codec is the SAME crate, the bytes are
-identical by construction.
+identical by construction. **The one non-audio packet (intercom#80):** the cutter's remote mic OFF,
+a VBAN TEXT `mute` on the camera's return stream to the same address and port 6980
+(`hub/src/cambox_mute.rs`, `.claude/rules/strih-intercom-levels.md`); camera-box was told first. An
+audio decoder (the in-program intercom, `VbanHeader::decode`) refuses it as not audio.
 
 ## Each return leg follows its own stream's source (issue 1431, a joint event)
 
