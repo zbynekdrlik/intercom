@@ -53,6 +53,10 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   `PhonePage` / `PhoneView`, the old `index.html` body one for one), `js.rs` (`Reflect` helpers).
   The behaviour, the `data-role` hooks, ids, classes, texts and timings are `web/app.js`'s
   (deleted); the Playwright specs ran UNCHANGED against it.
+- **The usage log (intercom#75):** `usage_logic.rs` (pure) + `usage.rs` (one capture listener per
+  page, installed by `start()`): every control's use is recorded by its `data-role`, so EVERY new
+  control needs a `data-role` (or sits inside one); `ui/tests/usage_dom_75.rs` fails otherwise.
+  `.claude/rules/ui-usage.md`.
 - Trunk: `filehash = false` (fixed names `/intercom-ui.js`, `/intercom-ui_bg.wasm`,
   `/levels.css`; the hub serves every UI file `no-store`, so a new hub never meets a cached old
   script), `data-wasm-opt="0"` (no binaryen download; `opt-level = "z"` + LTO + `strip`: ~0.56 MB wasm for both pages),
