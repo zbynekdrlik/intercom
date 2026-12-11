@@ -20,6 +20,7 @@ pub mod mute;
 pub mod playback_stall;
 pub mod receive_watch;
 pub mod receiver;
+pub mod report;
 pub mod resolver;
 pub mod return_queue;
 pub mod sender;

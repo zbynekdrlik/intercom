@@ -3,10 +3,12 @@
 //! with the reason, never 0.
 
 use std::collections::BTreeMap;
+use std::net::Ipv4Addr;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use intercom_vban::HeadsetReport;
 use serde::Serialize;
 
 use crate::audio_loop::{RunState, Shared};
@@ -214,6 +216,8 @@ pub struct StatusBuilder {
     last_window: Option<Window>,
     /// What to log, taken by [`StatusBuilder::take_log`].
     log: Vec<LogLine>,
+    /// The last second's headset report and the hub's address it goes to (intercom#53).
+    report: Option<(Ipv4Addr, HeadsetReport)>,
 }
 
 fn run_id(started_unix_s: u64) -> String {
@@ -266,6 +270,7 @@ impl StatusBuilder {
             watch: HeadsetWatch::default(),
             last_window: None,
             log: Vec::new(),
+            report: None,
         }
     }
 
@@ -447,6 +452,21 @@ impl StatusBuilder {
             })
             .collect();
 
+        // The hub's headset report (intercom#53): what this second played, muted or not.
+        self.report = v.address.map(|to| {
+            (
+                to,
+                HeadsetReport {
+                    written_dbfs: written_dbfs.map(|d| d as f32),
+                    received_dbfs: received_dbfs.map(|d| d as f32),
+                    path: self.watch.path().wire(),
+                    muted,
+                    starved: self.watch.starved(),
+                    card_running: running,
+                },
+            )
+        });
+
         let cause = shared.mute.cause();
         let mut reasons = reasons(&card, &button, &hub, v.gate, &unconfigured_sources);
         if let (true, Cause::Fault(code)) = (muted, cause) {
@@ -489,6 +509,17 @@ impl StatusBuilder {
     /// them, off the audio thread.
     pub fn take_log(&mut self) -> Vec<LogLine> {
         std::mem::take(&mut self.log)
+    }
+
+    /// The last built second's headset report and the hub's address (intercom#53); `None` while
+    /// the hub has no address. The monitor sends it ([`crate::report::ReportSender`]).
+    pub fn report(&self) -> Option<(Ipv4Addr, HeadsetReport)> {
+        self.report
+    }
+
+    /// The stream name the report goes out under (the mic's).
+    pub fn stream_name(&self) -> &str {
+        &self.stream_name
     }
 }
 
@@ -936,6 +967,57 @@ mod tests {
         let status = f.build(t0 + Duration::from_secs(11));
         assert_eq!(status.levels.received_peak_dbfs.value, None);
         assert!(status.levels.received_peak_dbfs.reason.is_some());
+    }
+
+    /// intercom#53: every snapshot carries the hub's headset report: the hub's address, what
+    /// was written and received, the box's verdict, muted or not; none without an address.
+    #[test]
+    fn each_second_carries_the_headset_report_for_the_hub_53() {
+        use intercom_vban::BoxPath;
+        let t0 = Instant::now();
+        let mut f = Fixture::new();
+        f.shared.set_running_for_tests();
+        f.build(t0);
+        let second = |f: &mut Fixture, n: u64, written_peak: u32| {
+            let at = t0 + Duration::from_secs(n);
+            let first = (n * 200) as u32;
+            for n in first..first + 188 {
+                lock(&f.shared.hub).receive(A, &return_packet("cam7", n, 1000), at);
+            }
+            let audio = &f.shared.audio;
+            audio.written_frames.fetch_add(48_000, Ordering::Relaxed);
+            audio.output_peak.store(written_peak, Ordering::Relaxed);
+            audio.played_frames.fetch_add(48_000, Ordering::Relaxed);
+            audio.played_ns.fetch_add(1_000_000_000, Ordering::Relaxed);
+            f.build(at);
+            f.builder.report().expect("the hub has an address")
+        };
+        let (to, report) = second(&mut f, 1, 16_384);
+        assert_eq!(to, A);
+        assert_eq!(f.builder.stream_name(), "cam7");
+        assert_eq!(report.written_dbfs, Some(-6.0));
+        assert_eq!(report.received_dbfs, Some(-30.3));
+        assert_eq!(report.path, BoxPath::Ok);
+        assert!(
+            report.muted,
+            "the box starts muted, and the report still goes"
+        );
+        assert!(report.card_running);
+        assert!(!report.starved);
+        for n in 2..=4 {
+            second(&mut f, n, 0);
+        }
+        let (_, report) = second(&mut f, 5, 0);
+        assert_eq!(report.written_dbfs, Some(-120.0));
+        assert_eq!(report.path, BoxPath::SilentWhileFed);
+        // No address: no report.
+        let mut unresolved = Fixture::with(HubLink::new(
+            "cam7",
+            "hub.example",
+            &HubTarget::Name("hub.example".into()),
+        ));
+        unresolved.build(t0);
+        assert!(unresolved.builder.report().is_none());
     }
 
     #[test]
