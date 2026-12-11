@@ -57,6 +57,15 @@ configured one is therefore silent in the headset and gets no microphone audio.
 - **Mute.** It starts muted. A single press of the power button toggles it. Every fault mutes it:
   lost button events, a changed or unusable button device, a stuck button reader, and whenever the
   audio stops or the card or its playback is opened again. With `button = false` it stays muted.
+- **The cutter can switch the mic OFF remotely** (intercom#80, the level page's "Vypnúť mikrofón").
+  The hub sends a VBAN TEXT packet (sub-protocol 0x40, UTF-8 body `mute`, the frame counter = the
+  command id) to UDP 6980 with this camera's stream name, three times. It is taken ONLY from the
+  hub's current address and with this camera's own stream name, like the return audio; the copies
+  of one command id within 2 s are one mute. It mutes an open mic (`mute_reason` `cutter`, the
+  journal says `microphone MUTED remotely by the cutter`) and does nothing to a muted one. It is
+  no fault: the button stays open and the next single press unmutes as usual. The cutter can
+  never switch a mic on. Another name or body from the hub is counted in `hub.rejected_packets.not_audio`;
+  the same packet from another address is an unconfigured source like any other.
 - **One hub only** (owner, 30.11.2026): no second target, no duplicate traffic. Our stream name
   from any other address is dropped and counted, so two senders are never interleaved.
 - **Return latency.** The return queue has a fixed depth of 768 frames (16 ms) and never adapts.
@@ -143,7 +152,8 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   code with its detail after ` -- `: `card`, `button`, `hub:<state>` (`unresolved`, `send_error` or
   a closed gate's state), `unconfigured_source:<ip>`, `mute_fault:<code>`, `stale_status`.
 - `mute_reason` is `start` (muted since the start, nobody pressed yet), `user` (the cameraman's own
-  press, muted or not) or the code of the fault that muted an OPEN mic: `card_error`,
+  press, muted or not), `cutter` (muted remotely from the level page, intercom#80; healthy like
+  `user`) or the code of the fault that muted an OPEN mic: `card_error`,
   `audio_restart`, `playback_reopened`, `button_unreadable`, `no_clock_monotonic`, `button_lost`
   (SYN_DROPPED, a late event, a read error), `button_device_changed`, `button_stuck`. A fault on a
   mic that is muted already keeps its cause; the fault shows in `card` or `button`. A fault mute

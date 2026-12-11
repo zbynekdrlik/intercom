@@ -1,7 +1,9 @@
 //! The two packet formats, both unchanged on the wire: the mic packet camera-box's in-program
 //! intercom builds (`src/intercom.rs`, MIT, dev `d15f3275e5`) and the hub's return packet.
 
-use intercom_vban::{VbanCodec, VbanHeader, VBAN_HEADER_SIZE, VBAN_MAGIC, VBAN_STREAM_NAME_SIZE};
+use intercom_vban::{
+    VbanCodec, VbanHeader, VbanText, VBAN_HEADER_SIZE, VBAN_MAGIC, VBAN_STREAM_NAME_SIZE,
+};
 
 use crate::gate::Payload;
 
@@ -41,6 +43,16 @@ pub fn mic_packet(name: &NameField, counter: u32, payload: &Payload<'_>) -> Vec<
     packet.extend_from_slice(&header.encode(payload.frames()));
     payload.write_stereo(&mut packet);
     packet
+}
+
+/// The body of the hub's mute command (intercom#80): a VBAN TEXT packet on this camera's stream.
+pub const MUTE_COMMAND: &str = "mute";
+
+/// The command id of a mute command for the stream `name` (its frame counter), else `None`: not
+/// a TEXT packet, another stream name or another body. The sender's address is the caller's check.
+pub fn mute_command(data: &[u8], name: &NameField) -> Option<u32> {
+    let text = VbanText::decode(data).ok()?;
+    (text.stream_name == *name && text.body == MUTE_COMMAND).then_some(text.frame_counter)
 }
 
 /// Why a packet is not a return packet of this camera's stream.
