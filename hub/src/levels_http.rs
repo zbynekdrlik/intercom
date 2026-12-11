@@ -11,13 +11,14 @@
 //! from `ui/dist` by `hub/build.rs`, see [`crate::ui_assets`]), `GET /favicon.svg`,
 //! `GET /api/version`, `GET /api/levels` (every slider + the trimmed outputs' meters),
 //! `PUT /api/levels/{name}` with `{"db": <f32>, "muted": <bool>}`, and the alive pip's switch
-//! (intercom#36): `GET /api/pip`, `POST /api/pip` with `{"enabled": <bool>}`.
+//! (intercom#36): `GET /api/pip`, `POST /api/pip` with `{"enabled": <bool>}`, and the cutter's
+//! remote mic OFF (intercom#80): `POST /api/cambox/{name}/mute` with `{}` ([`crate::cambox_mute`]).
 //! A change takes effect on the next mix block (an atomic store) and is written to `levels_file`
 //! atomically off the async runtime.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use std::future::Future;
 
@@ -33,10 +34,12 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
+use crate::cambox_mute::{self, CameraMic, Cameras, MuteRefusal};
 use crate::dante_guard::{check_bind, DanteGuard};
 use crate::levels::{is_loopback_host, LevelState, Levels};
 use crate::matrix::Matrix;
 use crate::pip::PipState;
+use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -59,6 +62,8 @@ pub struct ControlState {
     pub live: watch::Receiver<Arc<HubState>>,
     /// Where every change is saved.
     pub levels_file: PathBuf,
+    /// The cameras the cutter can mute (intercom#80); none = no mute route answers but 404.
+    pub cameras: Cameras,
 }
 
 /// One trimmed output's meter.
@@ -78,6 +83,24 @@ pub struct LevelsBody {
     /// The alive pip (intercom#36), additive; omitted on a hub with no listener leg.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pip: Option<PipState>,
+    /// Each camera's mic (intercom#80), additive; omitted on a hub with no cambox leg.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<CameraMic>,
+}
+
+/// `POST /api/cambox/{name}/mute` body: exactly `{}`. A JSON body (and so a CORS preflight the
+/// routes never answer) keeps a plain cross-site form POST out, like the other routes.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostMute {}
+
+/// `POST /api/cambox/{name}/mute` answer: where the command went.
+#[derive(Debug, Serialize)]
+pub struct MuteAnswer {
+    pub camera: String,
+    pub stream: String,
+    pub to: SocketAddr,
+    pub sent: usize,
 }
 
 /// `POST /api/pip` body: exactly `{"enabled": <bool>}`.
@@ -120,6 +143,10 @@ pub fn control_router(state: ControlState) -> Router {
         .route("/api/levels", get(get_levels))
         .route("/api/levels/:name", axum::routing::put(put_level))
         .route("/api/pip", get(get_pip).post(post_pip))
+        .route(
+            "/api/cambox/:name/mute",
+            axum::routing::post(post_cambox_mute),
+        )
         .layer(middleware::from_fn(loopback_host_only))
         .with_state(state)
 }
@@ -170,11 +197,23 @@ pub async fn start_level_controls(
     dante_guard: &Arc<DanteGuard>,
     live: watch::Receiver<Arc<HubState>>,
     levels_file: PathBuf,
+    return_addrs: Arc<Mutex<ReturnAddrs>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Option<SocketAddr>> {
     let addr = crate::levels::check_control_bind(&matrix.hub.control_bind)?;
     check_bind(dante_guard, "control_bind", addr)?;
-    match spawn_level_controls(addr, matrix, dante_guard, live, levels_file, shutdown).await {
+    let cameras = Cameras::from_matrix(matrix, return_addrs);
+    match spawn_level_controls(
+        addr,
+        matrix,
+        dante_guard,
+        live,
+        levels_file,
+        cameras,
+        shutdown,
+    )
+    .await
+    {
         Ok(()) => Ok(Some(addr)),
         Err(e) => {
             tracing::error!(
@@ -195,6 +234,7 @@ async fn spawn_level_controls(
     dante_guard: &Arc<DanteGuard>,
     live: watch::Receiver<Arc<HubState>>,
     levels_file: PathBuf,
+    cameras: Cameras,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
@@ -203,6 +243,7 @@ async fn spawn_level_controls(
     tracing::info!(
         %addr,
         sliders = matrix.levels.len(),
+        cameras = cameras.legs().len(),
         levels_file = %levels_file.display(),
         "level controls listening (loopback only)"
     );
@@ -210,6 +251,7 @@ async fn spawn_level_controls(
         levels: matrix.levels.clone(),
         live,
         levels_file,
+        cameras,
     });
     let guard = dante_guard.clone();
     tokio::spawn(async move {
@@ -258,6 +300,7 @@ pub fn levels_body(levels: &Levels, snapshot: &HubState) -> LevelsBody {
         levels: levels.states(),
         outputs,
         pip: pip_state(levels),
+        cameras: Vec::new(),
     }
 }
 
@@ -265,7 +308,10 @@ async fn get_levels(State(state): State<ControlState>) -> Response {
     let snapshot = state.live.borrow().clone();
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(levels_body(&state.levels, &snapshot)),
+        Json(LevelsBody {
+            cameras: state.cameras.mics(&snapshot),
+            ..levels_body(&state.levels, &snapshot)
+        }),
     )
         .into_response()
 }
@@ -413,6 +459,81 @@ async fn post_pip(
         Err(e) => {
             tracing::warn!(error = %e, "alive pip change task failed");
             (StatusCode::INTERNAL_SERVER_ERROR, "pip change failed").into_response()
+        }
+    }
+}
+
+/// The cutter switches one cameraman's mic OFF (intercom#80): the TEXT `mute` command to the
+/// camera's current return address, [`cambox_mute::MUTE_REPEATS`] copies. 404 for an unknown
+/// camera, 503 while its address is unknown, 400 for a body other than `{}`, 502 when the send
+/// fails. Every use is logged at info with the peer, the camera and where it went.
+async fn post_cambox_mute(
+    State(state): State<ControlState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    Path(name): Path<String>,
+    body: Result<Json<PostMute>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let peer = peer.map_or_else(|| "unknown".to_string(), |ConnectInfo(a)| a.to_string());
+    if let Err(e) = body {
+        tracing::warn!(camera = %name, %peer, error = %e.body_text(), "cambox mute refused: bad body");
+        return (
+            StatusCode::BAD_REQUEST,
+            format!("mute '{name}': body must be {{}}: {}", e.body_text()),
+        )
+            .into_response();
+    }
+    let target = match state.cameras.target(&name) {
+        Ok(t) => t,
+        Err(MuteRefusal::Unknown) => {
+            tracing::warn!(camera = %name, %peer, "cambox mute refused: no such camera");
+            return (
+                StatusCode::NOT_FOUND,
+                format!("no camera '{name}' on this hub"),
+            )
+                .into_response();
+        }
+        Err(MuteRefusal::Unresolved) => {
+            tracing::warn!(camera = %name, %peer, "cambox mute refused: the camera's address is unknown");
+            return (
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("camera '{name}': its address is unknown (it never sent and its host does not resolve)"),
+            )
+                .into_response();
+        }
+    };
+    let id = cambox_mute::command_id();
+    match cambox_mute::send_mute(
+        &target,
+        id,
+        cambox_mute::MUTE_REPEATS,
+        cambox_mute::MUTE_GAP,
+    )
+    .await
+    {
+        Ok(sent) => {
+            tracing::info!(
+                camera = %target.name,
+                to = %target.addr,
+                stream = %target.stream,
+                id,
+                sent,
+                "cambox mic switched OFF by the cutter from {peer}"
+            );
+            Json(MuteAnswer {
+                camera: target.name,
+                stream: target.stream,
+                to: target.addr,
+                sent,
+            })
+            .into_response()
+        }
+        Err(e) => {
+            tracing::warn!(camera = %target.name, to = %target.addr, %peer, error = %e, "cambox mute: the send failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                format!("camera '{name}': the mute command could not be sent: {e}"),
+            )
+                .into_response()
         }
     }
 }

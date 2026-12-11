@@ -337,7 +337,7 @@ async fn main() -> Result<()> {
         rate_stats,
         outputs,
         senders,
-        return_addrs,
+        return_addrs: return_addrs.clone(),
         phones_ring,
         webrtc_state,
         local_audio,
@@ -377,6 +377,7 @@ async fn main() -> Result<()> {
             &dante_guard,
             live_rx.clone(),
             levels_file.clone(),
+            return_addrs.clone(),
             shutdown_signal(),
         )
         .await?;

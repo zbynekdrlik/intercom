@@ -697,6 +697,7 @@ async fn control(m: &Matrix) -> Control {
         levels: m.levels.clone(),
         live: rx,
         levels_file: file.clone(),
+        cameras: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -864,6 +865,7 @@ async fn a_failed_state_write_keeps_the_value_and_says_so() {
         levels: m.levels.clone(),
         live: rx,
         levels_file: dir.path().join("no/such/dir/levels.toml"),
+        cameras: Default::default(),
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -1012,6 +1014,7 @@ async fn a_taken_control_port_leaves_the_hub_running_without_sliders() {
         &DanteGuard::new(None, Vec::new()),
         live(&m),
         dir.path().join("levels.toml"),
+        Default::default(),
         std::future::pending(),
     )
     .await
@@ -1031,6 +1034,7 @@ async fn a_free_control_port_serves_the_sliders() {
         &DanteGuard::new(None, Vec::new()),
         live(&m),
         dir.path().join("levels.toml"),
+        Default::default(),
         std::future::pending(),
     )
     .await
@@ -1059,6 +1063,7 @@ async fn a_control_bind_the_dante_guard_refuses_still_stops_the_hub() {
         &guard,
         live(&m),
         dir.path().join("l.toml"),
+        Default::default(),
         std::future::pending(),
     )
     .await
