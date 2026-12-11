@@ -12,7 +12,9 @@
 //! `GET /api/version`, `GET /api/levels` (every slider + the trimmed outputs' meters),
 //! `PUT /api/levels/{name}` with `{"db": <f32>, "muted": <bool>}`, and the alive pip's switch
 //! (intercom#36): `GET /api/pip`, `POST /api/pip` with `{"enabled": <bool>}`, and the cutter's
-//! remote mic OFF (intercom#80): `POST /api/cambox/{name}/mute` with `{}` ([`crate::cambox_mute`]).
+//! remote mic OFF (intercom#80): `POST /api/cambox/{name}/mute` with `{}` ([`crate::cambox_mute`]),
+//! and the UI usage log (intercom#75): `POST /api/ui-usage` (the level page and the tray) and
+//! `GET /api/ui-usage/summary` ([`crate::ui_usage_http`]).
 //! A change takes effect on the next mix block (an atomic store) and is written to `levels_file`
 //! atomically off the async runtime.
 
@@ -41,6 +43,7 @@ use crate::matrix::Matrix;
 use crate::pip::PipState;
 use crate::return_addr::ReturnAddrs;
 use crate::state::HubState;
+use crate::ui_usage_http::UsageApi;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -137,7 +140,15 @@ pub struct PutAnswer {
 }
 
 pub fn control_router(state: ControlState) -> Router {
+    control_router_with_usage(state, None)
+}
+
+/// [`control_router`] plus the usage log's ingest and summary (intercom#75,
+/// [`crate::ui_usage_http`]), under the same loopback guard.
+pub fn control_router_with_usage(state: ControlState, usage: Option<UsageApi>) -> Router {
+    let usage_routes = usage.map_or_else(Router::new, crate::ui_usage_http::control_usage_router);
     crate::ui_assets::ui_routes(crate::ui_assets::PAGE_LEVELS)
+        .merge(usage_routes)
         .route("/favicon.svg", get(favicon))
         .route("/api/version", get(version))
         .route("/api/levels", get(get_levels))
@@ -198,21 +209,19 @@ pub async fn start_level_controls(
     live: watch::Receiver<Arc<HubState>>,
     levels_file: PathBuf,
     return_addrs: Arc<Mutex<ReturnAddrs>>,
+    usage: Option<UsageApi>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Option<SocketAddr>> {
     let addr = crate::levels::check_control_bind(&matrix.hub.control_bind)?;
     check_bind(dante_guard, "control_bind", addr)?;
     let cameras = Cameras::from_matrix(matrix, return_addrs);
-    match spawn_level_controls(
-        addr,
-        matrix,
-        dante_guard,
+    let state = ControlState {
+        levels: matrix.levels.clone(),
         live,
         levels_file,
         cameras,
-        shutdown,
-    )
-    .await
+    };
+    match spawn_level_controls(addr, dante_guard, state, usage, shutdown).await
     {
         Ok(()) => Ok(Some(addr)),
         Err(e) => {
@@ -230,11 +239,9 @@ pub async fn start_level_controls(
 /// running when the bind fails.
 async fn spawn_level_controls(
     addr: SocketAddr,
-    matrix: &Matrix,
     dante_guard: &Arc<DanteGuard>,
-    live: watch::Receiver<Arc<HubState>>,
-    levels_file: PathBuf,
-    cameras: Cameras,
+    state: ControlState,
+    usage: Option<UsageApi>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
@@ -242,17 +249,13 @@ async fn spawn_level_controls(
         .with_context(|| format!("bind the level controls {addr}"))?;
     tracing::info!(
         %addr,
-        sliders = matrix.levels.len(),
-        cameras = cameras.legs().len(),
-        levels_file = %levels_file.display(),
+        sliders = state.levels.len(),
+        cameras = state.cameras.legs().len(),
+        levels_file = %state.levels_file.display(),
+        usage_log = usage.is_some(),
         "level controls listening (loopback only)"
     );
-    let router = control_router(ControlState {
-        levels: matrix.levels.clone(),
-        live,
-        levels_file,
-        cameras,
-    });
+    let router = control_router_with_usage(state, usage);
     let guard = dante_guard.clone();
     tokio::spawn(async move {
         if let Err(e) = crate::http_serve::serve(listener, router, guard, shutdown).await {
