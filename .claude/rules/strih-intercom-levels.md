@@ -1,6 +1,8 @@
 ---
 paths:
   - "hub/src/levels.rs"
+  - "hub/src/headset_proof.rs"
+  - "hub/tests/headset_proof_53.rs"
   - "hub/src/config_api.rs"
   - "hub/src/levels_http.rs"
   - "hub/src/engine.rs"
@@ -127,6 +129,72 @@ comment 7038129667.
   it off within ~1 s, the hub journal has the line above, the camera's journal `microphone MUTED
   remotely by the cutter`, its status `mute_reason` `cutter`; one press of his button unmutes. An
   older cambox ignores the packet (`hub.rejected_packets.not_audio` + 1 per copy).
+- **The headset proof (intercom#53, design issue 53 comment 7627821497, camera-box's binding points
+  7624945129; `hub/src/headset_proof.rs`).** Owner 29.11.2026: the system must SHOW per camera
+  whether the headset really plays (cam5 played nothing while the hub sent at full rate).
+  - **Intake.** Each `intercom-cambox` sends a VBAN TEXT report once a second on its mic stream
+    name (`intercom_vban::HeadsetReport`, `.claude/rules/cambox-service.md`). The VBAN receive task
+    gives EVERY datagram to `Proofs::take_text` first (`main.rs`, before `classify_packet`, which
+    would count a TEXT packet as a decode reject). Taken only from the camera's current return
+    address IP (`ReturnAddrs::current(slot)`: learned, else the TOML host; an IPv4-mapped source
+    counts as its IPv4) with the stream of that cambox's `in_stream` and a body that parses; else
+    `rejected` + ONE warn per new refused source (`headset report for camN from <ip> refused`).
+    Locks: the return-address table's lock for the copy, then the proofs' own, nothing logged
+    under either.
+  - **State** (`ProofWatch`, pure; `spawn_headset_proof` ticks it on every snapshot the block loop
+    publishes, i.e. once a second, with that camera's `out_level_dbfs`): `no_proof` grey (never
+    reported since the hub started: an in-program camera, cam1/2/4/6 today; NEVER red, never on
+    `/api/status`, never an alarm: camera-box point 2), `ok` green, `silent_while_fed` red (more
+    than `RED_SILENT_S` 15 NEW reports in a row saying written <= -90 dBFS or nothing written,
+    each while our mix for it was > -50 dBFS within the last 12 s; a played second resets it; 15 >
+    the pip's 10 s, so an idle box hearing only the pip never gets there), `reports_stopped` red
+    (no report for 5 s after it had reported), `gone` grey (no report for 10 min: switched off
+    after the event; the alarm fired when it stopped). Into red = one WARN `headset proof: camN RED
+    (<state>): <problem>`, out of it one info. Known limit: the written peak includes the box's
+    sidetone (only while unmuted), so a talking cameraman reads "plays" even if the hub's return
+    is dead; and the 29.11 analog faults (jack, plug) stay invisible to a digital report.
+  - **Shown:** `GET /api/levels` `cameras[].headset` = `{state, color, reported, played_db,
+    received_db, box_path, muted, starved, card_running, silent_while_fed_s, age_ms, reports,
+    rejected, tone}` (`Cameras::mics`, the same `Proofs` via `Cameras::with_proofs`);
+    `/api/status` (`StatusBoard::with_headset` -> `status::apply_headset`): a red camera's link
+    `warn` + the `headset ...` problem, a reporting camera's detail ` · headset <state>`, a grey
+    `no_proof` one untouched. `/api/state` is unchanged. `scripts/event_watch.py` reads
+    `/api/status` too and exits when a link gains a `headset` problem.
+  - **The test tone (camera-box point 3).** `POST /api/cambox/{name}/tone` with exactly `{}` (same
+    guard as the mic-off; 200 `{camera, seconds}`, 404, 409 while a tone plays, 400; logged at
+    info `headset test tone into camN's headset only, from <peer>`). `TestTone` (an `Arc<AtomicU64>`
+    inside `Levels`, like the pip switch: `(id + 1) << 32 | blocks left`) is set by the route and
+    read by `Engine::mix_tick` once per block (one relaxed load when idle, a CAS per tone block, no
+    lock, no allocation, nothing logged on hub-mix); the 660 Hz -20 dBFS 2 s wave (20 ms fades,
+    `ToneWave`, built in `Engine::new`) is added to THAT camera's output planes only, after the
+    trims (pinned: every other output bit-identical). Never into a program, the cutters, a phone
+    or another camera; nothing starts it but this POST (verify-strih only reads `tone`). Result
+    `tone.result`: `playing` (until 2 s + 2.5 s), `heard` (a report arriving 0.3 s .. 4.5 s after
+    the start said written >= -40 dBFS), `not_heard`, `no_report`.
+  - **Page:** a camera strip's mic block gains `data-role="headset"` (`data-camera`, `data-color`
+    green / red / grey, a 3 px top border in that colour), the state text (`headset-state`: "Slúchadlá
+    hrajú" / "Slúchadlá TICHO!" / "Slúchadlá nehlásia!" / "Kamera nehlási" / "Slúchadlá bez
+    dôkazu"), the "Test slúchadiel" button (`headset-test`, its #75 usage name `camN:headset-test`;
+    disabled 5 s after a start) and the last result (`headset-tone`, hidden while empty). Status
+    line after a start: `<label>: testovací tón v slúchadlách (2 s)`; a 409 shows the hub's text.
+  - **Tests:** `hub/tests/headset_proof_53.rs` (the state machine: grey forever without reports,
+    the pip-only idle box never red, red after 16 silent fed seconds and back, a silent mix not red,
+    only new reports count, stopped -> red -> gone; the intake's source / body / stream checks; the
+    tick from the snapshot + `/api/status`; the tone slot, the tone only in its leg (bit-identical
+    elsewhere), the tone result; the routes; the `main.rs` wiring), `intercom-vban` `headset.rs`,
+    `cambox` `report.rs` + `tests/hub_report_53.rs`, `ui/tests/headset_53.rs` (host) +
+    `headset_dom_53.rs` (wasm), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera
+    box's headset report ..." (the stand-in box at 127.0.0.85 reports: green, silent-while-fed red
+    after ~16 s with the pip feeding it, `/api/status` warn, green again, the tone peak > 3000 in
+    the packets it gets, `heard`, 200 then 409).
+  - **Live check after the hub AND cambox installs (camera-box installs both; the hub first, an
+    older hub counts the reports in `decode_rejects`):** `curl -s http://127.0.0.1:8791/api/levels |
+    jq '.cameras[] | {name, h: .headset.state, db: .headset.played_db}'` on strih-snv: a service
+    camera `ok` with a `played_db`, the in-program ones `no_proof`; the level page's strip green;
+    "Test slúchadiel" on a service camera: the cameraman hears 2 s of a 660 Hz tone, the strip says
+    "Test: tón prešiel"; `curl -s http://127.0.0.1:8790/api/status | jq '.links[] |
+    select(.id|startswith("cam")) | {id, health, detail}'` shows ` · headset ok`; the hub journal
+    has no `headset report ... refused` line.
 - **The usage log (intercom#75):** the control listener also takes `POST /api/ui-usage` (the level
   page and the tray menu) and serves `GET /api/ui-usage/summary`, under the same guard
   (`levels_http::control_router_with_usage`; `control_router` = without it, for the older tests).

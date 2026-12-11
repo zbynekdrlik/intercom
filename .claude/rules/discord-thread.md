@@ -63,7 +63,9 @@ paths:
   - `python3 scripts/event_watch.py` runs in the background: it polls both hubs' public
     `/api/state` every 30 s and EXITS on an anomaly (a hub stops answering, `lost_ticks`, an
     underrun/overrun burst, the WebRTC relay not
-    `allocated` or its failures growing, a phone's ICE failed); then look at that box at once
+    `allocated` or its failures growing, a phone's ICE failed, and since intercom#53 a camera link
+    on `/api/status` gaining a `headset ...` problem: a cameraman's headset proven silent while
+    fed, or its box's reports stopped); then look at that box at once
     (MCP read-only, journal), fix what is ours (a hub restart is the work, `approval-scope.md`),
     tell camera-box / dstack what is theirs, say in the thread what happened if a cameraman is hit,
     and start the watcher again. Its fetch sets its own User-Agent: Cloudflare 403s urllib's.
