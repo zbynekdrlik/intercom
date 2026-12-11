@@ -72,7 +72,8 @@ module.exports = defineConfig({
     // The cutter's level page on the notebook (intercom#34): a desktop Chromium on the real hub.
     {
       name: "levels",
-      testMatch: /levels\.spec\.js$/,
+      // intercom#75: the usage log runs on the same hub (both its listeners' pages).
+      testMatch: /(levels|ui-usage)\.spec\.js$/,
       use: {
         ...devices["Desktop Chrome"],
         baseURL: levelsEnv.CONTROL_URL,
