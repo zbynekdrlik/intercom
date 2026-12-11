@@ -586,7 +586,9 @@ mod tests {
     fn the_text_decode_refuses_what_is_not_a_command_80() {
         let good = VbanText::encode("cam1", 7, "mute");
         // An audio packet.
-        let audio = VbanHeader::new("cam1", 48000, 2, VbanCodec::Pcm16).unwrap().encode(256);
+        let audio = VbanHeader::new("cam1", 48000, 2, VbanCodec::Pcm16)
+            .unwrap()
+            .encode(256);
         assert!(VbanText::decode(&audio).is_err());
         // Too short, wrong magic, the serial protocol, a non-UTF-8 format.
         assert!(VbanText::decode(&good[..20]).is_err());
