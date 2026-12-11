@@ -221,8 +221,7 @@ pub async fn start_level_controls(
         levels_file,
         cameras,
     };
-    match spawn_level_controls(addr, dante_guard, state, usage, shutdown).await
-    {
+    match spawn_level_controls(addr, dante_guard, state, usage, shutdown).await {
         Ok(()) => Ok(Some(addr)),
         Err(e) => {
             tracing::error!(

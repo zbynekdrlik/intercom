@@ -529,6 +529,22 @@ async fn each_listener_takes_only_its_own_pages_and_shapes() {
     );
     let ph = body(&[ev(now, "phone", "mic-toggle", UsageKind::Click)]);
     assert_eq!(post(&h.control, "application/json", ph).await.0, 400);
+    // The tray's menu click, exactly as intercom-tray's `usage_body` writes it.
+    let tray = format!(
+        r#"{{"events":[{{"control":"exit","kind":"click","page":"tray","ts_ms":{now}}}]}}"#
+    );
+    assert_eq!(
+        post(&h.phone, "application/json", tray.clone().into_bytes())
+            .await
+            .0,
+        400
+    );
+    assert_eq!(
+        post(&h.control, "application/json", tray.into_bytes())
+            .await
+            .0,
+        204
+    );
     assert_eq!(
         post(&h.phone, "application/json", b"{}".to_vec()).await.0,
         400
@@ -537,8 +553,18 @@ async fn each_listener_takes_only_its_own_pages_and_shapes() {
     assert_eq!(post(&h.phone, "application/json", big).await.0, 413);
     // The summary is the control listener's only.
     assert_eq!(summary(&h.phone, "").await.0, 404);
-    // Nothing of the refused batches was stored.
-    assert_eq!(h.store.summary(1).events, 0);
+    // Only the tray's click was stored.
+    let store = h.store.clone();
+    tokio::task::spawn_blocking(move || {
+        wait_for("the tray click", || store.summary(1).events == 1)
+    })
+    .await
+    .unwrap();
+    let s = h.store.summary(1);
+    assert_eq!(
+        (s.rows[0].page.as_str(), s.rows[0].control.as_str()),
+        ("tray", "exit")
+    );
 }
 
 #[tokio::test]
