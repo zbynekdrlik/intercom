@@ -11,6 +11,9 @@
 
 use anyhow::{anyhow, Result};
 
+pub mod headset;
+pub use headset::{BoxPath, HeadsetReport, HEADSET_FLOOR_DBFS, HEADSET_REPORT_TAG};
+
 /// VBAN magic header bytes
 pub const VBAN_MAGIC: &[u8; 4] = b"VBAN";
 
