@@ -458,3 +458,97 @@ test("the cutter switches an open camera mic off and the camera box gets the mut
   }
   expect(consoleSeen).toEqual([]);
 });
+
+// intercom#53 (owner 29.11.2026: the system must SHOW per camera whether the headset really plays).
+// The stand-in box at 127.0.0.85 sends the hub its once-a-second headset report (a VBAN TEXT
+// `hs1 ...` on its stream name, as intercom-cambox does): the strip turns green; reports of silence
+// while the hub feeds it (the alive pip every 10 s) turn it red for more than 15 s, and the hub's
+// /api/status warns that camera's link; a played second makes it green again. "Test slúchadiel"
+// plays the test tone into THIS camera's return only (read from the packets the box gets) and the
+// result follows the box's reports.
+function headsetReport(written) {
+  const body = Buffer.from(`hs1 w=${written} r=-30.0 p=ok m=1 st=0 c=1`, "ascii");
+  const h = Buffer.alloc(28);
+  h.write("VBAN", 0, "ascii");
+  h[4] = 0x40; // TEXT
+  h[7] = 0x10; // UTF-8
+  h.write("cam5", 8, "ascii");
+  return Buffer.concat([h, body]);
+}
+
+/** The peak sample of a cam5 return audio packet (PCM16 after the 28-byte header), or null. */
+function returnPeak(msg) {
+  if (msg.length <= 28 || msg.toString("ascii", 0, 4) !== "VBAN" || (msg[4] & 0xe0) !== 0) return null;
+  if (msg.toString("ascii", 8, 24).replace(/\0+$/, "") !== "cam5") return null;
+  let peak = 0;
+  for (let i = 28; i + 1 < msg.length; i += 2) peak = Math.max(peak, Math.abs(msg.readInt16LE(i)));
+  return peak;
+}
+
+test("a camera box's headset report shows green, red when silent while fed, and the test tone reaches that headset", async ({ page, request }) => {
+  test.setTimeout(90000);
+  const consoleSeen = watchConsole(page);
+  const box = dgram.createSocket("udp4");
+  let peaks = [];
+  box.on("message", (msg) => {
+    const p = returnPeak(msg);
+    if (p !== null) peaks.push(p);
+  });
+  await new Promise((resolve, reject) => {
+    box.once("error", reject);
+    box.bind(6980, CAM5_BOX, resolve);
+  });
+  let written = "-20.0";
+  const timer = setInterval(() => box.send(headsetReport(written), env.VBAN_PORT, "127.0.0.1"), 1000);
+  try {
+    await page.goto("/");
+    const headset = strip(page, "cam5").locator('[data-role="headset"]');
+    const state = headset.locator('[data-role="headset-state"]');
+    // Only the camera-box strip has a headset proof.
+    await expect(page.locator('[data-role="headset"]')).toHaveCount(1);
+    await expect(headset).toHaveAttribute("data-color", "green", { timeout: 10000 });
+    await expect(state).toHaveText("Slúchadlá hrajú");
+    const cam5 = async () =>
+      (await (await request.get("/api/levels")).json()).cameras.find((c) => c.name === "cam5").headset;
+    expect((await cam5()).played_db).toBe(-20);
+
+    // The box writes silence while the hub feeds it the pip: red after more than 15 s.
+    written = "-120.0";
+    await expect(headset).toHaveAttribute("data-color", "red", { timeout: 40000 });
+    await expect(state).toHaveText("Slúchadlá TICHO!");
+    expect((await cam5()).state).toBe("silent_while_fed");
+    const status = await (await request.get(`http://127.0.0.1:${env.HTTP_PORT}/api/status`)).json();
+    const link = status.links.find((l) => l.id === "cam5");
+    expect(link.health).toBe("warn");
+    expect(link.problems.some((p) => p.startsWith("headset silent while fed"))).toBe(true);
+
+    // It plays again: green at the next report.
+    written = "-20.0";
+    await expect(headset).toHaveAttribute("data-color", "green", { timeout: 10000 });
+
+    // The test tone: into cam5's return only, -20 dBFS (~3277), far above the -30 dBFS pip (~1036).
+    peaks = [];
+    const test_ = headset.locator('[data-role="headset-test"]');
+    await expect(test_).toHaveText("Test slúchadiel");
+    await test_.click();
+    await expect(page.locator('[data-role="status"]')).toHaveText(
+      "Kamera 5: testovací tón v slúchadlách (2 s)",
+    );
+    await expect(test_).toBeDisabled();
+    await expect.poll(() => Math.max(0, ...peaks), { timeout: 5000 }).toBeGreaterThan(3000);
+    await expect(headset.locator('[data-role="headset-tone"]')).toHaveText("Test: tón prešiel", {
+      timeout: 15000,
+    });
+    expect((await cam5()).tone.result).toBe("heard");
+    await expect(test_).toBeEnabled({ timeout: 10000 });
+    // A second tone while one plays is refused by the hub (409); none plays now, so this one starts.
+    const r = await request.post("/api/cambox/cam5/tone", { data: {} });
+    expect(r.status()).toBe(200);
+    const busy = await request.post("/api/cambox/cam5/tone", { data: {} });
+    expect(busy.status()).toBe(409);
+  } finally {
+    clearInterval(timer);
+    box.close();
+  }
+  expect(consoleSeen).toEqual([]);
+});

@@ -44,6 +44,7 @@ async fn only_camera_strips_have_the_switch_and_it_follows_the_mic() {
     mixer.cameras.set(vec![CameraMic {
         name: "cam3".into(),
         mic_live: false,
+        headset: None,
     }]);
     let levels = [
         level("foh", "FOH", &["prog:1", "prog:2"]),
@@ -86,6 +87,7 @@ async fn only_camera_strips_have_the_switch_and_it_follows_the_mic() {
     mixer.cameras.set(vec![CameraMic {
         name: "cam3".into(),
         mic_live: true,
+        headset: None,
     }]);
     settle().await;
     assert_eq!(mic.get_attribute("data-live").as_deref(), Some("true"));
@@ -104,12 +106,14 @@ async fn only_camera_strips_have_the_switch_and_it_follows_the_mic() {
     mixer.show_cameras(vec![CameraMic {
         name: "cam3".into(),
         mic_live: true,
+        headset: None,
     }]);
     settle().await;
     assert!(button.disabled(), "the hub still counts its last packets");
     mixer.show_cameras(vec![CameraMic {
         name: "cam3".into(),
         mic_live: false,
+        headset: None,
     }]);
     settle().await;
     assert!(mixer.mic_busy.get_untracked().is_empty());

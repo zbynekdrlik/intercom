@@ -168,6 +168,42 @@ h1 { font-size: 1.4rem; margin: 0; }
   cursor: default;
 }
 
+/* The headset proof (intercom#53): green = the box plays, red = silent while fed or no reports,
+   grey = no proof (an in-program camera; never an alarm). */
+.strip-headset {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding-top: 3px;
+  border-top: 3px solid var(--line);
+}
+.strip-headset[data-color="green"] { border-top-color: var(--good); }
+.strip-headset[data-color="red"] { border-top-color: var(--bad); }
+.strip-headset-state, .strip-headset-tone {
+  font-size: 0.62rem;
+  line-height: 1.1;
+  text-align: center;
+  color: var(--muted);
+}
+.strip-headset[data-color="green"] .strip-headset-state { color: var(--good); font-weight: 700; }
+.strip-headset[data-color="red"] .strip-headset-state { color: var(--bad); font-weight: 700; }
+.strip-headset-tone:empty { display: none; }
+.strip-headset-test {
+  width: 100%;
+  padding: 4px 2px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #1f242c;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.62rem;
+  line-height: 1.1;
+  cursor: pointer;
+}
+.strip-headset-test:disabled { color: var(--muted); cursor: default; }
+
 /* The master trims the whole output: set apart from the source strips. */
 .strip.is-master { margin-left: 8px; border: 2px solid var(--accent); }
 .strip.is-master .strip-label { color: var(--accent); }

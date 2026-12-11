@@ -27,6 +27,10 @@ use crate::logic::{
     Status, StripState, MIC_OFF_HOLD_MS, MIC_OFF_LABEL, MUTE_BODY, PIP_PATH, POLL_MS,
     SEND_THROTTLE_MS,
 };
+use crate::logic::{
+    headset_color, headset_of, headset_text, tone_path, tone_text, HEADSET_TEST_LABEL, TONE_BODY,
+    TONE_HOLD_MS,
+};
 use crate::net;
 
 /// One strip's live state: the send bookkeeping and the signals its view shows.
@@ -151,6 +155,8 @@ pub struct Mixer {
     pub cameras: RwSignal<Vec<CameraMic>>,
     /// Cameras whose mic-off is in flight or just landed (the button stays disabled).
     pub mic_busy: RwSignal<Vec<String>>,
+    /// Cameras whose headset test tone is in flight or playing (intercom#53).
+    pub tone_busy: RwSignal<Vec<String>>,
 }
 
 impl Mixer {
@@ -165,7 +171,40 @@ impl Mixer {
             pip_seq: StoredValue::new(0),
             cameras: RwSignal::new(Vec::new()),
             mic_busy: RwSignal::new(Vec::new()),
+            tone_busy: RwSignal::new(Vec::new()),
         }
+    }
+
+    /// Play the test tone into `camera`'s headset (intercom#53): POST the tone route; the status
+    /// line says it started (or why not), the strip shows the result once the reports come in.
+    /// The button waits [`TONE_HOLD_MS`] after a start, at once after a refusal.
+    pub fn test_headset(self, camera: String, label: String) {
+        if self.tone_busy.with(|b| b.iter().any(|n| n == &camera)) {
+            return;
+        }
+        self.tone_busy.update(|b| b.push(camera.clone()));
+        spawn_local(async move {
+            let ok = match net::post_json(&tone_path(&camera), TONE_BODY).await {
+                Ok(a) if a.ok => {
+                    self.status.set(Status::tone_started(&label));
+                    true
+                }
+                Ok(a) => {
+                    self.status.set(Status::refused(&a.text));
+                    false
+                }
+                Err(()) => {
+                    self.status.set(Status::send_failed());
+                    false
+                }
+            };
+            let release = move || self.tone_busy.update(|b| b.retain(|n| n != &camera));
+            if ok {
+                set_timeout(release, Duration::from_millis(u64::from(TONE_HOLD_MS)));
+            } else {
+                release();
+            }
+        });
     }
 
     /// The hub's cameras from a poll; a camera whose mic shows off is no longer busy.
@@ -479,6 +518,13 @@ pub struct MicSwitch {
     pub live: Signal<bool>,
     pub enabled: Signal<bool>,
     pub on_off: Callback<()>,
+    /// The headset proof (intercom#53): `green` / `red` / `grey`, its text, the last test's result.
+    pub headset_color: Signal<&'static str>,
+    pub headset_text: Signal<&'static str>,
+    pub tone_text: Signal<&'static str>,
+    /// The test button may be pressed (no tone of this camera in flight).
+    pub test_enabled: Signal<bool>,
+    pub on_test: Callback<()>,
 }
 
 /// The mic's state and the "Vypnúť mikrofón" button under a camera's strip.
@@ -489,7 +535,13 @@ pub fn MicView(mic: MicSwitch) -> impl IntoView {
         live,
         enabled,
         on_off,
+        headset_color,
+        headset_text,
+        tone_text,
+        test_enabled,
+        on_test,
     } = mic;
+    let headset_camera = camera.clone();
     view! {
         <div
             class="strip-mic"
@@ -510,6 +562,28 @@ pub fn MicView(mic: MicSwitch) -> impl IntoView {
             >
                 {MIC_OFF_LABEL}
             </button>
+            <div
+                class="strip-headset"
+                data-role="headset"
+                data-camera=headset_camera
+                data-color=move || headset_color.get()
+            >
+                <div class="strip-headset-state" data-role="headset-state">
+                    {move || headset_text.get()}
+                </div>
+                <button
+                    class="strip-headset-test"
+                    data-role="headset-test"
+                    type="button"
+                    disabled=move || !test_enabled.get()
+                    on:click=move |_| on_test.run(())
+                >
+                    {HEADSET_TEST_LABEL}
+                </button>
+                <div class="strip-headset-tone" data-role="headset-tone">
+                    {move || tone_text.get()}
+                </div>
+            </div>
         </div>
     }
 }
@@ -584,11 +658,32 @@ pub fn LevelsBoard(mixer: Mixer, version: String) -> impl IntoView {
         let camera = mixer.cameras.with_untracked(|c| camera_of(level, c))?;
         let label = level.label.clone();
         let (c1, c2, c3) = (camera.clone(), camera.clone(), camera.clone());
+        let (c4, c5, c6, c7, c8) = (
+            camera.clone(),
+            camera.clone(),
+            camera.clone(),
+            camera.clone(),
+            camera.clone(),
+        );
+        let test_label = label.clone();
         Some(MicSwitch {
             camera,
             live: Signal::derive(move || mixer.cameras.with(|c| mic_is_live(c, &c1))),
             enabled: Signal::derive(move || mixer.mic_can_switch_off(&c2)),
             on_off: Callback::new(move |()| mixer.mic_off(c3.clone(), label.clone())),
+            headset_color: Signal::derive(move || {
+                mixer.cameras.with(|c| headset_color(headset_of(c, &c4)))
+            }),
+            headset_text: Signal::derive(move || {
+                mixer.cameras.with(|c| headset_text(headset_of(c, &c5)))
+            }),
+            tone_text: Signal::derive(move || {
+                mixer.cameras.with(|c| tone_text(headset_of(c, &c6)))
+            }),
+            test_enabled: Signal::derive(move || {
+                !mixer.tone_busy.with(|b| b.iter().any(|n| n == &c7))
+            }),
+            on_test: Callback::new(move |()| mixer.test_headset(c8.clone(), test_label.clone())),
         })
     };
     view! {

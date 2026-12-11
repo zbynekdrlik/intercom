@@ -81,6 +81,7 @@ async fn every_control_of_the_level_page_has_a_name() {
     mixer.cameras.set(vec![CameraMic {
         name: "cam3".into(),
         mic_live: true,
+        headset: None,
     }]);
     mixer.pip.set(Some(Pip {
         enabled: true,
@@ -110,6 +111,7 @@ async fn every_control_of_the_level_page_has_a_name() {
         "cam3:slider",
         "cam3:mute",
         "cam3:mic-off",
+        "cam3:headset-test",
         "master:slider",
         "master:mute",
         "pip",
