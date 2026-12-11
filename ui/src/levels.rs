@@ -7,6 +7,10 @@
 //! output meter live and picks up a change made from another window (never while that strip is
 //! being moved). The page never writes to the console: every failure is the status line.
 //!
+//! A camera's strip (its only source is a cambox, intercom#80) also shows whether the cameraman's
+//! mic is open and a "Vypnúť mikrofón" button, enabled only while it is: a click POSTs
+//! `/api/cambox/<camera>/mute` and the hub mutes the box. Off only; he unmutes with his button.
+//!
 //! The fader is a horizontal range turned -90deg inside an upright 40x260 box (`levels.css`).
 //! NEVER `writing-mode: vertical-lr` or `appearance: slider-vertical`: the tray's WebKitGTK window
 //! draws the first as a tiny horizontal slider, Chromium warns about the second (intercom#38/#39).
@@ -17,9 +21,11 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::logic::{
-    js_num, level_path, meter_view, mute_text, parse_levels, parse_pip, parse_put_answer, pip_body,
-    pip_label, pip_state_text, put_body, status_after_poll, strip_db_text, Level, LevelsBody,
-    MeterView, Pip, SendOutcome, Status, StripState, PIP_PATH, POLL_MS, SEND_THROTTLE_MS,
+    camera_of, js_num, level_path, meter_view, mic_is_live, mic_state_text, mute_path, mute_text,
+    parse_levels, parse_pip, parse_put_answer, pip_body, pip_label, pip_state_text, put_body,
+    status_after_poll, strip_db_text, CameraMic, Level, LevelsBody, MeterView, Pip, SendOutcome,
+    Status, StripState, MIC_OFF_HOLD_MS, MIC_OFF_LABEL, MUTE_BODY, PIP_PATH, POLL_MS,
+    SEND_THROTTLE_MS,
 };
 use crate::net;
 
@@ -141,6 +147,10 @@ pub struct Mixer {
     /// Bumped when a switch change starts and when its answer lands: a poll whose request went
     /// out before either may carry the old value and is dropped for the pip.
     pub pip_seq: StoredValue<u64>,
+    /// Each camera's mic from the hub (intercom#80).
+    pub cameras: RwSignal<Vec<CameraMic>>,
+    /// Cameras whose mic-off is in flight or just landed (the button stays disabled).
+    pub mic_busy: RwSignal<Vec<String>>,
 }
 
 impl Mixer {
@@ -153,7 +163,47 @@ impl Mixer {
             pip: RwSignal::new(None),
             pip_busy: RwSignal::new(false),
             pip_seq: StoredValue::new(0),
+            cameras: RwSignal::new(Vec::new()),
+            mic_busy: RwSignal::new(Vec::new()),
         }
+    }
+
+    /// Whether `camera`'s mic is open and no switch-off is under way: the button's enabled state.
+    pub fn mic_can_switch_off(self, camera: &str) -> bool {
+        self.cameras.with(|c| mic_is_live(c, camera))
+            && !self.mic_busy.with(|b| b.iter().any(|n| n == camera))
+    }
+
+    /// Switch `camera`'s mic off (intercom#80): POST the mute route, the status line says how it
+    /// went. The button stays disabled for [`MIC_OFF_HOLD_MS`] after a success, while the hub
+    /// still counts the stream's last packets.
+    pub fn mic_off(self, camera: String, label: String) {
+        if !self.mic_can_switch_off(&camera) {
+            return;
+        }
+        self.mic_busy.update(|b| b.push(camera.clone()));
+        spawn_local(async move {
+            let ok = match net::post_json(&mute_path(&camera), MUTE_BODY).await {
+                Ok(a) if a.ok => {
+                    self.status.set(Status::mic_off(&label));
+                    true
+                }
+                Ok(a) => {
+                    self.status.set(Status::refused(&a.text));
+                    false
+                }
+                Err(()) => {
+                    self.status.set(Status::send_failed());
+                    false
+                }
+            };
+            let release = move || self.mic_busy.update(|b| b.retain(|n| n != &camera));
+            if ok {
+                set_timeout(release, Duration::from_millis(u64::from(MIC_OFF_HOLD_MS)));
+            } else {
+                release();
+            }
+        });
     }
 
     /// The pip change counter a poll notes before its request (see [`Mixer::show_pip`]).
@@ -284,6 +334,8 @@ impl Mixer {
                         .iter()
                         .map(|l| (l.clone(), StripHandle::new(l)))
                         .collect();
+                    // Before the strips: a strip takes its mic switch when it is built.
+                    self.cameras.set(body.cameras.clone());
                     self.strips.set(strips);
                     self.show_meter(&body);
                     self.show_pip(&body, mark);
@@ -321,6 +373,7 @@ impl Mixer {
                         }
                     }
                 }
+                self.cameras.set(body.cameras.clone());
                 self.show_meter(&body);
                 self.show_pip(&body, mark);
                 if let Some(s) = status_after_poll(self.status.get_untracked().state) {
@@ -353,6 +406,9 @@ pub fn StripView(
     level: Level,
     handle: StripHandle,
     on_event: Callback<StripEvent>,
+    /// The camera's mic switch (intercom#80), on a camera's strip only.
+    #[prop(default = None)]
+    mic: Option<MicSwitch>,
 ) -> impl IntoView {
     let h = handle;
     let master = level.is_master();
@@ -402,6 +458,50 @@ pub fn StripView(
                 on:click=move |_| on_event.run(StripEvent::Mute)
             >
                 {move || mute_text(h.muted.get())}
+            </button>
+            {mic.map(|m| view! { <MicView mic=m /> })}
+        </div>
+    }
+}
+
+/// A camera strip's mic switch (intercom#80): the camera, whether its mic is open, whether the
+/// button may be pressed, and what a click does.
+#[derive(Clone)]
+pub struct MicSwitch {
+    pub camera: String,
+    pub live: Signal<bool>,
+    pub enabled: Signal<bool>,
+    pub on_off: Callback<()>,
+}
+
+/// The mic's state and the "Vypnúť mikrofón" button under a camera's strip.
+#[component]
+pub fn MicView(mic: MicSwitch) -> impl IntoView {
+    let MicSwitch {
+        camera,
+        live,
+        enabled,
+        on_off,
+    } = mic;
+    view! {
+        <div
+            class="strip-mic"
+            class:is-live=move || live.get()
+            data-role="mic"
+            data-camera=camera
+            data-live=move || live.get().to_string()
+        >
+            <div class="strip-mic-state" data-role="mic-state">
+                {move || mic_state_text(live.get())}
+            </div>
+            <button
+                class="strip-mic-off"
+                data-role="mic-off"
+                type="button"
+                disabled=move || !enabled.get()
+                on:click=move |_| on_off.run(())
+            >
+                {MIC_OFF_LABEL}
             </button>
         </div>
     }
@@ -471,6 +571,19 @@ pub fn LevelsPage(version: String) -> impl IntoView {
 #[component]
 pub fn LevelsBoard(mixer: Mixer, version: String) -> impl IntoView {
     let on_event = move |h: StripHandle| Callback::new(move |ev: StripEvent| mixer.on_event(h, ev));
+    // Untracked: which strip is a camera's is fixed when the strips are built (the hub's cameras
+    // never change while it runs); a tracked read would rebuild every strip on each 1 s poll.
+    let mic = move |level: &Level| {
+        let camera = mixer.cameras.with_untracked(|c| camera_of(level, c))?;
+        let label = level.label.clone();
+        let (c1, c2, c3) = (camera.clone(), camera.clone(), camera.clone());
+        Some(MicSwitch {
+            camera,
+            live: Signal::derive(move || mixer.cameras.with(|c| mic_is_live(c, &c1))),
+            enabled: Signal::derive(move || mixer.mic_can_switch_off(&c2)),
+            on_off: Callback::new(move |()| mixer.mic_off(c3.clone(), label.clone())),
+        })
+    };
     view! {
         <header class="top">
             <h1>"Hlasitosti v slúchadlách"</h1>
@@ -496,7 +609,8 @@ pub fn LevelsBoard(mixer: Mixer, version: String) -> impl IntoView {
                         .get()
                         .into_iter()
                         .map(|(level, h)| {
-                            view! { <StripView level=level handle=h on_event=on_event(h) /> }
+                            let mic = mic(&level);
+                            view! { <StripView level=level handle=h on_event=on_event(h) mic=mic /> }
                         })
                         .collect_view()
                 }}
