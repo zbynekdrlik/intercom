@@ -22,8 +22,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::ui_usage::{
-    local_day, month_file_last_day, month_file_name, oldest_kept_day, Added, Aggregate, Summary,
-    UsageBatch, UsageEvent,
+    local_day, month_file_last_day, month_file_name, oldest_kept_day, retention_due, Added,
+    Aggregate, Summary, UsageBatch, UsageEvent,
 };
 
 /// Batches waiting for the thread at most (a full queue refuses the next one with 503).
@@ -158,10 +158,10 @@ fn run(dir: &Path, rx: &Receiver<UsageBatch>, shared: &Shared) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let today = local_day(now_ms()).unwrap_or(pruned_on);
-        if today != pruned_on {
+        if let Some(oldest) = retention_due(today, pruned_on) {
             pruned_on = today;
-            shared.aggregate().prune(oldest_kept_day(today));
-            delete_old_files(dir, oldest_kept_day(today));
+            shared.aggregate().prune(oldest);
+            delete_old_files(dir, oldest);
         }
         if let Some(batch) = batch {
             record(&batch, shared, &mut writer);

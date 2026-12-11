@@ -411,11 +411,7 @@ async fn main() -> Result<()> {
         router(state)
             .merge(phone_router(PhoneApi::new(phone_leg)))
             .merge(intercom_hub::config_api::config_router(config_api))
-            .merge(usage.map_or_else(axum::Router::new, |u| {
-                intercom_hub::ui_usage_http::ingest_router(
-                    intercom_hub::ui_usage_http::UsageApi::phone(u),
-                )
-            })),
+            .merge(intercom_hub::ui_usage_http::phone_ingest(usage)),
         dante_guard,
         shutdown_signal(),
     )

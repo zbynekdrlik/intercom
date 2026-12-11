@@ -50,6 +50,13 @@ fn names(root: &Element) -> Vec<String> {
     let mut out = Vec::new();
     for i in 0..all.length() {
         let el: Element = all.item(i).unwrap().unchecked_into();
+        // Its OWN hook: a control without one would otherwise borrow its container's name
+        // (a strip's, a sheet's) and pass unseen.
+        assert!(
+            el.has_attribute("data-role"),
+            "a control without its own data-role: {}",
+            el.outer_html()
+        );
         let name = control_of(&el).expect("a control is inside itself");
         assert!(
             is_hooked(&name),
@@ -143,8 +150,8 @@ async fn every_control_of_the_phone_page_has_a_name() {
         "settings-close",
         "name",
         "name-save",
-        "conn-lost",
-        "tap-for-sound",
+        "lost-retry",
+        "tap-sound",
     ] {
         assert!(got.iter().any(|n| n == want), "{want} missing in {got:?}");
     }

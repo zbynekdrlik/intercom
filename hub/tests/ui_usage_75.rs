@@ -12,9 +12,9 @@ use intercom_hub::matrix::Matrix;
 use intercom_hub::state::{HubState, RuntimeStats};
 use intercom_hub::ui_usage::{
     civil_from_days, day_text, days_from_civil, local_day, month_file_last_day, month_file_name,
-    oldest_kept_day, parse_batch, parse_days, valid_control, Added, Aggregate, Summary, UsageBatch,
-    UsageEvent, UsageKind, BATCH_REFUSAL, CONTROL_PAGES, DAILY_EVENT_CAP, DAILY_KEY_CAP,
-    DAYS_REFUSAL, MAX_BODY_BYTES, MAX_EVENTS, PHONE_PAGES, RETENTION_DAYS,
+    oldest_kept_day, parse_batch, parse_days, retention_due, valid_control, Added, Aggregate,
+    Summary, UsageBatch, UsageEvent, UsageKind, BATCH_REFUSAL, CONTROL_PAGES, DAILY_EVENT_CAP,
+    DAILY_KEY_CAP, DAYS_REFUSAL, MAX_BODY_BYTES, MAX_EVENTS, MAX_EVENT_AGE_MS, PHONE_PAGES,
 };
 use intercom_hub::ui_usage_http::{ingest_router, Bucket, UsageApi, BUCKET_BURST};
 use intercom_hub::ui_usage_store::{store_dir, UsageStore};
@@ -93,13 +93,17 @@ fn a_batch_is_taken_whole_or_refused_whole() {
             body(&[ev(NOW, "phone", "x", UsageKind::Page)]),
         ),
         (
-            "older than the retention",
+            "older than an hour",
             body(&[ev(
-                NOW - i64::from(RETENTION_DAYS) * DAY_MS - 1,
+                NOW - MAX_EVENT_AGE_MS - 1,
                 "phone",
                 "x",
                 UsageKind::Click,
             )]),
+        ),
+        (
+            "backdated 300 days (around the daily cap, into the history)",
+            body(&[ev(NOW - 300 * DAY_MS, "phone", "x", UsageKind::Click)]),
         ),
         (
             "one bad among good",
@@ -120,6 +124,8 @@ fn a_batch_is_taken_whole_or_refused_whole() {
             "{name}"
         );
     }
+    let hour_old = ev(NOW - MAX_EVENT_AGE_MS, "phone", "x", UsageKind::Click);
+    assert!(parse_batch(&body(&[hour_old]), NOW, PHONE_PAGES).is_ok());
     assert_eq!(
         parse_batch(&body(&vec![ok; MAX_EVENTS]), NOW, PHONE_PAGES)
             .unwrap()
@@ -206,6 +212,8 @@ fn the_civil_calendar_round_trips() {
         assert_eq!(month_file_last_day(other), None, "{other}");
     }
     assert_eq!(oldest_kept_day(1000), 601);
+    assert_eq!(retention_due(1000, 1000), None);
+    assert_eq!(retention_due(1001, 1000), Some(602));
 }
 
 #[test]
@@ -290,6 +298,25 @@ fn a_day_holds_at_most_its_caps() {
         Added::DayFull
     );
     assert_eq!(Summary::of(&b, 0, 7, 1).events, DAILY_EVENT_CAP);
+    // The caps are per page: a flood on the public phone listener never takes the cutters'.
+    assert_eq!(
+        b.add(&ev(1, "levels", "pip", UsageKind::Click), 7),
+        Added::Stored
+    );
+    for i in 0..DAILY_KEY_CAP {
+        assert_eq!(
+            a.add(&ev(1, "levels", &format!("k{i}"), UsageKind::Click), 7),
+            Added::Stored
+        );
+    }
+    assert_eq!(
+        a.add(&ev(1, "levels", "one-more", UsageKind::Click), 7),
+        Added::TooManyKeys
+    );
+    assert_eq!(
+        a.add(&ev(1, "tray", "open", UsageKind::Click), 7),
+        Added::Stored
+    );
 }
 
 #[test]
@@ -629,5 +656,5 @@ fn main_wires_one_store_into_both_listeners() {
     let main = include_str!("../src/main.rs");
     assert!(main.contains("ui_usage_store::start_beside(&levels_file)"));
     assert!(main.contains("UsageApi::control"));
-    assert!(main.contains("UsageApi::phone"));
+    assert!(main.contains("ui_usage_http::phone_ingest(usage)"));
 }

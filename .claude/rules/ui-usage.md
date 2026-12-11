@@ -27,13 +27,14 @@ summary. Pattern: songplayer issue 256. Design: issue 75 comments 7624798507 + 7
   (`CONTROL_SELECTOR`: `button, input, select, textarea, a[href], [role=button]`); a submit is its
   `<form>`'s (`control_for`). Name = the nearest `data-role`, prefixed by the nearest `data-name`
   (the strip's slider): `cam3:slider`, `cam3:mute`, `cam3:mic-off`, `master:slider`, `pip`,
-  `mic-toggle`, `settings-open`, `name-form`, `picture-wrap`, `conn-lost`, `tap-for-sound`. No hook =
+  `mic-toggle`, `settings-open`, `name-form`, `picture-wrap`, `lost-retry`, `tap-sound`. No hook =
   `<tag>` (a visible gap). One `page` event per load once the page is visible. Buffered; POSTed to
   the page's OWN listener every 10 s, at once at 200, by `navigator.sendBeacon` on hide / pagehide.
   A failed send is dropped (statistics: never a status line).
-- **A NEW CONTROL NEEDS A `data-role`** (or sits inside an element with one).
-  `ui/tests/usage_dom_75.rs` mounts both pages and fails on any control named `<tag>`; add the new
-  control's name to its expected list.
+- **A NEW CONTROL NEEDS ITS OWN `data-role`.** `ui/tests/usage_dom_75.rs` mounts both pages and
+  fails on any element matching `CONTROL_SELECTOR` without its own `data-role` (one inside a
+  hooked container would otherwise borrow the container's name: review round 1, the phone's two
+  layer buttons got `lost-retry` / `tap-sound` for it); add the new control's name to its list.
 - **Excluded:** `navigator.webdriver === true` (every Playwright run, the boxes' post-deploy
   checks) or the `intercom_no_usage` localStorage key. The usage E2E opts back in with an init
   script making `navigator.webdriver` read `false` (`asAPerson`); every other spec records nothing.
@@ -44,8 +45,10 @@ summary. Pattern: songplayer issue 256. Design: issue 75 comments 7624798507 + 7
   only page `phone`, `:8791` only `levels` / `tray` (and keeps its loopback Host / Origin guard).
   Body read as bytes whatever the content type (sendBeacon = `text/plain`), <= 32 KiB (413), typed
   parse (`ui_usage::parse_batch`): 1..200 events, control <= 64 of `a-z 0-9 _ : < > -`, empty only
-  for kind `page`, `ts_ms` within 400 days and capped at the hub's clock; else 400 + a fixed text.
-  A token bucket per listener (burst 30, 2/s) -> 429; a full writer queue -> 503; stored -> 204.
+  for kind `page`, `ts_ms` at most 1 h old (`MAX_EVENT_AGE_MS`: review round 1, a backdated event
+  got around the daily cap into every past day) and capped at the hub's clock; else 400 + a fixed
+  text. A token bucket per listener (burst 30, 2/s), taken BEFORE the parse -> 429; a full writer
+  queue -> 503; stored -> 204.
   `GET /api/ui-usage/summary?days=N` (1..400, default 400) on `:8791` ONLY: `{now_ms, days,
   from_day, to_day, events, loaded, dropped_events, dropped_batches, bad_lines, write_errors,
   rows: [{page, control, kind, count, days_used, first_ms, last_ms}]}`, most used first; the
@@ -56,8 +59,9 @@ summary. Pattern: songplayer issue 256. Design: issue 75 comments 7624798507 + 7
   OS thread fed by a bounded `sync_channel` (64 batches, `try_send`: the handler never waits).
   At start the thread replays the kept files into a LOCAL aggregate and swaps it in (a summary
   never waits on the files); a bad line counts in `bad_lines`. Per local day (`libc::localtime_r`,
-  the box's zone) at most 10 000 events and 500 keys (`dropped_events`, one warn at the first);
-  that caps what the public phone listener can make the box write (~1 MB a day). Retention 400
+  the box's zone) and PER PAGE at most 10 000 events and 500 keys (`dropped_events`, one warn at
+  the first): a flood on the public phone listener never takes the cutters' (`levels`, `tray`)
+  quota, and with the 1 h age bound it can make the box write at most ~1 MB a day. Retention 400
   days: older day buckets leave the aggregate and whole month files are deleted, at start and when
   the local day changes. A failed write warns once per transition (`write_errors`); usage is never
   fatal. Nothing runs on hub-mix.

@@ -3,7 +3,8 @@
 //! generic capture listener in the page, a POST to ingest, a GET summary); the design is issue 75
 //! comment 7624798507.
 //!
-//! Everything here is pure (no I/O, no clock): the wire ([`UsageBatch`], [`parse_batch`]), the
+//! Everything here but [`local_day`] (which reads the box's time zone through `localtime_r`) is
+//! pure (no I/O, no clock): the wire ([`UsageBatch`], [`parse_batch`]), the
 //! local calendar ([`days_from_civil`], [`civil_from_days`]), the per-day aggregate
 //! ([`Aggregate`]) and the summary ([`Summary`]). The thread that owns the files is
 //! [`crate::ui_usage_store`], the routes [`crate::ui_usage_http`].
@@ -30,14 +31,21 @@ pub const MAX_CONTROL_CHARS: usize = 64;
 /// How long the log is kept, in local calendar days: a yearly action still shows.
 pub const RETENTION_DAYS: u32 = 400;
 
-/// At most this many events are stored for one local day; the rest of the day is dropped and
-/// counted. Real use is hundreds a day; the cap bounds what the public phone listener can make the
-/// box write (about 1 MB a day of JSON lines at most).
+/// At most this many events of ONE page are stored for one local day; the rest of that page's day
+/// is dropped and counted. Real use is hundreds a day. Per page, so a flood on the public phone
+/// listener never takes the cutters' (`levels`, `tray`) quota. With [`MAX_EVENT_AGE_MS`] every
+/// event lands on the day it arrives, so the public listener can make the box write at most this
+/// many lines a day (about 1 MB of JSON lines).
 pub const DAILY_EVENT_CAP: u64 = 10_000;
 
-/// At most this many distinct (page, control, kind) keys for one local day (the pages have about
-/// 60 controls); an event that would add another is dropped and counted.
+/// At most this many distinct (control, kind) keys of one page for one local day (the pages have
+/// about 60 controls); an event that would add another is dropped and counted.
 pub const DAILY_KEY_CAP: usize = 500;
+
+/// An event older than this on arrival refuses its batch. A page sends what it recorded within
+/// 10 s (or on hide), the tray at once; without this bound a client could backdate events into
+/// every past day of the retention, around the daily cap and into the real history.
+pub const MAX_EVENT_AGE_MS: i64 = 3_600_000;
 
 /// The pages the phone listener (`:8790`) takes.
 pub const PHONE_PAGES: &[&str] = &["phone"];
@@ -50,12 +58,10 @@ pub const CONTROL_PAGES: &[&str] = &["levels", "tray"];
 pub const BATCH_REFUSAL: &str = "a usage batch is {\"events\": [{\"ts_ms\", \"page\", \"control\", \
      \"kind\"}]}: 1 to 200 events, a page this listener serves, control at most 64 characters of \
      a-z 0-9 _ : < > - (empty only for kind page), kind click, change, submit or page, ts_ms within \
-     the last 400 days";
+     the last hour";
 
 /// The 400 text of a `days` that is not 1..=400 (fixed).
 pub const DAYS_REFUSAL: &str = "days must be a whole number from 1 to 400";
-
-const DAY_MS: i64 = 86_400_000;
 
 /// What the user did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -117,11 +123,11 @@ fn event_ok(event: &UsageEvent, pages: &[&str]) -> bool {
 /// The hub's read of a POST body at `now_ms` on a listener serving `pages`, whatever its content
 /// type (`navigator.sendBeacon` sends `text/plain`): the typed batch (serde skips an unknown field
 /// without building a `Value`), 1..=[`MAX_EVENTS`] events, every one [`event_ok`], none older than
-/// the retention, each stamp capped at `now_ms` (a use cannot come after its arrival: a clock
+/// [`MAX_EVENT_AGE_MS`], each stamp capped at `now_ms` (a use cannot come after its arrival: a clock
 /// running ahead would otherwise sit in every window). All or nothing.
 pub fn parse_batch(body: &[u8], now_ms: i64, pages: &[&str]) -> Result<UsageBatch, &'static str> {
     let mut batch: UsageBatch = serde_json::from_slice(body).map_err(|_| BATCH_REFUSAL)?;
-    let oldest = now_ms - i64::from(RETENTION_DAYS) * DAY_MS;
+    let oldest = now_ms - MAX_EVENT_AGE_MS;
     if batch.events.is_empty() || batch.events.len() > MAX_EVENTS {
         return Err(BATCH_REFUSAL);
     }
@@ -205,6 +211,12 @@ pub fn month_file_last_day(name: &str) -> Option<i64> {
     Some(days_from_civil(ny, nm, 1) - 1)
 }
 
+/// The retention pass a thread owes when the local day is `today` and its last pass ran on
+/// `last`: the oldest day to keep, or `None` when the day did not change.
+pub fn retention_due(today: i64, last: i64) -> Option<i64> {
+    (today != last).then(|| oldest_kept_day(today))
+}
+
 /// The oldest local day kept on `today`.
 pub fn oldest_kept_day(today: i64) -> i64 {
     today - i64::from(RETENTION_DAYS) + 1
@@ -224,7 +236,8 @@ struct DayUse {
 /// One local day.
 #[derive(Debug, Default)]
 struct DayBucket {
-    events: u64,
+    /// Per page: the events and the distinct keys stored (the daily caps are per page).
+    pages: BTreeMap<String, (u64, usize)>,
     keys: BTreeMap<UsageKey, DayUse>,
 }
 
@@ -233,9 +246,9 @@ struct DayBucket {
 pub enum Added {
     /// Counted; the store writes it.
     Stored,
-    /// The day already holds [`DAILY_EVENT_CAP`] events.
+    /// The day already holds [`DAILY_EVENT_CAP`] events of this page.
     DayFull,
-    /// The day already holds [`DAILY_KEY_CAP`] keys and this is a new one.
+    /// The day already holds [`DAILY_KEY_CAP`] keys of this page and this is a new one.
     TooManyKeys,
     /// Older than the retention on that day.
     TooOld,
@@ -257,28 +270,35 @@ impl Aggregate {
             return Added::TooOld;
         }
         let bucket = self.days.entry(day).or_default();
-        if bucket.events >= DAILY_EVENT_CAP {
+        let (events, keys) = bucket.pages.get(&event.page).copied().unwrap_or((0, 0));
+        if events >= DAILY_EVENT_CAP {
             return Added::DayFull;
         }
         let key = (event.page.clone(), event.control.clone(), event.kind);
-        let full = bucket.keys.len() >= DAILY_KEY_CAP;
-        match bucket.keys.entry(key) {
+        let new_key = match bucket.keys.entry(key) {
             std::collections::btree_map::Entry::Occupied(mut o) => {
                 let u = o.get_mut();
                 u.count += 1;
                 u.first_ms = u.first_ms.min(event.ts_ms);
                 u.last_ms = u.last_ms.max(event.ts_ms);
+                false
             }
-            std::collections::btree_map::Entry::Vacant(_) if full => return Added::TooManyKeys,
+            std::collections::btree_map::Entry::Vacant(_) if keys >= DAILY_KEY_CAP => {
+                return Added::TooManyKeys
+            }
             std::collections::btree_map::Entry::Vacant(v) => {
                 v.insert(DayUse {
                     count: 1,
                     first_ms: event.ts_ms,
                     last_ms: event.ts_ms,
                 });
+                true
             }
-        }
-        bucket.events += 1;
+        };
+        bucket.pages.insert(
+            event.page.clone(),
+            (events + 1, keys + usize::from(new_key)),
+        );
         Added::Stored
     }
 

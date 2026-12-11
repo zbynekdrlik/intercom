@@ -170,8 +170,9 @@ pub const USAGE_OPEN: &str = "open";
 pub const USAGE_COPY_URL: &str = "copy-url";
 pub const USAGE_EXIT: &str = "exit";
 
-/// How long one usage post may take, connect and answer each (Exit waits for it, at most this
-/// twice).
+/// The timeout of each step of one usage post (connect, write, each read). Exit waits for its post
+/// inline: about 1 s at worst against a hub that accepts and then hangs, nothing when none
+/// listens.
 pub const USAGE_TIMEOUT: Duration = Duration::from_millis(300);
 
 /// The JSON batch of one menu click at `ts_ms` (UTC unix ms): the hub's `/api/ui-usage` wire.

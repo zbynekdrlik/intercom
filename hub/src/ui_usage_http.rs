@@ -4,7 +4,7 @@
 //!   recorded, read as bytes whatever its content type (`navigator.sendBeacon` sends `text/plain`),
 //!   at most [`MAX_BODY_BYTES`] (413), parsed by [`parse_batch`] for the pages this listener serves
 //!   (the phone listener `phone`, the loopback one `levels` and `tray`): 400 with a fixed text,
-//!   nothing stored; 429 when the listener's token bucket is empty; 503 when the writer's queue is
+//!   nothing stored; 429 when the listener's token bucket is empty (taken first); 503 when the writer's queue is
 //!   full; 204 stored. The phone listener is public (Cloudflare), so the bucket, the body limit,
 //!   the fixed pages and the store's daily caps bound what a client can make the box write.
 //! - `GET /api/ui-usage/summary?days=N` (1..=400, default 400) on the loopback control listener
@@ -103,6 +103,15 @@ pub fn ingest_router<S>(api: UsageApi) -> Router<S> {
         .with_state(api)
 }
 
+/// The phone listener's ingest when the hub has a store (else no route: the page's POST is a
+/// 404 it ignores).
+pub fn phone_ingest<S>(store: Option<UsageStore>) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+{
+    store.map_or_else(Router::new, |s| ingest_router(UsageApi::phone(s)))
+}
+
 /// The control listener's usage routes: the ingest and the summary.
 pub fn control_usage_router<S>(api: UsageApi) -> Router<S> {
     Router::new()
@@ -119,6 +128,16 @@ fn now_ms() -> i64 {
 }
 
 async fn post_usage(State(api): State<UsageApi>, body: Bytes) -> Response {
+    // The token first: a flood of refused bodies is bounded like one of good ones.
+    let allowed = api
+        .bucket
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take(Instant::now());
+    if !allowed {
+        tracing::debug!("ui usage: a batch over the rate, nothing stored");
+        return (StatusCode::TOO_MANY_REQUESTS, "ui usage: too many batches").into_response();
+    }
     let batch = match parse_batch(&body, now_ms(), api.pages) {
         Ok(b) => b,
         Err(refusal) => {
@@ -129,15 +148,6 @@ async fn post_usage(State(api): State<UsageApi>, body: Bytes) -> Response {
             return (StatusCode::BAD_REQUEST, refusal).into_response();
         }
     };
-    let allowed = api
-        .bucket
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .take(Instant::now());
-    if !allowed {
-        tracing::debug!("ui usage: a batch over the rate, nothing stored");
-        return (StatusCode::TOO_MANY_REQUESTS, "ui usage: too many batches").into_response();
-    }
     let events = batch.events.len();
     match api.store.submit(batch) {
         Ok(()) => {
@@ -163,7 +173,7 @@ async fn get_summary(State(api): State<UsageApi>, Query(q): Query<SummaryQuery>)
         Ok(d) => d,
         Err(refusal) => return (StatusCode::BAD_REQUEST, refusal).into_response(),
     };
-    // Off the async workers: the store's mutex may be held while it replays its files at start.
+    // Off the async workers: a summary over a full retention walks up to 200 000 day entries.
     let store = api.store.clone();
     match tokio::task::spawn_blocking(move || store.summary(days)).await {
         Ok(summary) => (
