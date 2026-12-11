@@ -208,8 +208,8 @@ comment 7038129667.
     tone only in its leg (bit-identical elsewhere), refused for a camera that does not report, the
     result incl. `inconclusive`; the routes; the `main.rs` wiring), `intercom-vban` `headset.rs`,
     `cambox` `report.rs` + `tests/hub_report_53.rs`, `ui/tests/headset_53.rs` (host) +
-    `headset_dom_53.rs` (wasm, CI only: dev1's `wasm-bindgen-test-runner` is 0.2.117, the crate
-    pins 0.2.130), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera box's headset
+    `headset_dom_53.rs` (wasm; locally only with the 0.2.130 runner first on `PATH`,
+    `.claude/rules/web-ui.md`), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera box's headset
     report ..." (the stand-in box at 127.0.0.85 reports: green, silent-while-fed red after ~16 s
     with the pip feeding it, `/api/status` warn, green again, the tone peak > 3000 in the packets
     it gets, `heard`, 200 then 409).

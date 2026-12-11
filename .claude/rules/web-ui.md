@@ -103,7 +103,8 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   chromedriver matching `google-chrome --version` (Chrome for Testing zip) in the scratchpad, then
   `CHROMEDRIVER=<it> CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test
   --target wasm32-unknown-unknown` with the runner on `PATH`. CI uses the runner image's
-  `$CHROMEWEBDRIVER`.
+  `$CHROMEWEBDRIVER`. Put the 0.2.130 runner FIRST on `PATH`: `/opt/rust/cargo/bin` has a 0.2.117
+  one, which refuses the crate's wasm ("schema version: 0.2.130 ... 0.2.117", intercom#53).
 - E2E: Playwright `levels` + `levels-webkit` on the real hub (`.claude/rules/strih-intercom-levels.md`);
   the phone page: `webrtc` (phone.spec.js, webrtc.spec.js, webrtc-turn.spec.js on the real hub),
   `phone` (ice.spec.js, picture-sw.spec.js on the stub), `iphone-webkit` (CI only on dev1).
