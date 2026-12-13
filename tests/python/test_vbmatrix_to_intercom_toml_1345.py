@@ -52,11 +52,13 @@ def test_parity_regenerates_checked_in_toml_byte_for_byte():
     )
 
 
-def test_nine_vban_inputs_seven_vban_outputs():
+def test_seven_vban_inputs_seven_vban_outputs():
     _hub, parts, _points = _model()
     vin = [p for p in parts if p["adapter"] == "vban" and p.get("in_stream")]
     vout = [p for p in parts if p["adapter"] == "vban" and p.get("out_stream")]
-    assert len(vin) == 9, [p["name"] for p in vin]
+    # intercom#69: the dead VBAN program legs (fohabl, lv1, mbc) are not shipped: cam1..7 only.
+    assert len(vin) == 7, [p["name"] for p in vin]
+    assert {p["name"] for p in vin} == _CAMS
     assert len(vout) == 7, [p["name"] for p in vout]
     assert {p["name"] for p in vout} == _CAMS
 
@@ -83,20 +85,23 @@ def test_the_foh_program_into_cutters_at_minus_8_never_to_cams():
 def test_model_shape_and_roles():
     _hub, parts, points = _model()
     # issue 1439 phase 2: the 216-point grid minus VASIO8's 4 program points (fohabl/lv1 ch1/2): the hub
-    # forwards nothing into the strih OBS, which takes the console's VBAN itself
-    assert len(points) == 212
+    # forwards nothing into the strih OBS, which takes the console's VBAN itself; intercom#69: minus
+    # the dead lv1 leg's 4 points into the cutters
+    assert len(points) == 208
     names = {p["name"] for p in parts}
     for want in (
         "cam1",
         "cam7",
-        "lv1",
-        "mbc",
         "cutters",
         "phones",
         "speakers",
         "line34",
     ):
         assert want in names, f"missing participant {want}"
+    # intercom#69: the dead VBAN program legs (0 packets over the 13.12.2026 SNV service) are not shipped.
+    for dead in ("lv1", "mbc"):
+        assert dead not in names, f"dead VBAN leg {dead} is shipped"
+        assert not [pt for pt in points if dead in (pt["src"], pt["dst"])], f"a point of {dead}"
     # The cutters carry 2 mics in + two stereo cans out (4 ch); phones are 2-in / 2-out.
     by_name = {p["name"]: p for p in parts}
     assert by_name["cutters"]["out_channels"] == 4
@@ -143,7 +148,7 @@ def test_generated_toml_parses_into_the_matrix_shape():
     _hub, parts, points = _model()
     # The VB-Matrix participants plus the hub's own Dante device (intercom#5), which is not in the XML.
     assert len(data["participant"]) == len(parts) + 1
-    assert len(data["point"]) == len(points) == 212
+    assert len(data["point"]) == len(points) == 208
     # A spot-check that a −8 dB program-ref point survives the render→parse round-trip.
     fohabl_cutters = [
         pt
@@ -166,9 +171,6 @@ def test_vasio8_is_not_carried_into_the_hub():
     assert "program_out" not in names and "program_monitor" not in names
     assert not any(p["role"] == "program_out" for p in parts)
     assert not any(pt["dst"] == "program_out" for pt in points)
-    # the program references keep their channel counts from their remaining (cutters / speakers) points
-    by_name = {p["name"]: p for p in parts}
-    assert by_name["lv1"]["in_channels"] == 2
 
 
 def test_cutters_open_the_minifuse_through_alsa_by_its_card_id_1438():
@@ -326,12 +328,12 @@ def test_the_cutters_level_sliders_are_emitted_34():
 
 
 def test_one_slider_per_source_and_a_master_are_emitted_38():
-    # intercom#38 (owner 20.11.2026: "strihac potrebuje lepsi mix ..."): FOH, LV1, Click, Kamera
-    # 1..7, Telefony, Master. `from` names the #34 group a new slider takes its saved value from.
+    # intercom#38 (owner 20.11.2026: "strihac potrebuje lepsi mix ..."): FOH, Click, Kamera
+    # 1..7, Telefony, Master (LV1 went with its dead VBAN leg, intercom#69). `from` names the #34 group a new slider takes its saved value from.
     data = tomllib.loads(conv.convert(_xml()))
     levels = data["level"]
     assert [lv["name"] for lv in levels] == (
-        ["foh", "lv1", "click"] + [f"cam{i}" for i in range(1, 8)] + ["telefony", "master"]
+        ["foh", "click"] + [f"cam{i}" for i in range(1, 8)] + ["telefony", "master"]
     )
     by = {lv["name"]: lv for lv in levels}
     assert by["foh"] == {
@@ -341,7 +343,6 @@ def test_one_slider_per_source_and_a_master_are_emitted_38():
         "sources": ["foh_dante:1", "foh_dante:2"],
         "from": "program",
     }
-    assert by["lv1"] == {"name": "lv1", "label": "LV1", "dst": "cutters", "sources": ["lv1"], "from": "program"}
     assert by["click"] == {"name": "click", "label": "Click", "dst": "cutters", "sources": ["foh_dante:3"]}
     for i in range(1, 8):
         assert by[f"cam{i}"] == {
@@ -357,7 +358,7 @@ def test_one_slider_per_source_and_a_master_are_emitted_38():
 
 def test_a_master_with_sources_or_into_an_output_without_points_fails_the_generation_38(monkeypatch):
     monkeypatch.setattr(
-        conv, "LEVELS", [{"name": "m", "label": "M", "dst": "cutters", "master": True, "sources": ["lv1"]}]
+        conv, "LEVELS", [{"name": "m", "label": "M", "dst": "cutters", "master": True, "sources": ["cam1"]}]
     )
     with pytest.raises(ValueError, match="a master takes no sources"):
         conv.convert(_xml())

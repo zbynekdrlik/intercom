@@ -87,7 +87,7 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   `Config::converts()` replaced `halved()`).
 - **The cut-over (converter `DANTE_REPLACES = "fohabl"`):** every fohabl point (cutters -8/-10 dB,
   speakers) reads `foh_dante`, same channel/output/gain; `rx` order = fohabl-strih's channel
-  order. The VBAN fohabl leg stays declared (4 channels) and routed nowhere. lv1/mbc stay VBAN.
+  order. The VBAN fohabl leg is dropped (intercom#69), and so are lv1/mbc (dead on the 13.12.2026 event).
 - **Growing `rx` over a saved state:** dstack keeps the saved names for the old channels and adds
   the config's for the new, compared case-insensitively; a new name equal to an old one refuses the
   state and the device never starts (1.9.3's `Click` vs `CLICK`). The old channels also keep their

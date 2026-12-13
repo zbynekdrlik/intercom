@@ -54,16 +54,23 @@ fn a_resampler_leg_carries_its_receive_buffer_as_latency_ms_and_not_in_detail() 
         .find(|p| p.name == "cam1")
         .unwrap();
     cam1.jitter = Some(jitter(768)); // 768 frames at 48 kHz
-    let lv1 = s.participants.iter_mut().find(|p| p.name == "lv1").unwrap();
-    lv1.jitter = Some(jitter(1792)); // 37.333… ms
+
+    // intercom#69: the program feeds left strih-snv's VBAN legs, so cam2 carries the program
+    // feed's 1792-frame target to pin the 0.01 ms rounding.
+    let cam2 = s
+        .participants
+        .iter_mut()
+        .find(|p| p.name == "cam2")
+        .unwrap();
+    cam2.jitter = Some(jitter(1792)); // 37.333… ms
     let st = status(&s);
     assert_eq!(link(&st, "cam1").latency_ms, Some(16.0));
     assert_eq!(
-        link(&st, "lv1").latency_ms,
+        link(&st, "cam2").latency_ms,
         Some(37.33),
         "rounded to 0.01 ms"
     );
-    for id in ["cam1", "lv1"] {
+    for id in ["cam1", "cam2"] {
         let d = &link(&st, id).detail;
         assert!(!d.ends_with(" ms"), "{id}: the latency left detail: {d}");
     }

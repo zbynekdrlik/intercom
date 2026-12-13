@@ -127,26 +127,6 @@ in_channels = 2
 out_channels = 2
 
 [[participant]]
-name = "lv1"
-role = "program_ref"
-adapter = "vban"
-host = "lv1.lan"
-in_stream = "lv1-strih"
-target_ms = 37.33
-in_channels = 2
-out_channels = 0
-
-[[participant]]
-name = "mbc"
-role = "program_ref"
-adapter = "vban"
-host = "mbc.lan"
-in_stream = "mbc-strih"
-target_ms = 37.33
-in_channels = 0
-out_channels = 0
-
-[[participant]]
 name = "cutters"
 role = "cutters"
 adapter = "alsa"
@@ -1446,46 +1426,11 @@ in_ch = 4
 dst = "speakers"
 out_ch = 2
 
-[[point]]
-src = "lv1"
-in_ch = 1
-dst = "cutters"
-out_ch = 1
-gain_db = -8.0
-
-[[point]]
-src = "lv1"
-in_ch = 1
-dst = "cutters"
-out_ch = 3
-gain_db = -8.0
-
-[[point]]
-src = "lv1"
-in_ch = 2
-dst = "cutters"
-out_ch = 2
-gain_db = -8.0
-
-[[point]]
-src = "lv1"
-in_ch = 2
-dst = "cutters"
-out_ch = 4
-gain_db = -8.0
-
 [[level]]
 name = "foh"
 label = "FOH"
 dst = "cutters"
 sources = ["foh_dante:1", "foh_dante:2"]
-from = "program"
-
-[[level]]
-name = "lv1"
-label = "LV1"
-dst = "cutters"
-sources = ["lv1"]
 from = "program"
 
 [[level]]

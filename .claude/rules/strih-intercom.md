@@ -222,7 +222,9 @@ adding/regenerating the matrix, never hand-add a self-route — it will fail to 
 `scripts/vbmatrix_to_intercom_toml.py` parses the VB-Matrix XML into `intercom.strih-snv.toml`
 (the checked-in live matrix). Slot roles are DERIVED from the XML's own attributes, not hard-coded:
 an active `VBANStreamOut` (`status=1`) makes a slot a `cambox` (cam1..7), else a `program_ref`
-(fohabl/lv1/mbc = the stream name minus `-strih`); `AMDevice` type 256/4/1 → cutters/speakers/line34;
+(fohabl/lv1/mbc = the stream name minus `-strih`; all three are DROPPED with their points since
+intercom#69: fohabl by `DANTE_REPLACES`, lv1 + mbc by `DEAD_VBAN_LEGS`, 0 packets over the 13.12.2026
+SNV service); `AMDevice` type 256/4/1 → cutters/speakers/line34;
 online VAIO1 → phones; VASIO8 → NOTHING since issue 1439 phase 2 (it was **program_out**, issue 1344,
 and `program_monitor` in M1: the strih OBS now takes the console's VBAN program itself, so the converter
 drops VASIO8 and its points, `.claude/rules/obs-vban-receive.md` "The strih role").
@@ -927,13 +929,14 @@ Janus. The Janus contract is in the git history before v1.9.43. What holds now:
   guards on `last_rx.is_some()`). A buffer that has NEVER received a packet — an `adapter="none"`
   participant, an unrouted program ref, or a vban leg before startup — pops silence with NO
   underrun, so the watchdog status line isn't swamped by ~1 phantom underrun/participant/block.
-- **`mbc` is a declared-but-unrouted `program_ref`** (`in_channels=0`/`out_channels=0`): the captured
-  VB-Matrix routes fohabl + lv1 as program refs but not mbc, and the parity test pins that fidelity.
-  If mbc should carry program audio, re-capture the VB-Matrix XML when it is active, then regenerate.
+- **`mbc` was a declared-but-unrouted `program_ref`** (`in_channels=0`/`out_channels=0`); since
+  intercom#69 the converter drops it with lv1 (`DEAD_VBAN_LEGS`, both 0 packets on an event day).
+  A program leg that comes back needs it removed from `DEAD_VBAN_LEGS` and the TOML regenerated.
 - **The deployed matrix is load-tested through the REAL `Matrix::from_toml`** (not just tomllib) by
   `hub/tests/deployed_matrix.rs` (`include_str!("../../intercom.strih-snv.toml")`) — so a
   future converter/XML change that produces a byte-parity-passing but daemon-REJECTED TOML fails at
-  CI, not at rig startup. Keep that test's expected shape (15 participants / 216 points) in sync.
+  CI, not at rig startup. Keep that test's expected shape (12 participants / 208 points since
+  intercom#69) in sync.
 
 ## Verification
 
@@ -1847,7 +1850,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   `/etc/intercom-hub/turn.toml`, read through the unit's `turn.toml` systemd credential drop-in that
   camera-box's setup-strih writes). A box without the key reads `webrtc.turn.state = off` with the
   reason; the phones on the venue Wi-Fi still connect on the host candidate.
-- **`--check-config`:** `intercom.strih-snv.toml loads (15 participants, 212 points)`.
+- **`--check-config`:** `intercom.strih-snv.toml loads (12 participants, 208 points)` (since intercom#69).
 - **The fallback** (the Janus leg) is gone with 1.9.43: going back is camera-box pinning v1.9.42
   (its TOMLs still carry `[janus]`, its hub still has the leg), never a config edit on this
   release, which refuses `adapter = "janus"` and a `[janus]` table at load.

@@ -341,19 +341,17 @@ fn strih_snv_has_a_slider_per_source_and_a_master() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     let mut want = vec![
         ("foh".into(), s(&["foh_dante:1", "foh_dante:2"]), 4),
-        ("lv1".into(), s(&["lv1"]), 4),
         ("click".into(), s(&["foh_dante:3"]), 4),
     ];
     want.extend(cam_sliders(4));
     want.push(("telefony".into(), s(&["phones"]), 4));
-    want.push(("master".into(), vec![], 44));
+    want.push(("master".into(), vec![], 40));
     assert_eq!(trimmed_into_cutters(&m), want);
     let labels: Vec<&str> = m.levels.specs().iter().map(|s| s.label.as_str()).collect();
     assert_eq!(
         labels,
         [
             "FOH",
-            "LV1",
             "Click",
             "Kamera 1",
             "Kamera 2",

@@ -62,8 +62,10 @@ comment 7038129667.
   allocation); its `Serialize` reads the values when `/api/state` or `/ws` serializes, off the
   real-time thread. Never put `levels.states()` back into `HubState::snapshot`.
 - **The deployed sliders (intercom#38):** strih-snv `foh` FOH = `foh_dante:1`, `:2` (4 points,
-  from `program`) · `lv1` LV1 (4, from `program`) · `click` Click = `foh_dante:3` (4) · `cam1`..`cam7`
-  Kamera 1..7 (4 each, from `kamery`) · `telefony` Telefóny (4) · `master` Master (44); strih-pp
+  from `program`) · `click` Click = `foh_dante:3` (4) · `cam1`..`cam7`
+  Kamera 1..7 (4 each, from `kamery`) · `telefony` Telefóny (4) · `master` Master (40; the `lv1`
+  LV1 slider went with its dead VBAN leg, intercom#69: a stored `lv1` value is ignored with the
+  start's one unknown-names warn); strih-pp
   `program` Program = `dsg_dante` (2) · `cam1`..`cam7` (2 each, from `kamery`) · `telefony` (2) ·
   `master` (18). Every cutters point on both boxes is trimmed by exactly one SOURCE slider, never
   the master (pinned in `levels_34.rs`; the per-source shape and the migration in `levels_38.rs`).
@@ -91,7 +93,7 @@ comment 7038129667.
   a mixer (intercom#38): one narrow (62 px) channel strip per slider side by side, a vertical fader
   (0.5 dB steps, arrows work) + mute + its dB, the Master strip last and set apart (accent border,
   `data-master="true"`), the hub version (`v<semver>`), and a 1 Hz meter of the trimmed output (the
-  cutters' peak dBFS after the sliders). strih-snv's 12 strips + the meter fit a 900-wide window
+  cutters' peak dBFS after the sliders). strih-snv's 11 strips (12 before intercom#69 dropped LV1) + the meter fit a 900-wide window
   (the tray's default, intercom#39) and a 1366-wide screen; a narrower window scrolls the strip row inside its own box, never the page. There is no
   per-source meter (the hub measures participants, not slider sources). It never writes to the
   console: failures are the status line.
@@ -208,8 +210,8 @@ comment 7038129667.
     tone only in its leg (bit-identical elsewhere), refused for a camera that does not report, the
     result incl. `inconclusive`; the routes; the `main.rs` wiring), `intercom-vban` `headset.rs`,
     `cambox` `report.rs` + `tests/hub_report_53.rs`, `ui/tests/headset_53.rs` (host) +
-    `headset_dom_53.rs` (wasm, CI only: dev1's `wasm-bindgen-test-runner` is 0.2.117, the crate
-    pins 0.2.130), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera box's headset
+    `headset_dom_53.rs` (wasm; locally only with the 0.2.130 runner first on `PATH`,
+    `.claude/rules/web-ui.md`), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera box's headset
     report ..." (the stand-in box at 127.0.0.85 reports: green, silent-while-fed red after ~16 s
     with the pip feeding it, `/api/status` warn, green again, the tone peak > 3000 in the packets
     it gets, `heard`, 200 then 409).
@@ -245,7 +247,7 @@ path, never a second. A change from either side changes the config's ETag.
   `[levels.<name>]` `db = ..` `muted = ..`.
 - Read once at start (`Levels::load_file`): known names take their value clamped into the range
   (warned); a slider the file does not name takes its `from` slider's value (an info line each:
-  the #34 `program` -> `foh` + `lv1`, `kamery` -> `cam1..7`; its own stored value always wins);
+  the #34 `program` -> `foh` (+ `lv1` on a matrix that has it), `kamery` -> `cam1..7`; its own stored value always wins);
   names that are neither a slider nor any `from` are ignored with ONE warn line listing them; a
   parse error, an unreadable file are warned and ignored; a missing file keeps 0 dB. Never fatal.
   `--check-config` never touches it. The next change rewrites the file with the current names
@@ -273,7 +275,7 @@ path, never a second. A change from either side changes the config's ETag.
   point once; a source with no point fails the generation; the per-source list, `from` and the
   master are emitted; a master with sources (or no point) fails the generation.
 - **Playwright on the REAL hub** (`tests/e2e/levels.spec.js`, project `levels`): `start-levels-hub.js`
-  renders `levels.toml` (strih-snv's 12 strips in small: prog = FOH L/R + click, lv1, cam1..7 mono,
+  renders `levels.toml` (a 12-strip fixture, strih-snv's pre-intercom#69 shape in small: prog = FOH L/R + click, lv1, cam1..7 mono,
   phones; loopback ports from `levels-env.js`, `INTERKOM_E2E_PORT` + 1..3, the state file in a
   fresh `$TMPDIR/intercom-levels-e2e-<port>`) and runs `target/release/intercom-hub`
   (`INTERCOM_HUB_BIN` overrides). The spec drags a fader, steps it with the keyboard, toggles a
