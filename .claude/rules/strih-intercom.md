@@ -1850,7 +1850,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   `/etc/intercom-hub/turn.toml`, read through the unit's `turn.toml` systemd credential drop-in that
   camera-box's setup-strih writes). A box without the key reads `webrtc.turn.state = off` with the
   reason; the phones on the venue Wi-Fi still connect on the host candidate.
-- **`--check-config`:** `intercom.strih-snv.toml loads (15 participants, 212 points)`.
+- **`--check-config`:** `intercom.strih-snv.toml loads (12 participants, 208 points)` (since intercom#69).
 - **The fallback** (the Janus leg) is gone with 1.9.43: going back is camera-box pinning v1.9.42
   (its TOMLs still carry `[janus]`, its hub still has the leg), never a config edit on this
   release, which refuses `adapter = "janus"` and a `[janus]` table at load.

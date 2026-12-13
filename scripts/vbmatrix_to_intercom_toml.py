@@ -331,6 +331,12 @@ def build_model(xml_text):
         if pt["src"] == "cutters" and participants[pt["dst"]]["role"] in _TALKBACK_DST_ROLES:
             pt["gain_db"] = pt["gain_db"] + TALKBACK_MAKEUP_DB
 
+    # intercom#69: the dead VBAN program references go with their points (lv1 -> cutters at -8 dB),
+    # before the channel counts, so no count keeps a channel only a dead leg reached.
+    points = [pt for pt in points if pt["src"] not in DEAD_VBAN_LEGS and pt["dst"] not in DEAD_VBAN_LEGS]
+    for name in DEAD_VBAN_LEGS:
+        participants.pop(name, None)
+
     # Channel counts = the max channel index each participant is routed on.
     for p in participants.values():
         p["in_channels"] = 0
@@ -350,10 +356,6 @@ def build_model(xml_text):
     # intercom#69 (owner 7.12.2026: nothing leaves FOH over VBAN any more): the routed-nowhere VBAN
     # leg is dropped, so its permanent "no audio" warn never shows on dcontroller's Map.
     participants.pop(DANTE_REPLACES, None)
-    # intercom#69: the dead VBAN program references go with their points (lv1 -> cutters at -8 dB).
-    points = [pt for pt in points if pt["src"] not in DEAD_VBAN_LEGS and pt["dst"] not in DEAD_VBAN_LEGS]
-    for name in DEAD_VBAN_LEGS:
-        participants.pop(name, None)
 
     # issue 1461: the fixed target of every ingress resampler leg.
     for p in participants.values():

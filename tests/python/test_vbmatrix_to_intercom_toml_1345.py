@@ -52,7 +52,7 @@ def test_parity_regenerates_checked_in_toml_byte_for_byte():
     )
 
 
-def test_nine_vban_inputs_seven_vban_outputs():
+def test_seven_vban_inputs_seven_vban_outputs():
     _hub, parts, _points = _model()
     vin = [p for p in parts if p["adapter"] == "vban" and p.get("in_stream")]
     vout = [p for p in parts if p["adapter"] == "vban" and p.get("out_stream")]
