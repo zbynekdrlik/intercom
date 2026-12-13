@@ -133,7 +133,7 @@ fn the_program_feed_leg_rides_out_the_measured_fohabl_pattern_without_an_underru
 }
 
 #[test]
-fn the_deployed_matrix_gives_program_feeds_the_larger_target_and_camboxes_the_small_one() {
+fn the_deployed_matrix_gives_camboxes_the_small_target_and_has_no_vban_program_feed() {
     let m = Matrix::from_toml(include_str!("../../intercom.strih-snv.toml")).unwrap();
     let buffers = input_buffers(&m);
     let mut program_feeds = 0;
@@ -155,10 +155,9 @@ fn the_deployed_matrix_gives_program_feeds_the_larger_target_and_camboxes_the_sm
         }
     }
     assert_eq!(camboxes, 7);
-    assert_eq!(
-        program_feeds, 2,
-        "lv1, mbc (the dead fohabl leg dropped, intercom#69)"
-    );
+    // intercom#69: the dead VBAN program legs (fohabl, lv1, mbc) are not shipped; the FOH program
+    // comes over the Dante device.
+    assert_eq!(program_feeds, 0, "no VBAN program feed left on strih-snv");
 }
 
 #[test]

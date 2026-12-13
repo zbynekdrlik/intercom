@@ -113,6 +113,10 @@ DLINK = {
 }
 # The VBAN program reference the Dante device replaces (intercom#5 cut-over, 3.11.2026).
 DANTE_REPLACES = "fohabl"
+# intercom#69: VBAN program references proven dead on an event day (the 13.12.2026 SNV service,
+# hub 1.9.57 up 07:21 onward: rx_packets 0 on both). Their legs and points are not shipped, so
+# their permanent "no audio" warn never shows on dcontroller's Map.
+DEAD_VBAN_LEGS = ("lv1", "mbc")
 DLINK_PARTICIPANT = {
     "name": "foh_dante",
     "role": "program_ref",
@@ -132,7 +136,6 @@ DLINK_PARTICIPANT = {
 LEVELS = (
     [
         {"name": "foh", "label": "FOH", "dst": "cutters", "sources": ["foh_dante:1", "foh_dante:2"], "from": "program"},
-        {"name": "lv1", "label": "LV1", "dst": "cutters", "sources": ["lv1"], "from": "program"},
         {"name": "click", "label": "Click", "dst": "cutters", "sources": ["foh_dante:3"]},
     ]
     + [
@@ -347,6 +350,10 @@ def build_model(xml_text):
     # intercom#69 (owner 7.12.2026: nothing leaves FOH over VBAN any more): the routed-nowhere VBAN
     # leg is dropped, so its permanent "no audio" warn never shows on dcontroller's Map.
     participants.pop(DANTE_REPLACES, None)
+    # intercom#69: the dead VBAN program references go with their points (lv1 -> cutters at -8 dB).
+    points = [pt for pt in points if pt["src"] not in DEAD_VBAN_LEGS and pt["dst"] not in DEAD_VBAN_LEGS]
+    for name in DEAD_VBAN_LEGS:
+        participants.pop(name, None)
 
     # issue 1461: the fixed target of every ingress resampler leg.
     for p in participants.values():

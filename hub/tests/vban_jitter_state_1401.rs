@@ -333,7 +333,8 @@ fn the_deployed_matrix_gives_every_crossing_the_resampler_leg() {
             );
         }
     }
-    assert!(vban_legs >= 8, "the camboxes + the FOH feed: {vban_legs}");
+    // intercom#69: the dead VBAN program legs are not shipped; the FOH feed is the Dante device.
+    assert_eq!(vban_legs, 7, "the seven camboxes: {vban_legs}");
 }
 
 #[test]

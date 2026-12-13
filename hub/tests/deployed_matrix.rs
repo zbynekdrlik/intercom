@@ -17,13 +17,13 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     // issue 1439 phase 2: the VB-Matrix grid minus VASIO8 (the old OBS program capture) and its 4 points.
     assert_eq!(
         m.participants.len(),
-        14,
-        "expected 13 participants + the dlink device (intercom#5; the dead VBAN fohabl leg dropped, #69)"
+        12,
+        "expected 11 participants + the dlink device (intercom#5; the dead VBAN fohabl, lv1 and mbc legs dropped, #69)"
     );
     assert_eq!(
         m.points.len(),
-        212,
-        "expected the 216-point VB-Matrix grid minus VASIO8's 4"
+        208,
+        "expected the 216-point VB-Matrix grid minus VASIO8's 4 and the dead lv1 leg's 4 (#69)"
     );
     // intercom#34: the cutters' level sliders (the points they trim: tests/levels_34.rs); since
     // intercom#38 one per source plus the master (tests/levels_38.rs), not the four groups.
@@ -31,8 +31,8 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     assert_eq!(
         sliders,
         [
-            "foh", "lv1", "click", "cam1", "cam2", "cam3", "cam4", "cam5", "cam6", "cam7",
-            "telefony", "master"
+            "foh", "click", "cam1", "cam2", "cam3", "cam4", "cam5", "cam6", "cam7", "telefony",
+            "master"
         ]
     );
 
@@ -63,14 +63,14 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
         ]
     );
 
-    // 9 VBAN inputs (cam1..7 + lv1/mbc), 7 active VBAN outputs (cam1..7).
+    // 7 VBAN inputs and 7 active VBAN outputs (cam1..7; the dead lv1/mbc legs dropped, #69).
     let vban_in = m
         .participants
         .iter()
         .filter(|p| p.adapter == ADAPTER_VBAN && p.in_stream.is_some())
         .count();
     let vban_out = m.vban_outputs().len();
-    assert_eq!(vban_in, 9, "expected 9 VBAN inputs");
+    assert_eq!(vban_in, 7, "expected 7 VBAN inputs");
     assert_eq!(vban_out, 7, "expected 7 active VBAN outputs");
 
     // The mix-minus invariant is upheld structurally (from_toml would have refused a self-route).
@@ -87,6 +87,14 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
         m.id_of("fohabl").is_none(),
         "the dead VBAN fohabl leg is not shipped"
     );
+    // intercom#69: lv1 and mbc sent 0 packets over the 13.12.2026 SNV service: not shipped either,
+    // and no point names them.
+    for dead in ["lv1", "mbc"] {
+        assert!(
+            m.id_of(dead).is_none(),
+            "the dead VBAN {dead} leg is not shipped"
+        );
+    }
     let cutters = m.id_of("cutters").expect("cutters participant");
     let cams: Vec<usize> = (1..=7)
         .filter_map(|i| m.id_of(&format!("cam{i}")))

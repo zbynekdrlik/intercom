@@ -62,8 +62,10 @@ comment 7038129667.
   allocation); its `Serialize` reads the values when `/api/state` or `/ws` serializes, off the
   real-time thread. Never put `levels.states()` back into `HubState::snapshot`.
 - **The deployed sliders (intercom#38):** strih-snv `foh` FOH = `foh_dante:1`, `:2` (4 points,
-  from `program`) · `lv1` LV1 (4, from `program`) · `click` Click = `foh_dante:3` (4) · `cam1`..`cam7`
-  Kamera 1..7 (4 each, from `kamery`) · `telefony` Telefóny (4) · `master` Master (44); strih-pp
+  from `program`) · `click` Click = `foh_dante:3` (4) · `cam1`..`cam7`
+  Kamera 1..7 (4 each, from `kamery`) · `telefony` Telefóny (4) · `master` Master (40; the `lv1`
+  LV1 slider went with its dead VBAN leg, intercom#69: a stored `lv1` value is ignored with the
+  start's one unknown-names warn); strih-pp
   `program` Program = `dsg_dante` (2) · `cam1`..`cam7` (2 each, from `kamery`) · `telefony` (2) ·
   `master` (18). Every cutters point on both boxes is trimmed by exactly one SOURCE slider, never
   the master (pinned in `levels_34.rs`; the per-source shape and the migration in `levels_38.rs`).

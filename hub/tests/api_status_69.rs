@@ -225,8 +225,8 @@ fn the_dante_device_down_makes_the_hub_bad() {
         "{:?}",
         st.problems
     );
-    // The deployed matrix: every leg that holds a connection, no unrouted `mbc`, no `none` leg,
-    // the phones only as phones.
+    // The deployed matrix: every leg that holds a connection, no `none` leg, the phones only as
+    // phones.
     let edges: Vec<(&str, &str, Direction)> = st
         .links
         .iter()
@@ -237,15 +237,13 @@ fn the_dante_device_down_makes_the_hub_bad() {
             .iter()
             .map(|c| (*c, "vban", Direction::Both))
             .collect();
-    // intercom#69: the dead VBAN fohabl leg is no longer shipped (no permanent warn on the Map).
+    // intercom#69: the dead VBAN fohabl, lv1 and mbc legs are no longer shipped (no dead edge on
+    // the Map).
     want.extend([
-        ("lv1", "vban", Direction::Up),
         ("cutters", "alsa", Direction::Both),
         ("foh_dante/master-asio-dante", "dante", Direction::Up),
         ("foh_dante/band-asio-dante", "dante", Direction::Up),
     ]);
-    // No shipped map_node: lv1 ends on its own name.
-    assert_eq!(link(&st, "lv1").to, "lv1");
     assert_eq!(edges, want);
     // The card never seen on the box: the card leg is bad.
     let cutters = link(&st, "cutters");

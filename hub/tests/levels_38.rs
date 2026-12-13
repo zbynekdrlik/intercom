@@ -578,7 +578,6 @@ fn strih_snv_has_a_slider_per_source_and_a_master() {
     let m = deployed(include_str!("../../intercom.strih-snv.toml"));
     let mut want = vec![
         row("foh", "FOH", Some("program")),
-        row("lv1", "LV1", Some("program")),
         row("click", "Click", None),
     ];
     want.extend(cam_rows());
@@ -591,7 +590,7 @@ fn strih_snv_has_a_slider_per_source_and_a_master() {
         master.points,
         m.points.iter().filter(|p| p.dst == c).count()
     );
-    assert_eq!(master.points, 44);
+    assert_eq!(master.points, 40);
 }
 
 #[test]
