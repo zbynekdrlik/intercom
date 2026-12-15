@@ -26,6 +26,7 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use intercom_rig::{ContractFields, ServiceState};
 use serde::Serialize;
 
 use crate::headset_proof::{ProofState, Proofs};
@@ -104,6 +105,58 @@ pub struct HubStatus {
     pub health: Health,
     pub problems: Vec<String>,
     pub links: Vec<Link>,
+    /// The rig-service contract v2 fields (intercom#86): `contract`, `machine`, `state`,
+    /// `switchable`. [`hub_status`] fills `on` with no machine; [`StatusBoard::status`] puts in the
+    /// board's own.
+    #[serde(flatten)]
+    pub contract: ContractFields,
+}
+
+/// The board's contract facts: the configured machine name (the identity is re-read at every
+/// status, so a new DHCP lease or a rewritten mediabox file shows at once) and the state this
+/// process runs in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractConfig {
+    pub machine_name: Option<String>,
+    pub mediabox_file: std::path::PathBuf,
+    pub state: ServiceState,
+    /// Whether the hub can write its state file (decided at start, like the cambox's).
+    pub switchable: bool,
+}
+
+impl ContractConfig {
+    pub fn new(machine_name: Option<String>, state: ServiceState) -> Self {
+        ContractConfig {
+            machine_name,
+            mediabox_file: intercom_rig::MEDIABOX_MACHINE_FILE.into(),
+            state,
+            switchable: true,
+        }
+    }
+
+    /// The fields now.
+    pub fn fields(&self) -> ContractFields {
+        let id = intercom_rig::machine_identity(
+            &self.mediabox_file,
+            self.machine_name.as_deref(),
+            intercom_rig::live_ipv4,
+        );
+        ContractFields::new(id.machine, self.state, self.switchable)
+    }
+}
+
+/// The status of a hub that is switched off (intercom#86): it runs only its API, so there is
+/// nothing to judge. Off and fine is `ok` (§3).
+pub fn off_status(version: &str, run_id: &str, contract: &ContractConfig) -> HubStatus {
+    HubStatus {
+        app: APP_NAME,
+        version: version.to_string(),
+        run_id: run_id.to_string(),
+        health: Health::Ok,
+        problems: Vec::new(),
+        links: Vec::new(),
+        contract: contract.fields(),
+    }
 }
 
 /// A health level and its problems, built up check by check.
@@ -342,6 +395,7 @@ pub fn hub_status(
         health: hub.health(),
         problems: hub.problems,
         links,
+        contract: ContractFields::new(None, ServiceState::On, true),
     }
 }
 
@@ -718,6 +772,8 @@ pub struct StatusBoard {
     inner: Mutex<BoardState>,
     /// The cameras' headset proofs (intercom#53): a red camera warns its link.
     headset: Option<Proofs>,
+    /// The rig-service contract v2 facts (intercom#86); absent = `on`, no machine.
+    contract: Option<ContractConfig>,
 }
 
 impl StatusBoard {
@@ -739,6 +795,7 @@ impl StatusBoard {
             run_id,
             inner: Mutex::new(BoardState::default()),
             headset: None,
+            contract: None,
         }
     }
 
@@ -748,6 +805,16 @@ impl StatusBoard {
         self
     }
 
+    /// Report the machine and the state of the rig-service contract v2 (intercom#86).
+    pub fn with_contract(mut self, contract: ContractConfig) -> Self {
+        self.contract = Some(contract);
+        self
+    }
+
+    pub fn contract(&self) -> Option<&ContractConfig> {
+        self.contract.as_ref()
+    }
+
     pub fn run_id(&self) -> &str {
         &self.run_id
     }
@@ -755,9 +822,14 @@ impl StatusBoard {
     /// The status of `state` now. The first read logs the hub's health; after that a changed
     /// health of the hub or of a link is logged once with its problems.
     pub fn status(&self, state: &HubState, now: Instant) -> HubStatus {
+        // The mediabox file and getifaddrs are read before the lock.
+        let contract = self.contract.as_ref().map(ContractConfig::fields);
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = &mut *guard;
         let mut status = hub_status(state, &self.run_id, &mut b.watch, now);
+        if let Some(c) = contract {
+            status.contract = c;
+        }
         if let Some(proofs) = &self.headset {
             apply_headset(&mut status.links, proofs);
         }

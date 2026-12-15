@@ -1,0 +1,18 @@
+[package]
+name = "intercom-rig"
+version.workspace = true
+edition = "2021"
+authors = ["zbynekdrlik"]
+description = "dcontroller's rig-service contract v2 shared by the intercom hub and the cambox service: the machine a service runs on and its persisted on/off (intercom#86)"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/zbynekdrlik/intercom"
+
+[lib]
+name = "intercom_rig"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# getifaddrs: the machine's IPv4 addresses (std lists none).
+libc = "0.2"

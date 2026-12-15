@@ -43,7 +43,9 @@ use intercom_hub::mix_thread::{
 };
 use intercom_hub::phone_pacing::{stereo_to_mono, PacedRing, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::return_addr::{LearnFilter, ReturnAddrs};
+use intercom_hub::rig_api::{state_router, StateApi};
 use intercom_hub::state::{HubState, RuntimeStats};
+use intercom_hub::status::ContractConfig;
 use intercom_hub::turn::{TurnMinter, CLOUDFLARE_TURN_API, TURN_CONFIG_DEFAULT};
 use intercom_hub::vban_io::{
     classify_packet, note_decoded, note_undecodable, peak_dbfs, resolve_vban_addr, to_hub_rate,
@@ -133,6 +135,28 @@ async fn main() -> Result<()> {
     let http_addr: SocketAddr = http_bind
         .parse()
         .with_context(|| format!("invalid http bind '{http_bind}'"))?;
+    // The rig-service contract v2 (intercom#86): the machine and the persisted on/off. An off hub
+    // starts only its API (`run_off`); a change is applied by a restart (`rig_api`).
+    let state_file = intercom_rig::StateFile::new(&matrix.hub.state_file);
+    let service_state = match state_file.load() {
+        Ok(s) => s,
+        Err(e) => {
+            tracing::error!(file = %state_file.path().display(), error = %e, "state: the state file is unreadable, the hub runs ON");
+            intercom_rig::ServiceState::On
+        }
+    };
+    let mut contract = ContractConfig::new(matrix.hub.machine.clone(), service_state);
+    contract.switchable = intercom_rig::state_dir_writable(state_file.path());
+    if !contract.switchable && service_state == intercom_rig::ServiceState::On {
+        tracing::warn!(file = %state_file.path().display(), "state: the hub cannot write its state file's directory: not switchable, every PUT /api/state is refused (fix its permissions / ReadWritePaths)");
+    }
+    log_machine(&contract);
+    tracing::info!(state = service_state.as_str(), file = %state_file.path().display(), "state: the hub starts {}", service_state.as_str());
+    if service_state == intercom_rig::ServiceState::Off {
+        return run_off(&matrix, http_addr, state_file, contract).await;
+    }
+    let restart = Arc::new(tokio::sync::Notify::new());
+
     let sample_rate = matrix.hub.sample_rate;
     let n = matrix.participants.len();
 
@@ -403,25 +427,44 @@ async fn main() -> Result<()> {
             &matrix.hub.site_file,
         )),
     );
+    let board = intercom_hub::status::StatusBoard::new().with_headset(proofs);
+    let switchable = contract.switchable;
+    let board = Arc::new(board.with_contract(contract));
+    let state_api = {
+        let board = board.clone();
+        let live = live_rx.clone();
+        let restart = restart.clone();
+        StateApi::new(
+            service_state,
+            state_file,
+            switchable,
+            intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
+                &matrix.hub.site_file,
+            )),
+            Arc::new(move || board.status(&live.borrow().clone(), Instant::now())),
+            Arc::new(move || request_restart(&restart)),
+        )
+    };
     let state = AppState {
         live: live_rx,
         video: video_state,
         turn,
-        status: Arc::new(intercom_hub::status::StatusBoard::new().with_headset(proofs)),
+        status: board,
     };
     let listener = tokio::net::TcpListener::bind(http_addr)
         .await
         .with_context(|| format!("bind HTTP {http_addr}"))?;
     // A connection on the Dante leg is closed at once (intercom#25); axum::serve has no accept hook.
-    let served = intercom_hub::http_serve::serve(
+    let served = drain_bounded(intercom_hub::http_serve::serve(
         listener,
         router(state)
             .merge(phone_router(PhoneApi::new(phone_leg)))
             .merge(intercom_hub::config_api::config_router(config_api))
-            .merge(intercom_hub::ui_usage_http::phone_ingest(usage)),
+            .merge(intercom_hub::ui_usage_http::phone_ingest(usage))
+            .merge(state_router(state_api)),
         dante_guard,
-        shutdown_signal(),
-    )
+        shutdown_or_restart(restart),
+    ))
     .await;
     // The Dante device says goodbye before the process ends, also when the server failed (its own
     // wait is dlink::STOP_WAIT).
@@ -429,6 +472,193 @@ async fn main() -> Result<()> {
         tokio::task::spawn_blocking(move || leg.stop()).await?;
     }
     served?;
+    exit_if_restart_requested();
+    Ok(())
+}
+
+/// Set by `PUT /api/state` (intercom#86): the process ends with [`intercom_rig::RESTART_EXIT_CODE`]
+/// so systemd's `Restart=on-failure` starts it again in the new state.
+static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Wakes [`drain_bounded`]'s deadline (the server's own `Notify` is taken by its shutdown).
+static RESTART_ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+fn request_restart(notify: &tokio::sync::Notify) {
+    RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
+    notify.notify_one();
+    // A stored permit when `drain_bounded` is not waiting yet; one server per process.
+    RESTART_ASKED.notify_one();
+    // The backstop only (review round 2): `drain_bounded` ends the drain after RESTART_DEADLINE,
+    // then the Dante device says goodbye (its own wait, dlink::STOP_WAIT). Should the whole end
+    // still hang, this thread exits anyway.
+    let spawned = std::thread::Builder::new()
+        .name("restart-backstop".into())
+        .spawn(|| {
+            std::thread::sleep(intercom_hub::rig_api::RESTART_BACKSTOP);
+            tracing::warn!(
+                backstop_ms = intercom_hub::rig_api::RESTART_BACKSTOP.as_millis() as u64,
+                code = intercom_rig::RESTART_EXIT_CODE,
+                "state: the hub did not end within the backstop after the state change (the drain or the Dante goodbye hangs), exiting now"
+            );
+            std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+        });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "state: cannot start the restart deadline thread, exiting now");
+        std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+    }
+}
+
+fn exit_if_restart_requested() {
+    if RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+        tracing::info!(
+            code = intercom_rig::RESTART_EXIT_CODE,
+            "state: exiting so systemd restarts the hub into its new state"
+        );
+        std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+    }
+}
+
+/// The server run, its graceful drain cut at [`intercom_hub::rig_api::RESTART_DEADLINE`] once a
+/// restart was asked (review round 1): a client that never lets go (a stuck upload, the endless
+/// `/interkom.mjpeg`) must not keep the hub in its old state. Dropping the server stops the
+/// listener and the drain wait; the connections' own tasks run on until the process exits (after
+/// the Dante goodbye), which costs nothing. A Ctrl-C drain is never cut.
+async fn drain_bounded(
+    served: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
+    let deadline = async {
+        RESTART_ASKED.notified().await;
+        tokio::time::sleep(intercom_hub::rig_api::RESTART_DEADLINE).await;
+    };
+    tokio::select! {
+        r = served => r,
+        () = deadline => {
+            tracing::warn!(
+                deadline_ms = intercom_hub::rig_api::RESTART_DEADLINE.as_millis() as u64,
+                "state: the HTTP drain did not finish within the deadline (a client holds a request open), closing it"
+            );
+            Ok(())
+        }
+    }
+}
+
+/// The server's end: Ctrl-C, or a state change asking for the restart.
+async fn shutdown_or_restart(restart: Arc<tokio::sync::Notify>) {
+    tokio::select! {
+        _ = shutdown_signal() => {}
+        _ = restart.notified() => tracing::info!("intercom-hub stopping for a state change"),
+    }
+}
+
+/// The machine identity once at start (the status re-reads it at every request).
+fn log_machine(contract: &ContractConfig) {
+    let id = intercom_rig::machine_identity(
+        &contract.mediabox_file,
+        contract.machine_name.as_deref(),
+        intercom_rig::live_ipv4,
+    );
+    if let Some(e) = &id.mediabox_error {
+        tracing::warn!(error = %e, "state: the mediabox machine file is unusable");
+    }
+    match &id.machine {
+        Some(m) => tracing::info!(name = %m.name, addresses = ?m.addresses, source = ?id.source, "state: machine identity"),
+        None => tracing::warn!("state: no machine name (no mediabox file, no [hub] machine): /api/status carries no machine"),
+    }
+}
+
+/// A hub that is switched off (intercom#86 §3): only its API, `/api/status` says `off`, nothing
+/// else runs: no Dante device, no VBAN socket, no card or HDMI leg, no WebRTC, no TURN, no picture.
+async fn run_off(
+    matrix: &Matrix,
+    http_addr: SocketAddr,
+    state_file: intercom_rig::StateFile,
+    contract: ContractConfig,
+) -> Result<()> {
+    // Only the guard's address check for the listener; its refresher is not started.
+    let dante_guard = DanteGuard::from_env(matrix.dlink.as_ref().map(|d| d.iface.clone()))?;
+    check_bind(&dante_guard, "bind", http_addr)?;
+    let board = intercom_hub::status::StatusBoard::new();
+    let run_id = board.run_id().to_string();
+    let controllers = intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
+        &matrix.hub.site_file,
+    ));
+    // Off with no controller: nothing can switch it on again except removing the state file by
+    // hand (review round 1). Say so loudly and on the Map.
+    let unwritable = (!contract.switchable).then(|| {
+        tracing::error!(
+            state_file = %state_file.path().display(),
+            "state: the hub is OFF and cannot write its state file's directory: nothing can switch it on; fix its permissions / ReadWritePaths, or remove the file as root"
+        );
+        format!(
+            "off, and the directory of {} is not writable: nothing can switch it on (fix its permissions / ReadWritePaths, or remove the file as root)",
+            state_file.path().display()
+        )
+    });
+    let stranded = controllers.addrs().is_empty().then(|| {
+        tracing::error!(
+            site_file = %matrix.hub.site_file,
+            state_file = %state_file.path().display(),
+            "state: the hub is OFF and the site file names no controller: nothing can switch it on; fix the site file or remove the state file"
+        );
+        format!(
+            "off, and no controller in {} can switch it on (fix the site file or remove {})",
+            matrix.hub.site_file,
+            state_file.path().display()
+        )
+    });
+    let status_fn: intercom_hub::rig_api::StatusFn = {
+        let contract = contract.clone();
+        Arc::new(move || {
+            let mut status = intercom_hub::status::off_status(VERSION, &run_id, &contract);
+            for problem in stranded.iter().chain(&unwritable) {
+                status.health = intercom_hub::status::Health::Warn;
+                status.problems.push(problem.clone());
+            }
+            status
+        })
+    };
+    let restart = Arc::new(tokio::sync::Notify::new());
+    let api = {
+        let restart = restart.clone();
+        StateApi::new(
+            intercom_rig::ServiceState::Off,
+            state_file,
+            contract.switchable,
+            controllers,
+            status_fn.clone(),
+            Arc::new(move || request_restart(&restart)),
+        )
+    };
+    let status_route = {
+        let status_fn = status_fn.clone();
+        axum::routing::get(move || {
+            let status_fn = status_fn.clone();
+            async move {
+                (
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    axum::Json(status_fn()),
+                )
+            }
+        })
+    };
+    let router = axum::Router::new()
+        .route("/api/status", status_route)
+        .route(
+            "/api/version",
+            axum::routing::get(|| async { axum::Json(serde_json::json!({ "version": VERSION })) }),
+        )
+        .merge(state_router(api));
+    let listener = tokio::net::TcpListener::bind(http_addr)
+        .await
+        .with_context(|| format!("bind HTTP {http_addr}"))?;
+    tracing::info!(version = VERSION, %http_addr, "intercom-hub is OFF: only /api/status, /api/version and PUT /api/state answer");
+    drain_bounded(intercom_hub::http_serve::serve(
+        listener,
+        router,
+        dante_guard,
+        shutdown_or_restart(restart),
+    ))
+    .await?;
+    exit_if_restart_requested();
     Ok(())
 }
 

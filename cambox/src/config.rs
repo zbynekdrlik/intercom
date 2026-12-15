@@ -2,8 +2,8 @@
 //! An unknown key, a missing required key or a bad value is an error with a reason, found before
 //! the card or UDP 6980 is touched.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -12,6 +12,8 @@ use crate::lead::{LEAD_MARGIN_FRAMES, LEAD_MARGIN_MAX_FRAMES, LEAD_MARGIN_MIN_FR
 
 /// The longest stream name the VBAN codec keeps (16 bytes with the closing NUL).
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
+
+pub use intercom_rig::TEMPORARY_PLACES;
 
 /// Where one configured hub is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +55,18 @@ pub struct Config {
     /// 128-frame write, the 1 ms capture packet and the resampler's look-ahead).
     #[serde(default = "default_playback_lead_frames")]
     pub playback_lead_frames: i64,
+    /// The machine's rig name for dcontroller's rig-service contract v2 (intercom#86, §2), used
+    /// when mediabox wrote no `/etc/mediabox/machine.json`. Never derived from the hostname.
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    /// Where the service's on/off survives a restart and a reboot (intercom#86, §3): a writable
+    /// path camera-box/mediabox chooses (the camera's root is read-only). Absent = the service is
+    /// not switchable (`switchable: false`, `PUT /api/state` refused).
+    #[serde(default)]
+    pub state_file: Option<PathBuf>,
+    /// Besides the box itself (loopback), the addresses allowed to `PUT /api/state`.
+    #[serde(default)]
+    pub controllers: Vec<IpAddr>,
 }
 
 fn default_card() -> String {
@@ -88,6 +102,14 @@ impl Config {
         let config: Config = toml::from_str(text)?;
         config.check()?;
         Ok(config)
+    }
+
+    /// The state file when the service can write it (intercom#86): its directory exists and is
+    /// writable for this process. `None` = not switchable (no `state_file`, or a read-only place:
+    /// the camera's root is read-only and the unit runs `ProtectSystem=strict`).
+    pub fn writable_state_file(&self) -> Option<&Path> {
+        let file = self.state_file.as_deref()?;
+        intercom_rig::state_dir_writable(file).then_some(file)
     }
 
     /// What `hub` is. Only call it on a checked config.
@@ -142,6 +164,19 @@ impl Config {
                 "limiter_threshold {} is not between 0.01 and 1",
                 self.limiter_threshold
             );
+        }
+        if let Some(name) = &self.machine_name {
+            if name.trim().is_empty() || name.trim() != name {
+                bail!("machine_name {name:?} must be a rig name without surrounding spaces");
+            }
+        }
+        // Fatal on purpose, like any other config error (exit 78): an off stored in a temporary
+        // place would not survive the restart, so provisioning must name a persistent one.
+        if let Some(file) = &self.state_file {
+            intercom_rig::check_state_path(file).map_err(|e| anyhow::anyhow!(e))?;
+        }
+        if let Some(ip) = self.controllers.iter().find(|ip| ip.is_unspecified()) {
+            bail!("controllers: {ip} is not the address of one host");
         }
         let lead = LEAD_MARGIN_MIN_FRAMES..=LEAD_MARGIN_MAX_FRAMES;
         if !lead.contains(&self.playback_lead_frames) {

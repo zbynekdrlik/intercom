@@ -35,7 +35,9 @@ use crate::receive_watch::{ReceiveEvent, ReceiveWatch};
 use crate::report::ReportSender;
 use crate::resolver::{self, Lookup};
 use crate::sender::lock;
-use crate::status::{Board, Status, StatusBuilder, SNAPSHOT_EVERY};
+use crate::state_api::{state_router, StateApi, StatusJson};
+use crate::status::{Board, Contract, OffStatus, Status, StatusBuilder, SNAPSHOT_EVERY};
+use intercom_rig::{ServiceState, StateFile, RESTART_EXIT_CODE};
 
 /// A config error at the start. The unit lists it in `RestartPreventExitStatus`.
 pub const EXIT_CONFIG: i32 = 78;
@@ -104,6 +106,13 @@ pub fn run<C: Card>(
             return EXIT_CONFIG;
         }
     };
+    // The rig-service contract v2 (intercom#86): a service switched off starts only its API.
+    let state = load_state(config);
+    let contract = Contract::from_config(config);
+    log_machine(&contract);
+    if state == ServiceState::Off {
+        return run_off(config, contract);
+    }
     let hub = HubLink::new(&config.stream_name, &config.hub, &target);
     let shared = Arc::new(Shared::new(hub));
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -118,23 +127,49 @@ pub fn run<C: Card>(
             let stopped = start_threads(
                 config, &target, ports, card, button, lookup, &shared, &board,
             )?;
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = int.recv() => {}
-                () = serve_status(config.status_bind, board) => {}
-            }
-            Ok::<_, String>(stopped)
+            let restart = Arc::new(tokio::sync::Notify::new());
+            let status: StatusJson = {
+                let (board, contract) = (board.clone(), contract.clone());
+                Arc::new(move || {
+                    board
+                        .read(Instant::now())
+                        .and_then(|s| serde_json::to_value(s).ok())
+                        // No snapshot yet (the first second): the contract fields alone.
+                        .unwrap_or_else(|| {
+                            serde_json::to_value(contract.fields(ServiceState::On))
+                                .unwrap_or_default()
+                        })
+                })
+            };
+            let api = StateApi::new(config, ServiceState::On, status, restart.clone());
+            let router = Router::new()
+                .route("/api/status", get(get_status))
+                .with_state(board)
+                .merge(state_router(api));
+            let restarted = tokio::select! {
+                _ = term.recv() => false,
+                _ = int.recv() => false,
+                () = serve_status(config.status_bind, router) => false,
+                () = restart.notified() => true,
+            };
+            Ok::<_, String>((stopped, restarted))
         })
     });
     match result {
-        Ok(stopped) => {
+        Ok((stopped, restarted)) => {
+            let code = if restarted { RESTART_EXIT_CODE } else { 0 };
             shared.stop.store(true, Ordering::SeqCst);
             if stopped.recv_timeout(STOP_WAIT).is_err() {
                 // It is stuck in the card: only the exit can close it.
-                exit_now(0);
+                exit_now(code);
             }
             tracing::info!("stopped: the card and UDP {} are free", ports.listen);
-            0
+            if restarted {
+                tracing::info!(
+                    "state: exiting with {code} so systemd starts the service in its new state"
+                );
+            }
+            code
         }
         Err(error) => {
             tracing::error!("cannot start: {error}");
@@ -255,6 +290,120 @@ fn log_status(status: &Status) {
     );
 }
 
+/// The stored on/off. A service without a state file is always on; an unreadable file runs on
+/// with an error line.
+fn load_state(config: &Config) -> ServiceState {
+    let Some(path) = &config.state_file else {
+        tracing::info!("state: no state_file, the service is not switchable and runs on");
+        return ServiceState::On;
+    };
+    let file = StateFile::new(path);
+    match file.load() {
+        Ok(state) => {
+            tracing::info!("state: {} from {}", state.as_str(), file.path().display());
+            state
+        }
+        Err(e) => {
+            tracing::error!("state: the state file is unreadable, the service runs on: {e}");
+            ServiceState::On
+        }
+    }
+}
+
+/// The machine identity once at start (the status reads it again every second).
+fn log_machine(contract: &Contract) {
+    let id = intercom_rig::machine_identity(
+        &contract.mediabox_file,
+        contract.machine_name.as_deref(),
+        intercom_rig::live_ipv4,
+    );
+    if let Some(e) = &id.mediabox_error {
+        tracing::warn!("state: the mediabox machine file is unusable: {e}");
+    }
+    match &id.machine {
+        Some(m) => tracing::info!(
+            "state: machine {} {:?} (from {:?})",
+            m.name,
+            m.addresses,
+            id.source
+        ),
+        None => tracing::warn!(
+            "state: no machine name (no mediabox file, no machine_name): the status carries no machine"
+        ),
+    }
+}
+
+/// A switched-off service (intercom#86 §3): only the status page and `PUT /api/state`. No card,
+/// no UDP 6980, no button, no thread besides the runtime.
+fn run_off(config: &Config, contract: Contract) -> i32 {
+    let mut off = OffStatus::new(config, &contract);
+    // Off, and the state file can no longer be written (another dynamic uid, a changed mount):
+    // nothing can switch it on except removing the file by hand. Say so loudly and on the Map.
+    if config.writable_state_file().is_none() {
+        let file = config
+            .state_file
+            .as_deref()
+            .map_or_else(|| "the state file".to_string(), |f| f.display().to_string());
+        tracing::error!(
+            "state: the service is OFF and cannot write {file}: nothing can switch it on; make it writable or remove it"
+        );
+        off.health = "warn";
+        off.problems
+            .push(format!("off, and {file} is not writable: nothing can switch it on (make it writable or remove it)"));
+        off.reasons = off.problems.clone();
+        off.healthy = false;
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build();
+    let result = runtime.map_err(|e| e.to_string()).and_then(|runtime| {
+        runtime.block_on(async {
+            let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;
+            let mut int = signal(SignalKind::interrupt()).map_err(|e| e.to_string())?;
+            let restart = Arc::new(tokio::sync::Notify::new());
+            let status: StatusJson = {
+                let contract = contract.clone();
+                Arc::new(move || {
+                    let mut off = off.clone();
+                    off.contract = contract.fields(ServiceState::Off);
+                    serde_json::to_value(off).unwrap_or_default()
+                })
+            };
+            let api = StateApi::new(config, ServiceState::Off, status.clone(), restart.clone());
+            let router = Router::new()
+                .route(
+                    "/api/status",
+                    get(move || {
+                        let status = status.clone();
+                        async move { Json(status()) }
+                    }),
+                )
+                .merge(state_router(api));
+            tracing::info!(
+                "intercom-cambox is OFF: no card, no UDP port, no button; only the status and PUT /api/state"
+            );
+            let restarted = tokio::select! {
+                _ = term.recv() => false,
+                _ = int.recv() => false,
+                () = serve_status(config.status_bind, router) => false,
+                () = restart.notified() => true,
+            };
+            Ok::<_, String>(restarted)
+        })
+    });
+    match result {
+        Ok(true) => {
+            tracing::info!("state: exiting with {RESTART_EXIT_CODE} so systemd starts the service in its new state");
+            RESTART_EXIT_CODE
+        }
+        Ok(false) => 0,
+        Err(error) => {
+            tracing::error!("cannot start: {error}");
+            exit_now(EXIT_FAULT)
+        }
+    }
+}
+
 async fn get_status(State(board): State<Board>) -> Response {
     match board.read(Instant::now()) {
         Some(status) => Json(status).into_response(),
@@ -264,17 +413,17 @@ async fn get_status(State(board): State<Board>) -> Response {
 
 /// Serve the status on exactly `addr`. While it cannot be bound, the audio runs on and the same
 /// address is tried again.
-async fn serve_status(addr: SocketAddr, board: Board) {
-    let router = Router::new()
-        .route("/api/status", get(get_status))
-        .with_state(board);
+async fn serve_status(addr: SocketAddr, router: Router) {
     let mut logged = None;
     loop {
         let error = match tokio::net::TcpListener::bind(addr).await {
             Ok(listener) => {
                 tracing::info!("status: http://{addr}/api/status");
                 logged = None;
-                match axum::serve(listener, router.clone()).await {
+                let app = router
+                    .clone()
+                    .into_make_service_with_connect_info::<SocketAddr>();
+                match axum::serve(listener, app).await {
                     Ok(()) => "the server ended".to_string(),
                     Err(e) => e.to_string(),
                 }

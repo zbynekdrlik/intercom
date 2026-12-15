@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use intercom_rig::{ContractFields, ServiceState};
 use intercom_vban::HeadsetReport;
 use serde::Serialize;
 
@@ -23,6 +24,8 @@ use crate::sender::lock;
 use crate::wire::SAMPLE_RATE;
 
 pub const SCHEMA_VERSION: u32 = 1;
+/// The service's name, `app` in the rig-service contract.
+pub const APP: &str = "intercom-cambox";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const COMMIT: &str = env!("INTERCOM_GIT_COMMIT");
 
@@ -150,6 +153,13 @@ pub struct UnconfiguredView {
 #[derive(Debug, Clone, Serialize)]
 pub struct Status {
     pub schema_version: u32,
+    /// The rig-service contract's `app` (intercom#86; `service` stays for camera-box).
+    pub app: &'static str,
+    /// The contract's health: `ok` (healthy), `bad` (the card, a fault mute or a stale status),
+    /// else `warn`.
+    pub health: &'static str,
+    /// The contract's problems: the same lines as `reasons`.
+    pub problems: Vec<String>,
     pub service: &'static str,
     pub version: &'static str,
     pub commit: &'static str,
@@ -190,6 +200,91 @@ pub struct Status {
     pub unconfigured_packets: u64,
     /// Packets from other addresses without our stream name.
     pub foreign_packets: u64,
+    /// The rig-service contract v2 fields (intercom#86): `contract`, `machine`, `state`,
+    /// `switchable`. A running service is always `on`.
+    #[serde(flatten)]
+    pub contract: ContractFields,
+}
+
+/// The contract's health of a list of reasons (intercom#86).
+pub fn health_of(reasons: &[String]) -> &'static str {
+    let bad = |r: &String| {
+        r.starts_with("card") || r.starts_with("mute_fault") || r.starts_with("stale_status")
+    };
+    if reasons.is_empty() {
+        "ok"
+    } else if reasons.iter().any(bad) {
+        "bad"
+    } else {
+        "warn"
+    }
+}
+
+/// The contract facts of this service (intercom#86): the configured machine name and whether a
+/// state file makes it switchable. The machine is read again at every snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Contract {
+    pub machine_name: Option<String>,
+    pub mediabox_file: std::path::PathBuf,
+    pub switchable: bool,
+}
+
+impl Contract {
+    pub fn from_config(config: &Config) -> Self {
+        Contract {
+            machine_name: config.machine_name.clone(),
+            mediabox_file: intercom_rig::MEDIABOX_MACHINE_FILE.into(),
+            switchable: config.writable_state_file().is_some(),
+        }
+    }
+
+    pub fn fields(&self, state: ServiceState) -> ContractFields {
+        let id = intercom_rig::machine_identity(
+            &self.mediabox_file,
+            self.machine_name.as_deref(),
+            intercom_rig::live_ipv4,
+        );
+        ContractFields::new(id.machine, state, self.switchable)
+    }
+}
+
+/// The status of a switched-off service (intercom#86 §3): only the API runs, no card, no socket,
+/// no button. Off and fine is `ok`.
+#[derive(Debug, Clone, Serialize)]
+pub struct OffStatus {
+    pub schema_version: u32,
+    pub app: &'static str,
+    pub service: &'static str,
+    pub version: &'static str,
+    pub commit: &'static str,
+    pub run_id: String,
+    pub stream_name: String,
+    pub health: &'static str,
+    pub problems: Vec<String>,
+    pub healthy: bool,
+    pub reasons: Vec<String>,
+    #[serde(flatten)]
+    pub contract: ContractFields,
+}
+
+impl OffStatus {
+    pub fn new(config: &Config, contract: &Contract) -> Self {
+        let since_epoch = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        OffStatus {
+            schema_version: SCHEMA_VERSION,
+            app: APP,
+            service: APP,
+            version: VERSION,
+            commit: COMMIT,
+            run_id: run_id(since_epoch.map_or(0, |d| d.as_secs())),
+            stream_name: config.stream_name.clone(),
+            health: "ok",
+            problems: Vec::new(),
+            healthy: true,
+            reasons: Vec::new(),
+            contract: contract.fields(ServiceState::Off),
+        }
+    }
 }
 
 /// The counters at the last snapshot, for the rates.
@@ -218,6 +313,7 @@ pub struct StatusBuilder {
     log: Vec<LogLine>,
     /// The last second's headset report and the hub's address it goes to (intercom#53).
     report: Option<(Ipv4Addr, HeadsetReport)>,
+    contract: Contract,
 }
 
 fn run_id(started_unix_s: u64) -> String {
@@ -271,7 +367,14 @@ impl StatusBuilder {
             last_window: None,
             log: Vec::new(),
             report: None,
+            contract: Contract::from_config(config),
         }
+    }
+
+    /// Read the machine from another mediabox file (tests).
+    pub fn with_mediabox_file(mut self, path: impl Into<std::path::PathBuf>) -> Self {
+        self.contract.mediabox_file = path.into();
+        self
     }
 
     pub fn build(&mut self, shared: &Shared, button: &ButtonShared, now: Instant) -> Status {
@@ -475,7 +578,10 @@ impl StatusBuilder {
         self.previous = Some(current);
         Status {
             schema_version: SCHEMA_VERSION,
-            service: "intercom-cambox",
+            app: APP,
+            health: health_of(&reasons),
+            problems: reasons.clone(),
+            service: APP,
             version: VERSION,
             commit: COMMIT,
             run_id: self.run_id.clone(),
@@ -502,6 +608,7 @@ impl StatusBuilder {
             unconfigured_sources,
             unconfigured_packets,
             foreign_packets,
+            contract: self.contract.fields(ServiceState::On),
         }
     }
 
@@ -582,6 +689,8 @@ impl Board {
             status
                 .reasons
                 .push("stale_status -- this status is old".to_string());
+            status.problems = status.reasons.clone();
+            status.health = health_of(&status.reasons);
         }
         Some(status)
     }

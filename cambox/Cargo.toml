@@ -27,12 +27,13 @@ test = false
 [dependencies]
 intercom-vban = { path = "../vban" }
 intercom-audio = { path = "../audio" }
+intercom-rig = { path = "../rig" }
 # The same ALSA binding the in-program intercom uses. Only `src/alsa_card.rs` touches it.
 alsa = "0.9"
 libc = "0.2"
 # The read-only status page and the signals, on the main thread only.
 axum = "0.7"
-tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "net", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "0.8"
@@ -46,6 +47,8 @@ tracing-appender = "0.2"
 
 [dev-dependencies]
 tempfile = "3.9"
+# Drives the status router with a chosen peer address (`tests/rig_contract_86.rs`).
+tower = { version = "0.5", features = ["util"] }
 # Only for `tests/hub_learning.rs`, which runs against the hub's real address learning. The service
 # itself never links the hub (CI checks the normal dependency tree).
 intercom-hub = { path = "../hub" }

@@ -90,8 +90,8 @@ fn systemd_unit_runs_the_binary_against_the_installed_toml() {
 fn ci_tests_both_members_and_the_release_ships_the_pinned_tarball() {
     let ci = read(".github/workflows/ci.yml");
     for needle in [
-        "cargo test -p intercom-vban -p intercom-hub --locked",
-        "cargo clippy -p intercom-vban -p intercom-hub --all-targets --locked -- -D warnings",
+        "cargo test -p intercom-vban -p intercom-rig -p intercom-hub --locked",
+        "cargo clippy -p intercom-vban -p intercom-rig -p intercom-hub --all-targets --locked -- -D warnings",
         "cargo test -p intercom-hub --no-default-features --locked",
         "--fail-under-lines",
         "intercom-hub-linux-amd64",

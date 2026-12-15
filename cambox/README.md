@@ -147,6 +147,9 @@ starts is exit code 78, which the unit does not restart. An unknown key is an er
 | `limiter_enabled` | true or false | `true` | |
 | `limiter_threshold` | number | `0.5` | 0.01 to 1 |
 | `playback_lead_frames` | whole number | `256` | 64 to 768 (frames at 48 kHz before each write; see Sidetone latency) |
+| `machine_name` | text | none | the machine's rig name for dcontroller (intercom#86), used when `/etc/mediabox/machine.json` is missing; no surrounding spaces |
+| `state_file` | absolute path | none | where on/off survives a restart and a reboot (intercom#86); never under `/tmp`, `/var/tmp`, `/dev/shm`, `/run`, `/var/run`, `/var/lock`, `/proc`, never with `..` (a config error, exit 78); its directory must be writable for the service (the unit runs `DynamicUser` + `ProtectSystem=strict`: a drop-in `ReadWritePaths=` on a persistent directory). None or not writable = not switchable |
+| `controllers` | list of IP addresses | `[]` | besides the box itself (loopback and `status_bind`'s address), who may `PUT /api/state` |
 
 Names are looked up every 10 s. A failed or hung lookup keeps the last good address.
 
@@ -155,6 +158,18 @@ Names are looked up every 10 s. A failed or hung lookup keeps the last good addr
 `GET /api/status` on `status_bind` (read-only, one snapshot a second). When the port is taken, the
 audio runs on and the same port is tried again every 10 s. Every counter starts at 0 with a new
 `run_id`. Values that can be missing look like `{"value": null, "reason": "why"}`.
+
+- **dcontroller's rig-service contract v2 (intercom#86):** `app` (`intercom-cambox`), `health`
+  (`ok`, `warn`, or `bad` for a `card`, `mute_fault` or `stale_status` reason), `problems` (the
+  same lines as `reasons`), `contract` (2), `machine` (`name` from `/etc/mediabox/machine.json`,
+  else `machine_name`; `addresses` the box's IPv4 addresses now; absent with neither), `state`
+  (`on`/`off`), `switchable` (a writable `state_file`).
+- `PUT /api/state` with exactly `{"state":"on"}` or `{"state":"off"}` (from the box or a
+  `controllers` address, never through a proxy): 202 with the status and the new `state`, then the
+  service exits 75 and systemd starts it again in that state; 400 for another body or when not
+  switchable, 403, 409 while a change applies, 500 when the file is not written. An OFF service
+  answers only `/api/status` and `PUT /api/state`: no card, no UDP 6980, no button, no packet to
+  the hub. Off but its state file no longer writable = `health` `warn` with the file to remove.
 
 - `hub.hub` is the config's `hub` exactly as written. `hub.mic_tx`: `muted`, `open`,
   `closed_no_return`, `closed_too_few`, `closed_address_changed`, `unresolved` or `send_error`.
