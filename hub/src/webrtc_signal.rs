@@ -165,26 +165,9 @@ impl WebrtcConfig {
     }
 }
 
-/// Interface name prefixes that are never a phone's way in: container and VM bridges, VPNs.
-pub const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
-    "lo",
-    "docker",
-    "br-",
-    "veth",
-    "virbr",
-    "vnet",
-    "tailscale",
-    "ts",
-    "tun",
-    "tap",
-    "wg",
-    "zt",
-    "cni",
-    "flannel",
-    "lxc",
-    "lxd",
-    "podman",
-];
+/// Interface name prefixes that are never a phone's way in: container and VM bridges, VPNs (shared
+/// with the rig contract's `machine.addresses`, intercom#86).
+pub use intercom_rig::VIRTUAL_IFACE_PREFIXES;
 
 /// A default host candidate: an RFC 1918 IPv4 address on a real interface. Loopback, link-local,
 /// the CGNAT / tailnet range 100.64/10, public addresses and virtual interfaces are left out (set

@@ -231,7 +231,36 @@ pub fn rig_addresses(all: Vec<Ipv4Addr>) -> Vec<String> {
     out
 }
 
-/// Every IPv4 address of the machine's interfaces now (`getifaddrs`). An error gives an empty list.
+/// Interface name prefixes that are never the machine's way in on the rig: container and VM
+/// bridges, VPNs (a docker0 172.17.0.1 or a virbr0 192.168.122.1 is no address to reach it by).
+/// The hub's WebRTC host candidates use the same list.
+pub const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
+    "lo",
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "vnet",
+    "tailscale",
+    "ts",
+    "tun",
+    "tap",
+    "wg",
+    "zt",
+    "cni",
+    "flannel",
+    "lxc",
+    "lxd",
+    "podman",
+];
+
+/// Whether `iface` is a container / VM / VPN interface ([`VIRTUAL_IFACE_PREFIXES`]).
+pub fn is_virtual_interface(iface: &str) -> bool {
+    VIRTUAL_IFACE_PREFIXES.iter().any(|p| iface.starts_with(p))
+}
+
+/// Every IPv4 address of the machine's real interfaces now (`getifaddrs`, minus
+/// [`is_virtual_interface`]). An error gives an empty list.
 pub fn live_ipv4() -> Vec<Ipv4Addr> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -244,7 +273,10 @@ pub fn live_ipv4() -> Vec<Ipv4Addr> {
         let mut node = head;
         while !node.is_null() {
             let addr = (*node).ifa_addr;
-            if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
+            let name = (*node).ifa_name;
+            let virtual_iface = !name.is_null()
+                && is_virtual_interface(&std::ffi::CStr::from_ptr(name).to_string_lossy());
+            if !virtual_iface && !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
                 let sin = addr as *const libc::sockaddr_in;
                 out.push(Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr)));
             }
@@ -385,6 +417,24 @@ mod tests {
         assert!(!is_rig_address(Ipv4Addr::new(100, 127, 255, 254)));
         assert!(!is_rig_address(Ipv4Addr::UNSPECIFIED));
         assert!(!is_rig_address(Ipv4Addr::BROADCAST));
+    }
+
+    #[test]
+    fn container_vm_and_vpn_interfaces_are_not_rig_interfaces() {
+        for v in [
+            "docker0",
+            "br-1a2b",
+            "veth9",
+            "virbr0",
+            "tailscale0",
+            "wg0",
+            "lo",
+        ] {
+            assert!(is_virtual_interface(v), "{v}");
+        }
+        for real in ["eth0", "enp1s0", "wlp2s0", "eno1"] {
+            assert!(!is_virtual_interface(real), "{real}");
+        }
     }
 
     #[test]
