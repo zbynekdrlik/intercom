@@ -14,7 +14,9 @@ use crate::lead::{LEAD_MARGIN_FRAMES, LEAD_MARGIN_MAX_FRAMES, LEAD_MARGIN_MIN_FR
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
 
 /// Places a `state_file` may not be in: not kept across the service's restarts.
-pub const TEMPORARY_PLACES: [&str; 5] = ["/tmp", "/var/tmp", "/dev/shm", "/run/user", "/proc"];
+/// `/run` (and its `/var/run` link) is a tmpfs: an off stored there is lost at the next reboot.
+pub const TEMPORARY_PLACES: [&str; 6] =
+    ["/tmp", "/var/tmp", "/dev/shm", "/run", "/var/run", "/proc"];
 
 /// Where one configured hub is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,8 +180,16 @@ impl Config {
             if !file.is_absolute() {
                 bail!("state_file {} must be an absolute path", file.display());
             }
-            // The unit's DynamicUser gives the service a private /tmp and removes its IPC and
-            // /run/user files at every stop: an off stored there would not survive the restart.
+            if file
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                bail!("state_file {} must not contain ..", file.display());
+            }
+            // The unit's DynamicUser gives the service a private /tmp and removes its IPC files at
+            // every stop, and /run is a tmpfs: an off stored there would not survive a restart or
+            // a reboot. Fatal on purpose, like any other config error (exit 78): provisioning
+            // must name a persistent place.
             if let Some(place) = TEMPORARY_PLACES.iter().find(|p| file.starts_with(p)) {
                 bail!(
                     "state_file {} is under {place}, which does not survive a restart: name a persistent directory",

@@ -148,7 +148,7 @@ starts is exit code 78, which the unit does not restart. An unknown key is an er
 | `limiter_threshold` | number | `0.5` | 0.01 to 1 |
 | `playback_lead_frames` | whole number | `256` | 64 to 768 (frames at 48 kHz before each write; see Sidetone latency) |
 | `machine_name` | text | none | the machine's rig name for dcontroller (intercom#86), used when `/etc/mediabox/machine.json` is missing; no surrounding spaces |
-| `state_file` | absolute path | none | where on/off survives a restart and a reboot (intercom#86); never under `/tmp`, `/var/tmp`, `/dev/shm`, `/run/user`, `/proc`; its directory must be writable for the service (the unit runs `DynamicUser` + `ProtectSystem=strict`: a drop-in `ReadWritePaths=` on a persistent directory). None or not writable = not switchable |
+| `state_file` | absolute path | none | where on/off survives a restart and a reboot (intercom#86); never under `/tmp`, `/var/tmp`, `/dev/shm`, `/run`, `/var/run`, `/proc`, never with `..` (a config error, exit 78); its directory must be writable for the service (the unit runs `DynamicUser` + `ProtectSystem=strict`: a drop-in `ReadWritePaths=` on a persistent directory). None or not writable = not switchable |
 | `controllers` | list of IP addresses | `[]` | besides the box itself (loopback and `status_bind`'s address), who may `PUT /api/state` |
 
 Names are looked up every 10 s. A failed or hung lookup keeps the last good address.

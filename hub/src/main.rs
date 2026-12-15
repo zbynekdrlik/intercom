@@ -473,10 +473,14 @@ async fn main() -> Result<()> {
 /// Set by `PUT /api/state` (intercom#86): the process ends with [`intercom_rig::RESTART_EXIT_CODE`]
 /// so systemd's `Restart=on-failure` starts it again in the new state.
 static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Wakes [`drain_bounded`]'s deadline (the server's own `Notify` is taken by its shutdown).
+static RESTART_ASKED: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 fn request_restart(notify: &tokio::sync::Notify) {
     RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     notify.notify_one();
+    // A stored permit when `drain_bounded` is not waiting yet; one server per process.
+    RESTART_ASKED.notify_one();
     // The backstop only (review round 2): `drain_bounded` ends the drain after RESTART_DEADLINE,
     // then the Dante device says goodbye (its own wait, dlink::STOP_WAIT). Should the whole end
     // still hang, this thread exits anyway.
@@ -509,15 +513,14 @@ fn exit_if_restart_requested() {
 
 /// The server run, its graceful drain cut at [`intercom_hub::rig_api::RESTART_DEADLINE`] once a
 /// restart was asked (review round 1): a client that never lets go (a stuck upload, the endless
-/// `/interkom.mjpeg`) must not keep the hub in its old state. Dropping the server closes those
-/// connections; a Ctrl-C drain is not cut.
+/// `/interkom.mjpeg`) must not keep the hub in its old state. Dropping the server stops the
+/// listener and the drain wait; the connections' own tasks run on until the process exits (after
+/// the Dante goodbye), which costs nothing. A Ctrl-C drain is never cut.
 async fn drain_bounded(
     served: impl std::future::Future<Output = std::io::Result<()>>,
 ) -> std::io::Result<()> {
     let deadline = async {
-        while !RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        RESTART_ASKED.notified().await;
         tokio::time::sleep(intercom_hub::rig_api::RESTART_DEADLINE).await;
     };
     tokio::select! {

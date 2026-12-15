@@ -39,7 +39,11 @@ struct Hub {
     http: SocketAddr,
     vban: u16,
     child: Option<Child>,
+    /// Unique per hub of this run, so a status from another test's hub is never taken.
+    machine: String,
 }
+
+static NEXT_HUB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl Hub {
     fn new() -> Self {
@@ -57,6 +61,11 @@ impl Hub {
             http: SocketAddr::new(ip.into(), port),
             vban,
             child: None,
+            machine: format!(
+                "test-box-{}-{}",
+                std::process::id(),
+                NEXT_HUB.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            ),
         };
         hub.write_config();
         hub
@@ -66,7 +75,8 @@ impl Hub {
     fn write_config(&self) {
         let (dir, port, vban) = (&self.dir, self.http.port(), self.vban);
         let toml = format!(
-            "[hub]\nbind = \"0.0.0.0:{port}\"\nvban_bind = \"127.0.0.1:{vban}\"\nsample_rate = 48000\nblock_frames = 256\nmachine = \"test-box\"\nstate_file = \"{state}\"\nsite_file = \"{site}\"\nlevels_file = \"{levels}\"\n\n[[participant]]\nname = \"mbc\"\nrole = \"program_ref\"\nadapter = \"vban\"\nhost = \"127.0.0.1\"\nin_stream = \"stream\"\nin_channels = 2\nout_channels = 0\n\n[[participant]]\nname = \"cutters\"\nrole = \"cutters\"\nadapter = \"none\"\nin_channels = 0\nout_channels = 2\n\n[[point]]\nsrc = \"mbc\"\nin_ch = 1\ndst = \"cutters\"\nout_ch = 1\n",
+            "[hub]\nbind = \"0.0.0.0:{port}\"\nvban_bind = \"127.0.0.1:{vban}\"\nsample_rate = 48000\nblock_frames = 256\nmachine = \"{machine}\"\nstate_file = \"{state}\"\nsite_file = \"{site}\"\nlevels_file = \"{levels}\"\n\n[[participant]]\nname = \"mbc\"\nrole = \"program_ref\"\nadapter = \"vban\"\nhost = \"127.0.0.1\"\nin_stream = \"stream\"\nin_channels = 2\nout_channels = 0\n\n[[participant]]\nname = \"cutters\"\nrole = \"cutters\"\nadapter = \"none\"\nin_channels = 0\nout_channels = 2\n\n[[point]]\nsrc = \"mbc\"\nin_ch = 1\ndst = \"cutters\"\nout_ch = 1\n",
+            machine = self.machine,
             state = dir.path().join("service-state.json").display(),
             site = dir.path().join("site.toml").display(),
             levels = dir.path().join("levels.toml").display(),
@@ -109,13 +119,18 @@ impl Hub {
         self.child = Some(child);
         let end = Instant::now() + Duration::from_secs(20);
         loop {
-            if self.status().is_some() {
-                return true;
-            }
+            // Exit first: a hub that lost its port to another test's hub must never take that
+            // hub's answer as its own (review round 3); the machine name tells them apart too.
             if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
                 self.child = None;
                 eprintln!("the hub ended at start ({status})");
                 return false;
+            }
+            if self
+                .status()
+                .is_some_and(|s| s["machine"]["name"] == self.machine.as_str())
+            {
+                return true;
             }
             assert!(
                 Instant::now() < end,
@@ -237,7 +252,7 @@ fn off_and_on_restart_the_real_hub_even_with_a_client_holding_a_connection_86() 
     assert_eq!(on["state"], "on");
     assert_eq!(on["contract"], 2);
     assert_eq!(on["switchable"], true);
-    assert_eq!(on["machine"]["name"], "test-box");
+    assert_eq!(on["machine"]["name"], hub.machine.as_str());
     assert!(hub.vban_held(), "an on hub holds its VBAN socket");
 
     // A client that never lets go (a phone's /ws, or the endless /interkom.mjpeg).

@@ -58,9 +58,15 @@ fn the_config_takes_a_machine_name_a_state_file_and_controllers() {
         "state_file = \"/var/tmp/s.json\"",
         "state_file = \"/dev/shm/s.json\"",
         "state_file = \"/run/user/0/s.json\"",
+        "state_file = \"/run/intercom/s.json\"",
+        "state_file = \"/var/run/s.json\"",
+        "state_file = \"/var/../tmp/s.json\"",
     ] {
         assert!(Config::parse(&format!("{BASE}{bad}\n")).is_err(), "{bad}");
     }
+    // Whole components only: a name that merely starts like a temporary place is fine.
+    assert!(Config::parse(&format!("{BASE}state_file = \"/tmpfoo/s.json\"\n")).is_ok());
+    assert!(Config::parse(&format!("{BASE}state_file = \"/runner/s.json\"\n")).is_ok());
 }
 
 #[test]

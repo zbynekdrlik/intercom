@@ -44,9 +44,11 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   path camera-box chooses (the camera's root is read-only); absent, or its directory not
   writable for the service at start (`Config::writable_state_file`, `access(W_OK)`: the unit runs
   `DynamicUser` + `ProtectSystem=strict`, so camera-box ships a drop-in `ReadWritePaths=` on a
-  persistent directory) = `switchable: false` and every PUT 400. Refused at load under `/tmp`,
-  `/var/tmp`, `/dev/shm`, `/run/user`, `/proc` (`TEMPORARY_PLACES`: private or removed per run, so
-  an off would not survive the restart); tests put state files in `CARGO_TARGET_TMPDIR`.
+  persistent directory) = `switchable: false` and every PUT 400. Refused at load (a config error,
+  exit 78, deliberately: provisioning must name a persistent place) under `/tmp`, `/var/tmp`,
+  `/dev/shm`, `/run`, `/var/run`, `/proc` (`TEMPORARY_PLACES`: private, removed per run or a tmpfs,
+  so an off would not survive a restart or a reboot; whole components, `/tmpfoo` is fine) or with a
+  `..` component; tests put state files in `CARGO_TARGET_TMPDIR`.
 - `StateFile::save`: `Err` = the new state is not in place (500); `Ok(Some(warning))` = the rename
   committed but the directory sync failed (a w+x dir without r): logged as a warn, still 202.
 - `PUT /api/state` exactly `{"state":"on"|"off"}`: 202 + the status with the new `state`; the
@@ -60,7 +62,9 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
 - **The hub's drain has a deadline (review rounds 1-2):** a graceful axum end waits for every
   request in flight, and one stuck client (an unfinished upload, the endless `/interkom.mjpeg`)
   kept the hub in its old state forever with the file already flipped. `drain_bounded` cuts the
-  drain `RESTART_DEADLINE` (3 s) after the restart was asked (a Ctrl-C drain is never cut); THEN
+  drain `RESTART_DEADLINE` (3 s) after the restart was asked (woken by the static `RESTART_ASKED`
+  `Notify`, no polling; the dropped server stops listening, open connections' tasks live on until
+  the exit) (a Ctrl-C drain is never cut); THEN
   the dlink leg says goodbye with its own `dlink::STOP_WAIT` (5 s), then exit 75. A
   `restart-backstop` thread exits after `RESTART_BACKSTOP` (10 s >= both, pinned) should the
   whole end still hang. Pinned on the real binary (`hub/tests/rig_process_86.rs`, a request held
