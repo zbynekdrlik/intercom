@@ -477,6 +477,23 @@ static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 fn request_restart(notify: &tokio::sync::Notify) {
     RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     notify.notify_one();
+    // The graceful end waits for every request in flight; a client that never lets go (a stuck
+    // upload, the endless /interkom.mjpeg) must not keep the hub in its old state (review round 1).
+    let spawned = std::thread::Builder::new()
+        .name("restart-deadline".into())
+        .spawn(|| {
+            std::thread::sleep(intercom_hub::rig_api::RESTART_DEADLINE);
+            tracing::warn!(
+                deadline_ms = intercom_hub::rig_api::RESTART_DEADLINE.as_millis() as u64,
+                code = intercom_rig::RESTART_EXIT_CODE,
+                "state: the server did not drain within the deadline (a client holds a request open), exiting now"
+            );
+            std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+        });
+    if let Err(e) = spawned {
+        tracing::error!(error = %e, "state: cannot start the restart deadline thread, exiting now");
+        std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+    }
 }
 
 fn exit_if_restart_requested() {
