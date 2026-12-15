@@ -39,19 +39,20 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
 ## On/off = a state file + a restart
 
 - State file: JSON `{"state":"off"}\n`, missing = on, written tmp + fsync + rename
-  (`StateFile`). Hub: `[hub] state_file` (default `/var/lib/intercom-hub/service-state.json`,
-  the unit's `StateDirectory`, no unit change); the same path rule and switchable rule as the
-  cambox (review round 4): `Matrix::from_toml` refuses a bad path, a hub whose directory is not
-  writable at start reads `switchable: false` and answers every PUT 400 (an OFF one also warns). Cambox: `state_file` in its config, an absolute
-  path camera-box chooses (the camera's root is read-only); absent, or its directory not
-  writable for the service at start (`Config::writable_state_file`, `access(W_OK)`: the unit runs
-  `DynamicUser` + `ProtectSystem=strict`, so camera-box ships a drop-in `ReadWritePaths=` on a
-  persistent directory) = `switchable: false` and every PUT 400. Refused at load (a config error,
-  exit 78, deliberately: provisioning must name a persistent place) under `/tmp`, `/var/tmp`,
-  `/dev/shm`, `/run`, `/var/run`, `/var/lock`, `/proc` (`intercom_rig::TEMPORARY_PLACES` +
-  `check_state_path`, shared by both services; `state_dir_writable` = `switchable`: private, removed per run or a tmpfs,
-  so an off would not survive a restart or a reboot; whole components, `/tmpfoo` is fine) or with a
-  `..` component; tests put state files in `CARGO_TARGET_TMPDIR`.
+  (`StateFile`). One rule for both services, in `rig`: `check_state_path` refuses at load (a
+  config error; the cambox exits 78, deliberately: provisioning must name a persistent place) a
+  relative path, a `..` component, and anything under `TEMPORARY_PLACES` (`/tmp`, `/var/tmp`,
+  `/dev/shm`, `/run`, `/var/run`, `/var/lock`, `/proc`: private, removed per run or a tmpfs, so an
+  off would not survive a restart or a reboot; whole components, `/tmpfoo` is fine). Tests put
+  state files in `CARGO_TARGET_TMPDIR`. `switchable` = `state_dir_writable` (`access(W_OK|X_OK)` on
+  the directory) read ONCE at start; false = every PUT 400 (after the 403 and body checks).
+- Hub: `[hub] state_file` (default `/var/lib/intercom-hub/service-state.json`, the unit's
+  `StateDirectory`, no unit change). `ContractConfig::switchable` is the one value: `StateApi::new`
+  takes it as a required argument, so the status and the PUT cannot disagree. An OFF hub that
+  cannot write the directory warns (`health: warn`, the directory named).
+- Cambox: `state_file` in its config, an absolute path camera-box chooses (the camera's root is
+  read-only; the unit runs `DynamicUser` + `ProtectSystem=strict`, so camera-box ships a drop-in
+  `ReadWritePaths=` on a persistent directory); absent or not writable = `switchable: false`.
 - `StateFile::save`: `Err` = the new state is not in place (500); `Ok(Some(warning))` = the rename
   committed but the directory sync failed (a w+x dir without r): logged as a warn, still 202.
 - `PUT /api/state` exactly `{"state":"on"|"off"}`: 202 + the status with the new `state`; the

@@ -58,9 +58,12 @@ pub struct StateApi {
 }
 
 impl StateApi {
+    /// `switchable` = the state file's directory was writable at start (`ContractConfig::switchable`,
+    /// the same value `/api/status` reports): no default, so the two can never disagree.
     pub fn new(
         current: ServiceState,
         file: StateFile,
+        switchable: bool,
         controllers: Controllers,
         status: StatusFn,
         restart: RestartFn,
@@ -71,16 +74,10 @@ impl StateApi {
             controllers,
             status,
             restart,
-            switchable: true,
+            switchable,
             gate: Arc::new(ChangeGate::new()),
             refusals: Arc::new(RefusalLog::default()),
         }
-    }
-
-    /// Whether a PUT can be applied at all (see [`StateApi::switchable`]).
-    pub fn with_switchable(mut self, switchable: bool) -> Self {
-        self.switchable = switchable;
-        self
     }
 }
 
@@ -145,16 +142,6 @@ async fn put_state(
         };
         return error(StatusCode::FORBIDDEN, why);
     }
-    if !api.switchable {
-        tracing::warn!(%peer, user_agent = %agent, dcontroller_user = %user, file = %api.file.path().display(), "state: PUT refused, the hub cannot write its state file: not switchable");
-        return error(
-            StatusCode::BAD_REQUEST,
-            format!(
-                "this hub is not switchable: it cannot write {}",
-                api.file.path().display()
-            ),
-        );
-    }
     let body = match axum::body::to_bytes(Body::new(body), MAX_PUT_BYTES).await {
         Ok(b) => b,
         Err(e) => {
@@ -172,6 +159,16 @@ async fn put_state(
             return error(StatusCode::BAD_REQUEST, msg);
         }
     };
+    if !api.switchable {
+        tracing::warn!(%peer, want = want.as_str(), user_agent = %agent, dcontroller_user = %user, file = %api.file.path().display(), "state: PUT refused, the hub cannot write its state file: not switchable");
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "this hub is not switchable: it cannot write {}",
+                api.file.path().display()
+            ),
+        );
+    }
     if !api.gate.try_begin() {
         tracing::warn!(%peer, user_agent = %agent, dcontroller_user = %user, want = want.as_str(), "state: PUT refused, another change is applying");
         return error(

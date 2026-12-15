@@ -192,6 +192,7 @@ async fn api(current: ServiceState, controllers: Controllers) -> Api {
     let app = state_router(StateApi::new(
         current,
         StateFile::new(&file),
+        true,
         controllers,
         status,
         Arc::new(move || {
@@ -346,6 +347,7 @@ async fn an_unwritable_state_file_is_500_and_the_hub_keeps_running() {
     let app = state_router(StateApi::new(
         ServiceState::On,
         StateFile::new("/nonexistent/dir/service-state.json"),
+        true,
         loopback(),
         status,
         Arc::new(move || {
@@ -388,6 +390,10 @@ fn main_wires_the_contract_86() {
     assert!(main.contains(".merge(state_router(state_api))"));
     assert!(main.contains("std::process::exit(intercom_rig::RESTART_EXIT_CODE)"));
     assert!(main.contains("board.with_contract(contract)"));
+    // One switchable value, read once at start, feeds both the status and the PUT (review 5).
+    assert!(
+        main.contains("contract.switchable = intercom_rig::state_dir_writable(state_file.path());")
+    );
     assert_eq!(intercom_rig::RESTART_EXIT_CODE, 75);
     // The drain is cut first, then the Dante device gets its whole goodbye wait (review round 2).
     assert!(main.contains("drain_bounded(intercom_hub::http_serve::serve("));
@@ -421,18 +427,16 @@ async fn a_hub_that_cannot_write_its_state_is_not_switchable() {
     let status: StatusFn = Arc::new(move || off_status("1.9.59", "run", &c));
     let restarts = Arc::new(AtomicUsize::new(0));
     let counter = restarts.clone();
-    let app = state_router(
-        StateApi::new(
-            ServiceState::On,
-            StateFile::new("/nonexistent/dir/service-state.json"),
-            loopback(),
-            status,
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::SeqCst);
-            }),
-        )
-        .with_switchable(false),
-    );
+    let app = state_router(StateApi::new(
+        ServiceState::On,
+        StateFile::new("/nonexistent/dir/service-state.json"),
+        false,
+        loopback(),
+        status,
+        Arc::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        }),
+    ));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(intercom_hub::http_serve::serve(

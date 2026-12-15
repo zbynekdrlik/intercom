@@ -147,8 +147,8 @@ async fn main() -> Result<()> {
     };
     let mut contract = ContractConfig::new(matrix.hub.machine.clone(), service_state);
     contract.switchable = intercom_rig::state_dir_writable(state_file.path());
-    if !contract.switchable {
-        tracing::warn!(file = %state_file.path().display(), "state: the hub cannot write its state file's directory: not switchable, every PUT /api/state is refused");
+    if !contract.switchable && service_state == intercom_rig::ServiceState::On {
+        tracing::warn!(file = %state_file.path().display(), "state: the hub cannot write its state file's directory: not switchable, every PUT /api/state is refused (fix its permissions / ReadWritePaths)");
     }
     log_machine(&contract);
     tracing::info!(state = service_state.as_str(), file = %state_file.path().display(), "state: the hub starts {}", service_state.as_str());
@@ -437,13 +437,13 @@ async fn main() -> Result<()> {
         StateApi::new(
             service_state,
             state_file,
+            switchable,
             intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
                 &matrix.hub.site_file,
             )),
             Arc::new(move || board.status(&live.borrow().clone(), Instant::now())),
             Arc::new(move || request_restart(&restart)),
         )
-        .with_switchable(switchable)
     };
     let state = AppState {
         live: live_rx,
@@ -586,10 +586,10 @@ async fn run_off(
     let unwritable = (!contract.switchable).then(|| {
         tracing::error!(
             state_file = %state_file.path().display(),
-            "state: the hub is OFF and cannot write its state file: nothing can switch it on; make it writable or remove it"
+            "state: the hub is OFF and cannot write its state file's directory: nothing can switch it on; fix its permissions / ReadWritePaths, or remove the file as root"
         );
         format!(
-            "off, and {} is not writable: nothing can switch it on (make it writable or remove it)",
+            "off, and the directory of {} is not writable: nothing can switch it on (fix its permissions / ReadWritePaths, or remove the file as root)",
             state_file.path().display()
         )
     });
@@ -622,11 +622,11 @@ async fn run_off(
         StateApi::new(
             intercom_rig::ServiceState::Off,
             state_file,
+            contract.switchable,
             controllers,
             status_fn.clone(),
             Arc::new(move || request_restart(&restart)),
         )
-        .with_switchable(contract.switchable)
     };
     let status_route = {
         let status_fn = status_fn.clone();

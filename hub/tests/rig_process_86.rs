@@ -230,12 +230,22 @@ impl Hub {
     }
 }
 
-impl Drop for Hub {
-    fn drop(&mut self) {
+impl Hub {
+    /// End the hub (SIGKILL) and wait for it.
+    fn stop(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
+    }
+}
+
+impl Drop for Hub {
+    fn drop(&mut self) {
+        self.stop();
+        // A test that made the directory read-only and failed still leaves it removable.
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(self.dir.path(), std::fs::Permissions::from_mode(0o700));
     }
 }
 
@@ -327,4 +337,41 @@ fn an_off_hub_without_a_controller_warns_86() {
         "{}",
         hub.log()
     );
+}
+
+/// A hub whose state directory it cannot write (another uid, a read-only mount) reads
+/// `switchable: false` on both paths and refuses every PUT with 400; OFF it also warns, since
+/// nothing can switch it on (review round 5: the main.rs wiring on the real binary).
+#[test]
+fn a_hub_that_cannot_write_its_state_directory_is_not_switchable_86() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut hub = Hub::new();
+    std::fs::write(hub.dir.path().join("hub.log"), "").unwrap();
+    let dir = hub.dir.path().to_path_buf();
+    let read_only = |on: bool| {
+        let mode = if on { 0o500 } else { 0o700 };
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    read_only(true);
+    hub.start();
+    let on = hub.status().unwrap();
+    assert_eq!(on["state"], "on");
+    assert_eq!(on["switchable"], false, "{on}");
+    assert_eq!(hub.put("off").0, 400);
+    hub.stop();
+    read_only(false);
+    std::fs::write(dir.join("service-state.json"), "{\"state\":\"off\"}\n").unwrap();
+    read_only(true);
+    hub.start();
+    let off = hub.status().unwrap();
+    read_only(false);
+    assert_eq!(off["state"], "off");
+    assert_eq!(off["switchable"], false);
+    assert_eq!(off["health"], "warn", "{off}");
+    assert!(
+        off["problems"].to_string().contains("not writable"),
+        "{off}"
+    );
+    assert_eq!(hub.put("on").0, 400);
+    assert!(!hub.vban_held());
 }
