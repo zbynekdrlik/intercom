@@ -28,7 +28,9 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   (`MEDIABOX_MACHINE_FILE`; its `addresses` win too), else the config's name (hub `[hub] machine`,
   cambox `machine_name`), else NO `machine` key. Never the hostname. A broken mediabox file is a
   warn at start and falls back to the config.
-- `machine.addresses`: read live every status (getifaddrs, IPv4), minus loopback, 169.254/16,
+- `machine.addresses`: read live every status (getifaddrs, IPv4) on real interfaces only (never a
+  `VIRTUAL_IFACE_PREFIXES` one: docker, br-, virbr, tailscale, wg, zt... — the list the hub's WebRTC
+  host candidates share, moved to `rig` in 1.9.60), minus loopback, 169.254/16,
   100.64/10 (tailnet), unspecified, broadcast; order kept, deduplicated (`rig_addresses`).
 - Both deployed hub TOMLs name their machine (`strih-snv` from the converter's `HUB["machine"]`,
   `strih-pp` hand-edited). The cambox gets its name from camera-box's config.

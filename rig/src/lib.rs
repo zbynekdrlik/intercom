@@ -231,12 +231,56 @@ pub fn rig_addresses(all: Vec<Ipv4Addr>) -> Vec<String> {
     out
 }
 
-/// Every IPv4 address of the machine's interfaces now (`getifaddrs`). An error gives an empty list.
+/// Interface name prefixes that are never the machine's way in on the rig: container and VM
+/// bridges, VPNs (a docker0 172.17.0.1 or a virbr0 192.168.122.1 is no address to reach it by).
+/// The hub's WebRTC host candidates use the same list.
+pub const VIRTUAL_IFACE_PREFIXES: &[&str] = &[
+    "lo",
+    "docker",
+    "br-",
+    "veth",
+    "virbr",
+    "vnet",
+    "tailscale",
+    "ts",
+    "tun",
+    "tap",
+    "wg",
+    "zt",
+    "cni",
+    "flannel",
+    "lxc",
+    "lxd",
+    "podman",
+];
+
+/// Whether `iface` is a container / VM / VPN interface ([`VIRTUAL_IFACE_PREFIXES`]).
+pub fn is_virtual_interface(iface: &str) -> bool {
+    VIRTUAL_IFACE_PREFIXES.iter().any(|p| iface.starts_with(p))
+}
+
+/// Every IPv4 address of the machine's real interfaces now (`getifaddrs`, minus
+/// [`is_virtual_interface`]). An error gives an empty list.
 pub fn live_ipv4() -> Vec<Ipv4Addr> {
+    real_interface_ipv4(interface_ipv4())
+}
+
+/// The addresses of `all` (interface name, IPv4 address) whose interface is not a
+/// [`is_virtual_interface`] one, in their order.
+pub fn real_interface_ipv4(all: Vec<(String, Ipv4Addr)>) -> Vec<Ipv4Addr> {
+    all.into_iter()
+        .filter(|(name, _)| !is_virtual_interface(name))
+        .map(|(_, ip)| ip)
+        .collect()
+}
+
+/// Every IPv4 address with its interface's name (`getifaddrs`). An error gives an empty list.
+fn interface_ipv4() -> Vec<(String, Ipv4Addr)> {
     let mut out = Vec::new();
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: getifaddrs fills `head` with a list we free below with freeifaddrs; every node is read
-    // only while the list lives, and `ifa_addr` is checked for null and its family before the cast.
+    // only while the list lives, `ifa_name` (NUL-terminated) is checked for null, and `ifa_addr`
+    // for null and its family before the cast.
     unsafe {
         if libc::getifaddrs(&mut head) != 0 {
             return out;
@@ -244,9 +288,15 @@ pub fn live_ipv4() -> Vec<Ipv4Addr> {
         let mut node = head;
         while !node.is_null() {
             let addr = (*node).ifa_addr;
-            if !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
+            let name = (*node).ifa_name;
+            if !name.is_null() && !addr.is_null() && i32::from((*addr).sa_family) == libc::AF_INET {
                 let sin = addr as *const libc::sockaddr_in;
-                out.push(Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr)));
+                out.push((
+                    std::ffi::CStr::from_ptr(name)
+                        .to_string_lossy()
+                        .into_owned(),
+                    Ipv4Addr::from(u32::from_be((*sin).sin_addr.s_addr)),
+                ));
             }
             node = (*node).ifa_next;
         }
@@ -385,6 +435,46 @@ mod tests {
         assert!(!is_rig_address(Ipv4Addr::new(100, 127, 255, 254)));
         assert!(!is_rig_address(Ipv4Addr::UNSPECIFIED));
         assert!(!is_rig_address(Ipv4Addr::BROADCAST));
+    }
+
+    #[test]
+    fn container_vm_and_vpn_interfaces_are_not_rig_interfaces() {
+        for v in [
+            "docker0",
+            "br-1a2b",
+            "veth9",
+            "virbr0",
+            "tailscale0",
+            "wg0",
+            "lo",
+        ] {
+            assert!(is_virtual_interface(v), "{v}");
+        }
+        for real in ["eth0", "enp1s0", "wlp2s0", "eno1"] {
+            assert!(!is_virtual_interface(real), "{real}");
+        }
+    }
+
+    /// dev1's interfaces on v1.9.59 (`ip -br -4 addr`): only the two enp38s0 addresses are the
+    /// machine's on the rig.
+    #[test]
+    fn only_real_interfaces_give_addresses() {
+        let ip = |a, b, c, d| Ipv4Addr::new(a, b, c, d);
+        let all = vec![
+            ("lo".to_string(), ip(127, 0, 0, 1)),
+            ("enp38s0".to_string(), ip(10, 77, 9, 195)),
+            ("enp38s0.70".to_string(), ip(10, 77, 7, 112)),
+            ("virbr0".to_string(), ip(192, 168, 122, 1)),
+            ("tailscale0".to_string(), ip(100, 104, 8, 125)),
+            ("wg0".to_string(), ip(10, 88, 1, 112)),
+            ("ztsjslsf7z".to_string(), ip(10, 66, 69, 23)),
+            ("br-08ef6f17154e".to_string(), ip(172, 18, 0, 1)),
+            ("docker0".to_string(), ip(172, 17, 0, 1)),
+        ];
+        assert_eq!(
+            real_interface_ipv4(all),
+            vec![ip(10, 77, 9, 195), ip(10, 77, 7, 112)]
+        );
     }
 
     #[test]
@@ -597,8 +687,13 @@ mod tests {
     }
 
     #[test]
-    fn live_ipv4_lists_loopback() {
-        // Every Linux box (and CI runner) has 127.0.0.1 on `lo`.
-        assert!(live_ipv4().contains(&Ipv4Addr::LOCALHOST));
+    fn live_ipv4_reads_the_real_interfaces_only() {
+        // Every Linux box (and CI runner) has 127.0.0.1 on `lo`, a virtual interface, and at least
+        // one real interface with an IPv4 address (dev1: enp38s0, the runner: eth0). A docker0 /
+        // virbr0 / tailscale0 address is no way to reach the machine on the rig (dev1 listed
+        // 172.17.0.1 and 192.168.122.1 as `machine.addresses` on v1.9.59).
+        let live = live_ipv4();
+        assert!(!live.contains(&Ipv4Addr::LOCALHOST), "{live:?}");
+        assert!(!live.is_empty());
     }
 }
