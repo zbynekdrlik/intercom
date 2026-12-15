@@ -30,6 +30,9 @@ use crate::status::HubStatus;
 
 /// How long the answer has to leave before the process exits into the new state.
 pub const RESTART_DELAY: Duration = Duration::from_millis(300);
+/// The longest a requested restart waits for the server to drain: a client holding a connection
+/// open (a phone's `/ws`, the endless `/interkom.mjpeg`) must never keep the hub from switching.
+pub const RESTART_DEADLINE: Duration = Duration::from_secs(3);
 
 /// The status as it is now (on: the live board, off: [`crate::status::off_status`]).
 pub type StatusFn = Arc<dyn Fn() -> HubStatus + Send + Sync>;
