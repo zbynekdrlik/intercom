@@ -25,6 +25,7 @@ pub mod resolver;
 pub mod return_queue;
 pub mod sender;
 pub mod service;
+pub mod state_api;
 pub mod status;
 pub mod voice;
 pub mod wire;

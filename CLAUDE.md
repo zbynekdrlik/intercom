@@ -1,7 +1,7 @@
 # intercom
 
 The strih/stream intercom: the mix-minus hub (`hub/`, crate `intercom-hub`), the camera box service (`cambox/`,
-crate `intercom-cambox`), their shared clock crossing (`audio/`, crate `intercom-audio`), the shared
+crate `intercom-cambox`), their shared clock crossing (`audio/`, crate `intercom-audio`), their rig-service contract (`rig/`, crate `intercom-rig`), the shared
 VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA's own files (`web/`: worker, manifest, icons), the Leptos web UI
 (`ui/`, crate `intercom-ui`, embedded in the hub binary: the cutters' level page and the phone PWA since intercom#48) and the routing TOMLs (`intercom.*.toml`). Split from camera-box on 2026-11-01; start with `docs/HANDOVER.md`.
 
@@ -24,6 +24,7 @@ VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA's own files (`web/`: 
 - the cutters' level sliders (loopback `:8791`, `[[level]]`, `levels_file`) -> `.claude/rules/strih-intercom-levels.md`
 - the Leptos web UI (`ui/`: the level page + the phone PWA, Trunk -> `ui/dist`, embedded by `hub/build.rs`) -> `.claude/rules/web-ui.md`
 - the UI usage log (every control's use, `POST /api/ui-usage`, the summary on `:8791`, the tray menu) -> `.claude/rules/ui-usage.md`
+- the rig-service contract v2 (`rig/`, `machine`, `state`, `PUT /api/state` on hub + cambox) -> `.claude/rules/rig-contract.md`
 - the camera box service (`cambox/`: mic gate, button, card/6980 lifecycle, package) -> `.claude/rules/cambox-service.md`
 - card (ALSA) leg -> `.claude/rules/strih-intercom-alsa-leg.md`
 - the hub's Dante device (dstack dlink) -> `.claude/rules/strih-intercom-dlink.md`

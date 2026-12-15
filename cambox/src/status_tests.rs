@@ -30,6 +30,10 @@ impl Fixture {
         Self::with(HubLink::literal("cam7", A))
     }
 
+    fn config(&self) -> Config {
+        Config::parse("stream_name = \"cam7\"\nhub = \"a\"\nstatus_bind = \"127.0.0.1:1\"").unwrap()
+    }
+
     fn build(&mut self, now: Instant) -> Status {
         self.builder.build(&self.shared, &self.button, now)
     }
@@ -297,6 +301,16 @@ fn the_shipped_sample_has_the_schema_of_this_code() {
     for _ in 1..levels::WINDOW_SECONDS {
         f.build(now);
     }
+    // The rig contract's machine (intercom#86) from a mediabox file, so `machine` is present.
+    let dir = tempfile::tempdir().unwrap();
+    let machine = dir.path().join("machine.json");
+    std::fs::write(
+        &machine,
+        r#"{"name":"linux-cam7","addresses":["10.77.9.67"]}"#,
+    )
+    .unwrap();
+    let fresh = StatusBuilder::new(&f.config());
+    f.builder = std::mem::replace(&mut f.builder, fresh).with_mediabox_file(&machine);
     let built = serde_json::to_value(f.build(now)).unwrap();
     let sample: serde_json::Value =
         serde_json::from_str(include_str!("../status-sample.json")).unwrap();

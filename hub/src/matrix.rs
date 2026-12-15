@@ -137,6 +137,22 @@ pub struct HubConfig {
     /// = no controller (every PUT 403). See [`crate::config_api::Controllers::load_site`].
     #[serde(default = "default_site_file")]
     pub site_file: String,
+    /// The machine's rig name for the rig-service contract v2 (intercom#86, §2): `strih-pp`,
+    /// `strih-snv`. `/etc/mediabox/machine.json` wins when mediabox wrote one; absent both, the
+    /// status carries no `machine`. Never derived from the hostname.
+    #[serde(default)]
+    pub machine: Option<String>,
+    /// Where the hub's on/off survives a restart and a reboot (intercom#86, §3): the unit's
+    /// `StateDirectory`. A missing file is `on`.
+    #[serde(default = "default_state_file")]
+    pub state_file: String,
+}
+
+/// The hub's on/off file (intercom#86), beside `levels.toml` and `dlink.toml`.
+pub const DEFAULT_STATE_FILE: &str = "/var/lib/intercom-hub/service-state.json";
+
+fn default_state_file() -> String {
+    DEFAULT_STATE_FILE.to_string()
 }
 
 fn default_site_file() -> String {

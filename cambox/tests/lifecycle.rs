@@ -493,3 +493,89 @@ fn a_taken_status_port_never_stops_the_audio_and_no_other_port_is_used() {
     until("the same port answers", || service.status().is_some());
     service.wait_running();
 }
+
+fn put_state(addr: SocketAddrV4, state: &str) -> (u16, String) {
+    let mut stream = TcpStream::connect(addr).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let body = format!("{{\"state\":\"{state}\"}}");
+    let request = format!(
+        "PUT /api/state HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut text = String::new();
+    stream.read_to_string(&mut text).unwrap();
+    let (head, body) = text.split_once("\r\n\r\n").unwrap();
+    let code = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (code, body.to_string())
+}
+
+/// intercom#86: dcontroller switches the service off and on. Each change is written, answered
+/// 202 and ends the process with 75 (systemd restarts it); the off service holds no card, no port
+/// and no button and survives the "restart", and on brings the audio back.
+#[test]
+fn off_and_on_go_through_a_restart_and_off_holds_nothing_86() {
+    let mut service = Service::prepare(40, false);
+    let file = service.dir.path().join("cambox-state.json");
+    let mut config = std::fs::read_to_string(service.dir.path().join("config.toml")).unwrap();
+    config.push_str(&format!(
+        "state_file = \"{}\"\nmachine_name = \"linux-cam7\"\n",
+        file.display()
+    ));
+    std::fs::write(service.dir.path().join("config.toml"), config).unwrap();
+    service.start();
+    service.wait_running();
+    until("the status answers", || service.status().is_some());
+    let on = service.status().unwrap();
+    assert_eq!(on["state"], "on");
+    assert_eq!(on["switchable"], true);
+    assert_eq!(on["contract"], 2);
+    assert_eq!(on["machine"]["name"], "linux-cam7");
+
+    let start = Instant::now();
+    let (code, body) = put_state(service.status, "off");
+    assert_eq!(code, 202, "{body}");
+    assert!(body.contains("\"state\":\"off\""), "{body}");
+    let (_, _, exit) = service.wait_end(start);
+    assert_eq!(exit, Some(intercom_rig::RESTART_EXIT_CODE));
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "{\"state\":\"off\"}\n"
+    );
+
+    // systemd starts it again: off, only the status listener.
+    service.start();
+    until("the off status answers", || service.status().is_some());
+    let off = service.status().unwrap();
+    assert_eq!(off["state"], "off");
+    assert_eq!(off["health"], "ok");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(
+        service.holds_nothing(),
+        "an off service holds the card or the port"
+    );
+
+    let start = Instant::now();
+    let (code, body) = put_state(service.status, "on");
+    assert_eq!(code, 202, "{body}");
+    let (_, _, exit) = service.wait_end(start);
+    assert_eq!(exit, Some(intercom_rig::RESTART_EXIT_CODE));
+    service.start();
+    service.wait_running();
+    until("the on status answers", || service.status().is_some());
+    assert_eq!(service.status().unwrap()["state"], "on");
+}
+
+/// Without a state file the service is not switchable: a PUT is refused and changes nothing.
+#[test]
+fn without_a_state_file_a_put_is_refused_86() {
+    let service = Service::started(41);
+    until("the status answers", || service.status().is_some());
+    assert_eq!(service.status().unwrap()["switchable"], false);
+    let (code, body) = put_state(service.status, "off");
+    assert_eq!(code, 400, "{body}");
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(!service.port_free(), "the service must still run");
+}

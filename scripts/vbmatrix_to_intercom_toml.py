@@ -52,6 +52,9 @@ HUB = {
     "vban_bind": "0.0.0.0:6980",
     "sample_rate": 48000,
     "block_frames": 256,
+    # The machine's rig name for dcontroller's rig-service contract v2 (intercom#86, §2): the hub
+    # reports it in /api/status `machine.name`, never the hostname.
+    "machine": "strih-snv",
 }
 
 # The in-hub WebRTC phone leg (intercom#42 phase 4), emitted as the `[webrtc]` table for the `phones`
@@ -436,6 +439,7 @@ def render(model):
     out.append(f'vban_bind = "{hub["vban_bind"]}"')
     out.append(f'sample_rate = {hub["sample_rate"]}')
     out.append(f'block_frames = {hub["block_frames"]}')
+    out.append(f'machine = "{hub["machine"]}"')
     out.append("")
 
     # The in-hub WebRTC phone leg (intercom#42 phase 4) with the hub's Cloudflare TURN relay.

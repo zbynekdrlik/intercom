@@ -44,6 +44,8 @@ bind = "0.0.0.0:8790"
 vban_bind = "0.0.0.0:6980"
 sample_rate = 48000
 block_frames = 256
+# The machine's rig name for dcontroller's rig-service contract v2 (intercom#86).
+machine = "strih-pp"
 
 [webrtc]
 udp_bind = "0.0.0.0:6992"

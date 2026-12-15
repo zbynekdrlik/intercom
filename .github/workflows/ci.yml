@@ -105,7 +105,7 @@ jobs:
 
       # Default features = the `ndi` picture path (libndi loaded at run time, so no SDK here).
       - name: Clippy (intercom members)
-        run: cargo clippy -p intercom-vban -p intercom-hub --all-targets --locked -- -D warnings
+        run: cargo clippy -p intercom-vban -p intercom-rig -p intercom-hub --all-targets --locked -- -D warnings
 
       - name: Clippy (the cambox service and the shared audio crate)
         run: cargo clippy -p intercom-audio -p intercom-cambox --all-targets --locked -- -D warnings
@@ -114,7 +114,7 @@ jobs:
         run: cargo clippy -p intercom-hub --no-default-features --all-targets --locked -- -D warnings
 
       - name: Test (intercom members)
-        run: cargo test -p intercom-vban -p intercom-hub --locked
+        run: cargo test -p intercom-vban -p intercom-rig -p intercom-hub --locked
 
       - name: Test (the cambox service and the shared audio crate)
         run: cargo test -p intercom-audio -p intercom-cambox --locked

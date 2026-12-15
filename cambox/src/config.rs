@@ -2,8 +2,8 @@
 //! An unknown key, a missing required key or a bad value is an error with a reason, found before
 //! the card or UDP 6980 is touched.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
@@ -53,6 +53,18 @@ pub struct Config {
     /// 128-frame write, the 1 ms capture packet and the resampler's look-ahead).
     #[serde(default = "default_playback_lead_frames")]
     pub playback_lead_frames: i64,
+    /// The machine's rig name for dcontroller's rig-service contract v2 (intercom#86, §2), used
+    /// when mediabox wrote no `/etc/mediabox/machine.json`. Never derived from the hostname.
+    #[serde(default)]
+    pub machine_name: Option<String>,
+    /// Where the service's on/off survives a restart and a reboot (intercom#86, §3): a writable
+    /// path camera-box/mediabox chooses (the camera's root is read-only). Absent = the service is
+    /// not switchable (`switchable: false`, `PUT /api/state` refused).
+    #[serde(default)]
+    pub state_file: Option<PathBuf>,
+    /// Besides the box itself (loopback), the addresses allowed to `PUT /api/state`.
+    #[serde(default)]
+    pub controllers: Vec<IpAddr>,
 }
 
 fn default_card() -> String {
@@ -142,6 +154,19 @@ impl Config {
                 "limiter_threshold {} is not between 0.01 and 1",
                 self.limiter_threshold
             );
+        }
+        if let Some(name) = &self.machine_name {
+            if name.trim().is_empty() || name.trim() != name {
+                bail!("machine_name {name:?} must be a rig name without surrounding spaces");
+            }
+        }
+        if let Some(file) = &self.state_file {
+            if !file.is_absolute() {
+                bail!("state_file {} must be an absolute path", file.display());
+            }
+        }
+        if let Some(ip) = self.controllers.iter().find(|ip| ip.is_unspecified()) {
+            bail!("controllers: {ip} is not the address of one host");
         }
         let lead = LEAD_MARGIN_MIN_FRAMES..=LEAD_MARGIN_MAX_FRAMES;
         if !lead.contains(&self.playback_lead_frames) {

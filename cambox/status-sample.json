@@ -1,5 +1,8 @@
 {
  "schema_version": 1,
+ "app": "intercom-cambox",
+ "health": "ok",
+ "problems": [],
  "service": "intercom-cambox",
  "version": "<the release version>",
  "commit": "<the git commit of the build>",
@@ -147,5 +150,14 @@
   }
  ],
  "unconfigured_packets": 412,
- "foreign_packets": 0
+ "foreign_packets": 0,
+ "contract": 2,
+ "machine": {
+  "name": "linux-cam7",
+  "addresses": [
+   "10.77.9.67"
+  ]
+ },
+ "state": "on",
+ "switchable": true
 }

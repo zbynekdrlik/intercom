@@ -47,6 +47,7 @@ pub mod pip;
 pub mod pipe_fill;
 pub mod pktinfo;
 pub mod return_addr;
+pub mod rig_api;
 pub mod state;
 pub mod status;
 pub mod turn;

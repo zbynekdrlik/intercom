@@ -35,6 +35,7 @@ ndi = ["dep:libloading"]
 intercom-vban = { path = "../vban" }
 # The resampler and the fill controller, shared with the cambox service (intercom#55).
 intercom-audio = { path = "../audio" }
+intercom-rig = { path = "../rig" }
 # axum `ws` = the /ws live-state push; tokio `net`+`time`+`sync` = the UDP adapter + the output
 # re-resolve / TURN refresh timers + the watch channel the http layer reads (the bkshading service
 # skeleton). The block loop itself runs on its own OS thread, not on tokio's timer (issue 1401).
