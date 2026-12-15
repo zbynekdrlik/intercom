@@ -597,8 +597,13 @@ mod tests {
     }
 
     #[test]
-    fn live_ipv4_lists_loopback() {
-        // Every Linux box (and CI runner) has 127.0.0.1 on `lo`.
-        assert!(live_ipv4().contains(&Ipv4Addr::LOCALHOST));
+    fn live_ipv4_reads_the_real_interfaces_only() {
+        // Every Linux box (and CI runner) has 127.0.0.1 on `lo`, a virtual interface, and at least
+        // one real interface with an IPv4 address (dev1: enp38s0, the runner: eth0). A docker0 /
+        // virbr0 / tailscale0 address is no way to reach the machine on the rig (dev1 listed
+        // 172.17.0.1 and 192.168.122.1 as `machine.addresses` on v1.9.59).
+        let live = live_ipv4();
+        assert!(!live.contains(&Ipv4Addr::LOCALHOST), "{live:?}");
+        assert!(!live.is_empty());
     }
 }
