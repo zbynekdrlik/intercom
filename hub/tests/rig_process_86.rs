@@ -47,7 +47,7 @@ static NEXT_HUB: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize
 
 impl Hub {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         let ip = lan_ip();
         let port = free_tcp();
         let vban = free_udp();
@@ -134,7 +134,10 @@ impl Hub {
             }
             assert!(
                 Instant::now() < end,
-                "the hub answers /api/status:\n{}",
+                "the hub answers /api/status with machine.name {} (last seen: {:?}; a host with {} names its own machine):\n{}",
+                self.machine,
+                self.status().map(|s| s["machine"]["name"].clone()),
+                intercom_rig::MEDIABOX_MACHINE_FILE,
                 self.log()
             );
             std::thread::sleep(Duration::from_millis(50));

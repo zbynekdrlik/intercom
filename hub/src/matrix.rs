@@ -359,6 +359,9 @@ impl Matrix {
         if raw.hub.block_frames == 0 {
             bail!("hub.block_frames must be > 0");
         }
+        // intercom#86: the on/off file must survive a restart and a reboot (the cambox's rule).
+        intercom_rig::check_state_path(std::path::Path::new(&raw.hub.state_file))
+            .map_err(|e| anyhow!("hub.{e}"))?;
 
         // The Interkom picture (M3c): validate the `[video]` bounds at load — an out-of-range fps or
         // JPEG quality is a config error, caught here, never at rig startup.

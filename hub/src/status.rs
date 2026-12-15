@@ -120,6 +120,8 @@ pub struct ContractConfig {
     pub machine_name: Option<String>,
     pub mediabox_file: std::path::PathBuf,
     pub state: ServiceState,
+    /// Whether the hub can write its state file (decided at start, like the cambox's).
+    pub switchable: bool,
 }
 
 impl ContractConfig {
@@ -128,17 +130,18 @@ impl ContractConfig {
             machine_name,
             mediabox_file: intercom_rig::MEDIABOX_MACHINE_FILE.into(),
             state,
+            switchable: true,
         }
     }
 
-    /// The fields now. The hub always takes `PUT /api/state`, so it is switchable.
+    /// The fields now.
     pub fn fields(&self) -> ContractFields {
         let id = intercom_rig::machine_identity(
             &self.mediabox_file,
             self.machine_name.as_deref(),
             intercom_rig::live_ipv4,
         );
-        ContractFields::new(id.machine, self.state, true)
+        ContractFields::new(id.machine, self.state, self.switchable)
     }
 }
 

@@ -13,10 +13,7 @@ use crate::lead::{LEAD_MARGIN_FRAMES, LEAD_MARGIN_MAX_FRAMES, LEAD_MARGIN_MIN_FR
 /// The longest stream name the VBAN codec keeps (16 bytes with the closing NUL).
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
 
-/// Places a `state_file` may not be in: not kept across the service's restarts.
-/// `/run` (and its `/var/run` link) is a tmpfs: an off stored there is lost at the next reboot.
-pub const TEMPORARY_PLACES: [&str; 6] =
-    ["/tmp", "/var/tmp", "/dev/shm", "/run", "/var/run", "/proc"];
+pub use intercom_rig::TEMPORARY_PLACES;
 
 /// Where one configured hub is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,10 +109,7 @@ impl Config {
     /// the camera's root is read-only and the unit runs `ProtectSystem=strict`).
     pub fn writable_state_file(&self) -> Option<&Path> {
         let file = self.state_file.as_deref()?;
-        let dir = file.parent()?;
-        let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
-        // SAFETY: access only reads the NUL-terminated path.
-        (unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0).then_some(file)
+        intercom_rig::state_dir_writable(file).then_some(file)
     }
 
     /// What `hub` is. Only call it on a checked config.
@@ -176,26 +170,10 @@ impl Config {
                 bail!("machine_name {name:?} must be a rig name without surrounding spaces");
             }
         }
+        // Fatal on purpose, like any other config error (exit 78): an off stored in a temporary
+        // place would not survive the restart, so provisioning must name a persistent one.
         if let Some(file) = &self.state_file {
-            if !file.is_absolute() {
-                bail!("state_file {} must be an absolute path", file.display());
-            }
-            if file
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                bail!("state_file {} must not contain ..", file.display());
-            }
-            // The unit's DynamicUser gives the service a private /tmp and removes its IPC files at
-            // every stop, and /run is a tmpfs: an off stored there would not survive a restart or
-            // a reboot. Fatal on purpose, like any other config error (exit 78): provisioning
-            // must name a persistent place.
-            if let Some(place) = TEMPORARY_PLACES.iter().find(|p| file.starts_with(p)) {
-                bail!(
-                    "state_file {} is under {place}, which does not survive a restart: name a persistent directory",
-                    file.display()
-                );
-            }
+            intercom_rig::check_state_path(file).map_err(|e| anyhow::anyhow!(e))?;
         }
         if let Some(ip) = self.controllers.iter().find(|ip| ip.is_unspecified()) {
             bail!("controllers: {ip} is not the address of one host");

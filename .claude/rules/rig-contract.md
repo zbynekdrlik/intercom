@@ -40,13 +40,16 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
 
 - State file: JSON `{"state":"off"}\n`, missing = on, written tmp + fsync + rename
   (`StateFile`). Hub: `[hub] state_file` (default `/var/lib/intercom-hub/service-state.json`,
-  the unit's `StateDirectory`, no unit change). Cambox: `state_file` in its config, an absolute
+  the unit's `StateDirectory`, no unit change); the same path rule and switchable rule as the
+  cambox (review round 4): `Matrix::from_toml` refuses a bad path, a hub whose directory is not
+  writable at start reads `switchable: false` and answers every PUT 400 (an OFF one also warns). Cambox: `state_file` in its config, an absolute
   path camera-box chooses (the camera's root is read-only); absent, or its directory not
   writable for the service at start (`Config::writable_state_file`, `access(W_OK)`: the unit runs
   `DynamicUser` + `ProtectSystem=strict`, so camera-box ships a drop-in `ReadWritePaths=` on a
   persistent directory) = `switchable: false` and every PUT 400. Refused at load (a config error,
   exit 78, deliberately: provisioning must name a persistent place) under `/tmp`, `/var/tmp`,
-  `/dev/shm`, `/run`, `/var/run`, `/proc` (`TEMPORARY_PLACES`: private, removed per run or a tmpfs,
+  `/dev/shm`, `/run`, `/var/run`, `/var/lock`, `/proc` (`intercom_rig::TEMPORARY_PLACES` +
+  `check_state_path`, shared by both services; `state_dir_writable` = `switchable`: private, removed per run or a tmpfs,
   so an off would not survive a restart or a reboot; whole components, `/tmpfoo` is fine) or with a
   `..` component; tests put state files in `CARGO_TARGET_TMPDIR`.
 - `StateFile::save`: `Err` = the new state is not in place (500); `Ok(Some(warning))` = the rename

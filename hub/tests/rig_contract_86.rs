@@ -79,12 +79,28 @@ fn the_hub_toml_takes_a_machine_name_and_a_state_file() {
     );
     let with = SNV.replacen(
         "machine = \"strih-snv\"\n",
-        "state_file = \"/tmp/x.json\"\n",
+        "state_file = \"/srv/intercom/x.json\"\n",
         1,
     );
     let m = Matrix::from_toml(&with).unwrap();
     assert_eq!(m.hub.machine, None);
-    assert_eq!(m.hub.state_file, "/tmp/x.json");
+    assert_eq!(m.hub.state_file, "/srv/intercom/x.json");
+    // The cambox's rule (review round 4): never a temporary place, relative or with `..`.
+    for bad in [
+        "/tmp/x.json",
+        "/run/x.json",
+        "/var/lock/x.json",
+        "x.json",
+        "/var/../tmp/x.json",
+    ] {
+        let refused = SNV.replacen(
+            "machine = \"strih-snv\"\n",
+            &format!("state_file = \"{bad}\"\n"),
+            1,
+        );
+        let e = Matrix::from_toml(&refused).unwrap_err().to_string();
+        assert!(e.contains("hub.state_file"), "{bad}: {e}");
+    }
 }
 
 #[test]
@@ -389,4 +405,44 @@ fn main_wires_the_contract_86() {
     );
     assert!(unit.contains("StateDirectory=intercom-hub"));
     assert!(unit.contains("RestartForceExitStatus=75"));
+}
+
+/// A hub that cannot write its state file's directory reads `switchable: false` and refuses every
+/// PUT with 400, like a cambox without a writable `state_file` (review round 4).
+#[tokio::test]
+async fn a_hub_that_cannot_write_its_state_is_not_switchable() {
+    hub_log();
+    let mut c = contract(None, ServiceState::On);
+    c.switchable = intercom_rig::state_dir_writable(std::path::Path::new(
+        "/nonexistent/dir/service-state.json",
+    ));
+    assert!(!c.switchable);
+    assert!(!c.fields().switchable);
+    let status: StatusFn = Arc::new(move || off_status("1.9.59", "run", &c));
+    let restarts = Arc::new(AtomicUsize::new(0));
+    let counter = restarts.clone();
+    let app = state_router(
+        StateApi::new(
+            ServiceState::On,
+            StateFile::new("/nonexistent/dir/service-state.json"),
+            loopback(),
+            status,
+            Arc::new(move || {
+                counter.fetch_add(1, Ordering::SeqCst);
+            }),
+        )
+        .with_switchable(false),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(intercom_hub::http_serve::serve(
+        listener,
+        app,
+        DanteGuard::new(None, Vec::new()),
+        std::future::pending(),
+    ));
+    let (code, v) = put(&base, r#"{"state":"off"}"#, &[]).await;
+    assert_eq!(code, 400);
+    assert!(v.to_string().contains("not switchable"), "{v}");
+    assert_eq!(restarts.load(Ordering::SeqCst), 0);
 }

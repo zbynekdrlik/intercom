@@ -145,7 +145,11 @@ async fn main() -> Result<()> {
             intercom_rig::ServiceState::On
         }
     };
-    let contract = ContractConfig::new(matrix.hub.machine.clone(), service_state);
+    let mut contract = ContractConfig::new(matrix.hub.machine.clone(), service_state);
+    contract.switchable = intercom_rig::state_dir_writable(state_file.path());
+    if !contract.switchable {
+        tracing::warn!(file = %state_file.path().display(), "state: the hub cannot write its state file's directory: not switchable, every PUT /api/state is refused");
+    }
     log_machine(&contract);
     tracing::info!(state = service_state.as_str(), file = %state_file.path().display(), "state: the hub starts {}", service_state.as_str());
     if service_state == intercom_rig::ServiceState::Off {
@@ -424,6 +428,7 @@ async fn main() -> Result<()> {
         )),
     );
     let board = intercom_hub::status::StatusBoard::new().with_headset(proofs);
+    let switchable = contract.switchable;
     let board = Arc::new(board.with_contract(contract));
     let state_api = {
         let board = board.clone();
@@ -438,6 +443,7 @@ async fn main() -> Result<()> {
             Arc::new(move || board.status(&live.borrow().clone(), Instant::now())),
             Arc::new(move || request_restart(&restart)),
         )
+        .with_switchable(switchable)
     };
     let state = AppState {
         live: live_rx,
@@ -577,6 +583,16 @@ async fn run_off(
     ));
     // Off with no controller: nothing can switch it on again except removing the state file by
     // hand (review round 1). Say so loudly and on the Map.
+    let unwritable = (!contract.switchable).then(|| {
+        tracing::error!(
+            state_file = %state_file.path().display(),
+            "state: the hub is OFF and cannot write its state file: nothing can switch it on; make it writable or remove it"
+        );
+        format!(
+            "off, and {} is not writable: nothing can switch it on (make it writable or remove it)",
+            state_file.path().display()
+        )
+    });
     let stranded = controllers.addrs().is_empty().then(|| {
         tracing::error!(
             site_file = %matrix.hub.site_file,
@@ -593,7 +609,7 @@ async fn run_off(
         let contract = contract.clone();
         Arc::new(move || {
             let mut status = intercom_hub::status::off_status(VERSION, &run_id, &contract);
-            if let Some(problem) = &stranded {
+            for problem in stranded.iter().chain(&unwritable) {
                 status.health = intercom_hub::status::Health::Warn;
                 status.problems.push(problem.clone());
             }
@@ -610,6 +626,7 @@ async fn run_off(
             status_fn.clone(),
             Arc::new(move || request_restart(&restart)),
         )
+        .with_switchable(contract.switchable)
     };
     let status_route = {
         let status_fn = status_fn.clone();

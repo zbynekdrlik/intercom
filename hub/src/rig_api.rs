@@ -50,6 +50,9 @@ pub struct StateApi {
     pub controllers: Controllers,
     pub status: StatusFn,
     pub restart: RestartFn,
+    /// The state file's directory was writable at start (`intercom_rig::state_dir_writable`);
+    /// false = every PUT 400, like a cambox without a writable `state_file`.
+    pub switchable: bool,
     gate: Arc<ChangeGate>,
     refusals: Arc<RefusalLog>,
 }
@@ -68,9 +71,16 @@ impl StateApi {
             controllers,
             status,
             restart,
+            switchable: true,
             gate: Arc::new(ChangeGate::new()),
             refusals: Arc::new(RefusalLog::default()),
         }
+    }
+
+    /// Whether a PUT can be applied at all (see [`StateApi::switchable`]).
+    pub fn with_switchable(mut self, switchable: bool) -> Self {
+        self.switchable = switchable;
+        self
     }
 }
 
@@ -134,6 +144,16 @@ async fn put_state(
             }
         };
         return error(StatusCode::FORBIDDEN, why);
+    }
+    if !api.switchable {
+        tracing::warn!(%peer, user_agent = %agent, dcontroller_user = %user, file = %api.file.path().display(), "state: PUT refused, the hub cannot write its state file: not switchable");
+        return error(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "this hub is not switchable: it cannot write {}",
+                api.file.path().display()
+            ),
+        );
     }
     let body = match axum::body::to_bytes(Body::new(body), MAX_PUT_BYTES).await {
         Ok(b) => b,

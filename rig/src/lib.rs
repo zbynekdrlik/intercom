@@ -24,6 +24,56 @@ use serde::{Deserialize, Serialize};
 /// The contract version a service speaking this crate reports.
 pub const CONTRACT_VERSION: u32 = 2;
 
+/// Places a state file may not be in: private per run (`/tmp`, `/var/tmp` under `PrivateTmp`),
+/// removed at a stop (`/dev/shm`, `/run/user`) or a tmpfs lost at reboot (`/run` and its
+/// `/var/run` + `/var/lock` links), or not a file system at all (`/proc`).
+pub const TEMPORARY_PLACES: [&str; 7] = [
+    "/tmp",
+    "/var/tmp",
+    "/dev/shm",
+    "/run",
+    "/var/run",
+    "/var/lock",
+    "/proc",
+];
+
+/// The state file's path rule for both services: absolute, no `..`, never in a
+/// [`TEMPORARY_PLACES`] (whole components: `/tmpfoo` is fine). The error is the config error's text.
+pub fn check_state_path(file: &std::path::Path) -> Result<(), String> {
+    if !file.is_absolute() {
+        return Err(format!(
+            "state_file {} must be an absolute path",
+            file.display()
+        ));
+    }
+    if file
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!("state_file {} must not contain ..", file.display()));
+    }
+    if let Some(place) = TEMPORARY_PLACES.iter().find(|p| file.starts_with(p)) {
+        return Err(format!(
+            "state_file {} is under {place}, which does not survive a restart or a reboot: name a persistent directory",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Whether this process may create and rename files in `file`'s directory (`access(W_OK|X_OK)`,
+/// so a unit's `ReadWritePaths` / `ProtectSystem` and the dynamic uid all count): `switchable`.
+pub fn state_dir_writable(file: &std::path::Path) -> bool {
+    let Some(dir) = file.parent() else {
+        return false;
+    };
+    let Ok(c) = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    // SAFETY: access only reads the NUL-terminated path.
+    unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) == 0 }
+}
+
 /// mediabox's machine identity file (camera-box#1602): `{name, venue, addresses}`, written by root.
 pub const MEDIABOX_MACHINE_FILE: &str = "/etc/mediabox/machine.json";
 
@@ -452,6 +502,36 @@ mod tests {
             .expect("the directory sync must fail without read permission");
         assert!(warning.contains("not synced"), "{warning}");
         assert_eq!(f.load(), Ok(ServiceState::Off));
+    }
+
+    #[test]
+    fn the_state_path_rule() {
+        use std::path::Path;
+        for bad in [
+            "rel/s.json",
+            "/var/../tmp/s.json",
+            "/tmp/s.json",
+            "/var/tmp/s.json",
+            "/dev/shm/s.json",
+            "/run/s.json",
+            "/run/user/0/s.json",
+            "/var/run/s.json",
+            "/var/lock/s.json",
+            "/proc/s.json",
+        ] {
+            assert!(check_state_path(Path::new(bad)).is_err(), "{bad}");
+        }
+        for good in [
+            "/var/lib/intercom-hub/service-state.json",
+            "/tmpfoo/s.json",
+            "/runner/s.json",
+        ] {
+            assert_eq!(check_state_path(Path::new(good)), Ok(()), "{good}");
+        }
+        let d = tmpdir("writable");
+        assert!(state_dir_writable(&d.join("s.json")));
+        assert!(!state_dir_writable(Path::new("/nonexistent/dir/s.json")));
+        assert!(!state_dir_writable(Path::new("/proc/s.json")));
     }
 
     #[test]
