@@ -27,12 +27,23 @@ fn the_config_takes_a_machine_name_a_state_file_and_controllers() {
     assert_eq!(c.state_file, None);
     assert!(c.controllers.is_empty());
     assert!(!Contract::from_config(&c).switchable);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cambox-state.json");
     let c = Config::parse(&format!(
-        "{BASE}machine_name = \"linux-cam7\"\nstate_file = \"/var/lib/camera-box/cambox-state.json\"\ncontrollers = [\"10.77.8.10\"]\n"
+        "{BASE}machine_name = \"linux-cam7\"\nstate_file = \"{}\"\ncontrollers = [\"10.77.8.10\"]\n",
+        file.display()
     ))
     .unwrap();
     assert_eq!(c.machine_name.as_deref(), Some("linux-cam7"));
     assert!(Contract::from_config(&c).switchable);
+    assert_eq!(c.writable_state_file(), Some(file.as_path()));
+    // A state file the service cannot write (the camera's read-only root): not switchable.
+    let ro = Config::parse(&format!(
+        "{BASE}state_file = \"/proc/intercom-cambox-state.json\"\n"
+    ))
+    .unwrap();
+    assert!(!Contract::from_config(&ro).switchable);
+    assert_eq!(ro.writable_state_file(), None);
     assert_eq!(
         c.controllers,
         vec![IpAddr::V4(Ipv4Addr::new(10, 77, 8, 10))]
@@ -66,7 +77,11 @@ fn the_off_status_is_ok_and_off() {
         r#"{"name":"mediabox-besiedka-snv","addresses":["10.77.8.118"]}"#,
     )
     .unwrap();
-    let config = Config::parse(&format!("{BASE}state_file = \"/var/lib/x.json\"\n")).unwrap();
+    let config = Config::parse(&format!(
+        "{BASE}state_file = \"{}\"\n",
+        dir.path().join("state.json").display()
+    ))
+    .unwrap();
     let mut contract = Contract::from_config(&config);
     contract.mediabox_file = file;
     let v = serde_json::to_value(OffStatus::new(&config, &contract)).unwrap();
@@ -226,4 +241,57 @@ async fn an_unwritable_file_is_500_and_frees_the_gate() {
         assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR, "{v}");
     }
     assert!(!restarted(&a).await);
+}
+
+/// Built from the config: a relay on the box reaching the status listener's own address may
+/// switch, a state file the service cannot write makes every PUT a 400.
+#[tokio::test]
+async fn from_the_config_the_own_address_may_switch_and_a_read_only_file_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("s.json");
+    let own = "10.77.9.67";
+    let text = format!(
+        "stream_name = \"cam7\"\nhub = \"10.77.9.202\"\nstatus_bind = \"{own}:8793\"\nstate_file = \"{}\"\n",
+        file.display()
+    );
+    let config = Config::parse(&text).unwrap();
+    let status: StatusJson = Arc::new(|| json!({}));
+    let restart = Arc::new(Notify::new());
+    let a = Api {
+        api: StateApi::new(&config, ServiceState::On, status.clone(), restart.clone()),
+        file: file.clone(),
+        restart,
+        _dir: dir,
+    };
+    let stranger = IpAddr::V4(Ipv4Addr::new(10, 77, 9, 68));
+    assert_eq!(
+        put(&a, stranger, r#"{"state":"off"}"#, &[]).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (code, v) = put(&a, own.parse().unwrap(), r#"{"state":"off"}"#, &[]).await;
+    assert_eq!(code, StatusCode::ACCEPTED, "{v}");
+    assert_eq!(StateFile::new(&a.file).load(), Ok(ServiceState::Off));
+
+    let ro = Config::parse(
+        "stream_name = \"cam7\"\nhub = \"10.77.9.202\"\nstatus_bind = \"127.0.0.1:8793\"\nstate_file = \"/proc/x.json\"\n",
+    )
+    .unwrap();
+    let b = Api {
+        api: StateApi::new(&ro, ServiceState::On, status, Arc::new(Notify::new())),
+        file: "/proc/x.json".into(),
+        restart: Arc::new(Notify::new()),
+        _dir: tempfile::tempdir().unwrap(),
+    };
+    let (code, v) = put(&b, LOOPBACK, r#"{"state":"off"}"#, &[]).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("writable"), "{v}");
+}
+
+#[test]
+fn the_unit_restarts_on_75_86() {
+    let unit = include_str!("../../systemd/intercom-cambox.service");
+    assert!(unit.contains("Restart=on-failure"));
+    assert!(unit.contains("RestartForceExitStatus=75"));
+    assert!(!unit.contains("RestartPreventExitStatus=75"));
+    assert_eq!(intercom_rig::RESTART_EXIT_CODE, 75);
 }

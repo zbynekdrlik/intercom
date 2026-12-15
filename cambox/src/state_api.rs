@@ -7,13 +7,13 @@
 //! again; an off service starts only its status listener (`service::run_off`), so it holds no
 //! card, no UDP 6980 and no button.
 //!
-//! Who may write: the box itself (loopback: mediabox's machine service relays dcontroller's call,
-//! the status listener binds the box's own address) and the config's `controllers`. A request
-//! through a proxy header is refused. Without a `state_file` every PUT is refused (400,
+//! Who may write: the box itself (loopback, or the status listener's own address: mediabox's
+//! machine service relays dcontroller's call) and the config's `controllers`. A request
+//! through a proxy header is refused. Without a writable `state_file` every PUT is refused (400,
 //! `switchable: false`). Every applied change is logged with its caller (§5).
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,15 +64,19 @@ impl StateApi {
         status: StatusJson,
         restart: Arc<Notify>,
     ) -> Self {
+        let mut controllers = config.controllers.clone();
+        // A relay on the box that reaches the status on its own address (not loopback).
+        controllers.push(config.status_bind.ip());
         Self::with(
             current,
-            config.state_file.clone(),
-            config.controllers.clone(),
+            config.writable_state_file().map(Path::to_path_buf),
+            controllers,
             status,
             restart,
         )
     }
 
+    /// `file` = a state file the service can write (`None`: not switchable).
     pub fn with(
         current: ServiceState,
         file: Option<PathBuf>,
@@ -178,7 +182,7 @@ async fn put_state(
         tracing::warn!("state: PUT from {peer} refused, no state_file: the service is not switchable (user {user})");
         return error(
             StatusCode::BAD_REQUEST,
-            "this service is not switchable: its config has no state_file",
+            "this service is not switchable: its config has no writable state_file",
         );
     };
     if !api.gate.try_begin() {

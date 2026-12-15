@@ -247,7 +247,13 @@ impl StateFile {
             f.write_all(body.as_bytes())?;
             f.write_all(b"\n")?;
             f.sync_all()?;
-            std::fs::rename(&tmp, &self.path)
+            std::fs::rename(&tmp, &self.path)?;
+            // The rename itself survives a power cut only once its directory is synced.
+            let dir = match self.path.parent() {
+                Some(d) if !d.as_os_str().is_empty() => d,
+                _ => std::path::Path::new("."),
+            };
+            std::fs::File::open(dir)?.sync_all()
         };
         write().map_err(|e| format!("{}: {e}", self.path.display()))
     }

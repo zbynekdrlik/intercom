@@ -12,6 +12,8 @@ Type=simple
 # or a bind failure.
 ExecStart=/usr/local/bin/intercom-hub --config /etc/intercom-hub/intercom.toml
 Restart=on-failure
+# intercom#86: PUT /api/state exits 75 to restart into the new state, whatever Restart= says.
+RestartForceExitStatus=75
 RestartSec=5
 # Journal captures the periodic `intercom-hub: status …` line (levels/underruns) a dev1 watchdog reads.
 StandardOutput=journal

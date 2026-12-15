@@ -102,6 +102,17 @@ impl Config {
         Ok(config)
     }
 
+    /// The state file when the service can write it (intercom#86): its directory exists and is
+    /// writable for this process. `None` = not switchable (no `state_file`, or a read-only place:
+    /// the camera's root is read-only and the unit runs `ProtectSystem=strict`).
+    pub fn writable_state_file(&self) -> Option<&Path> {
+        let file = self.state_file.as_deref()?;
+        let dir = file.parent()?;
+        let c = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
+        // SAFETY: access only reads the NUL-terminated path.
+        (unsafe { libc::access(c.as_ptr(), libc::W_OK | libc::X_OK) } == 0).then_some(file)
+    }
+
     /// What `hub` is. Only call it on a checked config.
     pub fn hub_target(&self) -> Result<HubTarget> {
         parse_hub(&self.hub)

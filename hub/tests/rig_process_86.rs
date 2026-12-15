@@ -8,7 +8,7 @@
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::path::Path;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 fn free_tcp() -> u16 {
@@ -74,7 +74,7 @@ impl Hub {
             .arg(self.dir.path().join("hub.toml"))
             .arg("--turn-config")
             .arg(self.dir.path().join("no-turn.toml"))
-            .stdout(Stdio::null())
+            .stdout(log.try_clone().unwrap())
             .stderr(log)
             .spawn()
             .unwrap();
@@ -242,5 +242,31 @@ fn off_and_on_restart_the_real_hub_even_with_a_client_holding_a_connection_86() 
         "the on hub holds its VBAN socket again",
         Duration::from_secs(5),
         || hub.vban_held(),
+    );
+}
+
+/// Off with no controller in the site file: nothing could switch it on, so the off status warns
+/// and says how to get out (review round 1).
+#[test]
+fn an_off_hub_without_a_controller_warns_86() {
+    let mut hub = Hub::new();
+    std::fs::remove_file(hub.dir.path().join("site.toml")).unwrap();
+    std::fs::write(
+        hub.dir.path().join("service-state.json"),
+        "{\"state\":\"off\"}\n",
+    )
+    .unwrap();
+    hub.start();
+    let off = hub.status().unwrap();
+    assert_eq!(off["state"], "off");
+    assert_eq!(off["health"], "warn", "{off}");
+    let problem = off["problems"][0].as_str().unwrap();
+    assert!(problem.contains("no controller"), "{problem}");
+    assert!(!hub.vban_held());
+    assert_eq!(hub.put("on").0, 403);
+    assert!(
+        hub.log().contains("nothing can switch it on"),
+        "{}",
+        hub.log()
     );
 }

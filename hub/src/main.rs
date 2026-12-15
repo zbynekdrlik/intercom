@@ -543,9 +543,33 @@ async fn run_off(
     check_bind(&dante_guard, "bind", http_addr)?;
     let board = intercom_hub::status::StatusBoard::new();
     let run_id = board.run_id().to_string();
+    let controllers = intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
+        &matrix.hub.site_file,
+    ));
+    // Off with no controller: nothing can switch it on again except removing the state file by
+    // hand (review round 1). Say so loudly and on the Map.
+    let stranded = controllers.addrs().is_empty().then(|| {
+        tracing::error!(
+            site_file = %matrix.hub.site_file,
+            state_file = %state_file.path().display(),
+            "state: the hub is OFF and the site file names no controller: nothing can switch it on; fix the site file or remove the state file"
+        );
+        format!(
+            "off, and no controller in {} can switch it on (fix the site file or remove {})",
+            matrix.hub.site_file,
+            state_file.path().display()
+        )
+    });
     let status_fn: intercom_hub::rig_api::StatusFn = {
         let contract = contract.clone();
-        Arc::new(move || intercom_hub::status::off_status(VERSION, &run_id, &contract))
+        Arc::new(move || {
+            let mut status = intercom_hub::status::off_status(VERSION, &run_id, &contract);
+            if let Some(problem) = &stranded {
+                status.health = intercom_hub::status::Health::Warn;
+                status.problems.push(problem.clone());
+            }
+            status
+        })
     };
     let restart = Arc::new(tokio::sync::Notify::new());
     let api = {
@@ -553,9 +577,7 @@ async fn run_off(
         StateApi::new(
             intercom_rig::ServiceState::Off,
             state_file,
-            intercom_hub::config_api::Controllers::load_site(std::path::Path::new(
-                &matrix.hub.site_file,
-            )),
+            controllers,
             status_fn.clone(),
             Arc::new(move || request_restart(&restart)),
         )

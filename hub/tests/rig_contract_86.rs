@@ -379,4 +379,5 @@ fn main_wires_the_contract_86() {
         "exit 75 must restart the hub"
     );
     assert!(unit.contains("StateDirectory=intercom-hub"));
+    assert!(unit.contains("RestartForceExitStatus=75"));
 }

@@ -129,12 +129,16 @@ pub fn run<C: Card>(
             )?;
             let restart = Arc::new(tokio::sync::Notify::new());
             let status: StatusJson = {
-                let board = board.clone();
+                let (board, contract) = (board.clone(), contract.clone());
                 Arc::new(move || {
                     board
                         .read(Instant::now())
                         .and_then(|s| serde_json::to_value(s).ok())
-                        .unwrap_or_else(|| serde_json::json!({"state": "on"}))
+                        // No snapshot yet (the first second): the contract fields alone.
+                        .unwrap_or_else(|| {
+                            serde_json::to_value(contract.fields(ServiceState::On))
+                                .unwrap_or_default()
+                        })
                 })
             };
             let api = StateApi::new(config, ServiceState::On, status, restart.clone());

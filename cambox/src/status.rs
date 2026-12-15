@@ -234,7 +234,7 @@ impl Contract {
         Contract {
             machine_name: config.machine_name.clone(),
             mediabox_file: intercom_rig::MEDIABOX_MACHINE_FILE.into(),
-            switchable: config.state_file.is_some(),
+            switchable: config.writable_state_file().is_some(),
         }
     }
 

@@ -819,11 +819,13 @@ impl StatusBoard {
     /// The status of `state` now. The first read logs the hub's health; after that a changed
     /// health of the hub or of a link is logged once with its problems.
     pub fn status(&self, state: &HubState, now: Instant) -> HubStatus {
+        // The mediabox file and getifaddrs are read before the lock.
+        let contract = self.contract.as_ref().map(ContractConfig::fields);
         let mut guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let b = &mut *guard;
         let mut status = hub_status(state, &self.run_id, &mut b.watch, now);
-        if let Some(c) = &self.contract {
-            status.contract = c.fields();
+        if let Some(c) = contract {
+            status.contract = c;
         }
         if let Some(proofs) = &self.headset {
             apply_headset(&mut status.links, proofs);
