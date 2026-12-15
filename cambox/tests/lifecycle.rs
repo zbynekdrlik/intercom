@@ -518,7 +518,9 @@ fn put_state(addr: SocketAddrV4, state: &str) -> (u16, String) {
 #[test]
 fn off_and_on_go_through_a_restart_and_off_holds_nothing_86() {
     let mut service = Service::prepare(40, false);
-    let file = service.dir.path().join("cambox-state.json");
+    // Not under /tmp: the config refuses a state file there (a private /tmp per run).
+    let state_dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let file = state_dir.path().join("cambox-state.json");
     let mut config = std::fs::read_to_string(service.dir.path().join("config.toml")).unwrap();
     config.push_str(&format!(
         "state_file = \"{}\"\nmachine_name = \"linux-cam7\"\n",
@@ -578,4 +580,31 @@ fn without_a_state_file_a_put_is_refused_86() {
     assert_eq!(code, 400, "{body}");
     std::thread::sleep(Duration::from_millis(600));
     assert!(!service.port_free(), "the service must still run");
+}
+
+/// Off, and the state file's directory is no longer writable (another dynamic uid, a changed
+/// mount): nothing could switch it on, so the off status warns and names the file (review round 2).
+#[test]
+fn an_off_service_that_cannot_write_its_state_warns_86() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut service = Service::prepare(42, false);
+    let keep = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let state_dir = keep.path().join("state");
+    std::fs::create_dir(&state_dir).unwrap();
+    let file = state_dir.join("cambox-state.json");
+    std::fs::write(&file, "{\"state\":\"off\"}\n").unwrap();
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut config = std::fs::read_to_string(service.dir.path().join("config.toml")).unwrap();
+    config.push_str(&format!("state_file = \"{}\"\n", file.display()));
+    std::fs::write(service.dir.path().join("config.toml"), config).unwrap();
+    service.start();
+    until("the off status answers", || service.status().is_some());
+    let off = service.status().unwrap();
+    std::fs::set_permissions(&state_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(off["state"], "off");
+    assert_eq!(off["switchable"], false);
+    assert_eq!(off["health"], "warn", "{off}");
+    let problem = off["problems"][0].as_str().unwrap();
+    assert!(problem.contains("cambox-state.json"), "{problem}");
+    assert!(service.holds_nothing());
 }

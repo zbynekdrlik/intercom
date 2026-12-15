@@ -336,7 +336,23 @@ fn log_machine(contract: &Contract) {
 /// A switched-off service (intercom#86 §3): only the status page and `PUT /api/state`. No card,
 /// no UDP 6980, no button, no thread besides the runtime.
 fn run_off(config: &Config, contract: Contract) -> i32 {
-    let off = OffStatus::new(config, &contract);
+    let mut off = OffStatus::new(config, &contract);
+    // Off, and the state file can no longer be written (another dynamic uid, a changed mount):
+    // nothing can switch it on except removing the file by hand. Say so loudly and on the Map.
+    if config.writable_state_file().is_none() {
+        let file = config
+            .state_file
+            .as_deref()
+            .map_or_else(|| "the state file".to_string(), |f| f.display().to_string());
+        tracing::error!(
+            "state: the service is OFF and cannot write {file}: nothing can switch it on; make it writable or remove it"
+        );
+        off.health = "warn";
+        off.problems
+            .push(format!("off, and {file} is not writable: nothing can switch it on (make it writable or remove it)"));
+        off.reasons = off.problems.clone();
+        off.healthy = false;
+    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();

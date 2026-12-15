@@ -52,6 +52,19 @@ impl Hub {
             format!("[control]\ncontrollers = [\"{ip}\"]\n"),
         )
         .unwrap();
+        let hub = Hub {
+            dir,
+            http: SocketAddr::new(ip.into(), port),
+            vban,
+            child: None,
+        };
+        hub.write_config();
+        hub
+    }
+
+    /// The routing TOML for the current ports.
+    fn write_config(&self) {
+        let (dir, port, vban) = (&self.dir, self.http.port(), self.vban);
         let toml = format!(
             "[hub]\nbind = \"0.0.0.0:{port}\"\nvban_bind = \"127.0.0.1:{vban}\"\nsample_rate = 48000\nblock_frames = 256\nmachine = \"test-box\"\nstate_file = \"{state}\"\nsite_file = \"{site}\"\nlevels_file = \"{levels}\"\n\n[[participant]]\nname = \"mbc\"\nrole = \"program_ref\"\nadapter = \"vban\"\nhost = \"127.0.0.1\"\nin_stream = \"stream\"\nin_channels = 2\nout_channels = 0\n\n[[participant]]\nname = \"cutters\"\nrole = \"cutters\"\nadapter = \"none\"\nin_channels = 0\nout_channels = 2\n\n[[point]]\nsrc = \"mbc\"\nin_ch = 1\ndst = \"cutters\"\nout_ch = 1\n",
             state = dir.path().join("service-state.json").display(),
@@ -59,15 +72,30 @@ impl Hub {
             levels = dir.path().join("levels.toml").display(),
         );
         std::fs::write(dir.path().join("hub.toml"), toml).unwrap();
-        Hub {
-            dir,
-            http: SocketAddr::new(ip.into(), port),
-            vban,
-            child: None,
-        }
     }
 
+    /// Start the hub and wait for its status. The free ports are released before the hub binds
+    /// them, so another test may take one in between: a start that fails to bind picks new ports
+    /// and tries again (at most three times).
     fn start(&mut self) {
+        for _ in 0..3 {
+            if self.try_start() {
+                return;
+            }
+            let log = self.log();
+            assert!(log.contains("bind"), "the hub ended at start:\n{log}");
+            self.http.set_port(free_tcp());
+            self.vban = free_udp();
+            self.write_config();
+        }
+        panic!(
+            "the hub could not bind free ports three times:\n{}",
+            self.log()
+        );
+    }
+
+    /// `false` = the hub ended before answering.
+    fn try_start(&mut self) -> bool {
         let log = std::fs::File::create(self.dir.path().join("hub.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_intercom-hub"))
             .arg("--config")
@@ -79,11 +107,23 @@ impl Hub {
             .spawn()
             .unwrap();
         self.child = Some(child);
-        until(
-            "the hub answers /api/status",
-            Duration::from_secs(20),
-            || self.status().is_some(),
-        );
+        let end = Instant::now() + Duration::from_secs(20);
+        loop {
+            if self.status().is_some() {
+                return true;
+            }
+            if let Some(status) = self.child.as_mut().unwrap().try_wait().unwrap() {
+                self.child = None;
+                eprintln!("the hub ended at start ({status})");
+                return false;
+            }
+            assert!(
+                Instant::now() < end,
+                "the hub answers /api/status:\n{}",
+                self.log()
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     fn wait_exit(&mut self, within: Duration) -> ExitStatus {

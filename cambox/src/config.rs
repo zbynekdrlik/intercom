@@ -13,6 +13,9 @@ use crate::lead::{LEAD_MARGIN_FRAMES, LEAD_MARGIN_MAX_FRAMES, LEAD_MARGIN_MIN_FR
 /// The longest stream name the VBAN codec keeps (16 bytes with the closing NUL).
 pub const MAX_STREAM_NAME: usize = intercom_vban::VBAN_STREAM_NAME_SIZE - 1;
 
+/// Places a `state_file` may not be in: not kept across the service's restarts.
+pub const TEMPORARY_PLACES: [&str; 5] = ["/tmp", "/var/tmp", "/dev/shm", "/run/user", "/proc"];
+
 /// Where one configured hub is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubTarget {
@@ -174,6 +177,14 @@ impl Config {
         if let Some(file) = &self.state_file {
             if !file.is_absolute() {
                 bail!("state_file {} must be an absolute path", file.display());
+            }
+            // The unit's DynamicUser gives the service a private /tmp and removes its IPC and
+            // /run/user files at every stop: an off stored there would not survive the restart.
+            if let Some(place) = TEMPORARY_PLACES.iter().find(|p| file.starts_with(p)) {
+                bail!(
+                    "state_file {} is under {place}, which does not survive a restart: name a persistent directory",
+                    file.display()
+                );
             }
         }
         if let Some(ip) = self.controllers.iter().find(|ip| ip.is_unspecified()) {

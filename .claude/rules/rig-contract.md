@@ -43,7 +43,12 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   the unit's `StateDirectory`, no unit change). Cambox: `state_file` in its config, an absolute
   path camera-box chooses (the camera's root is read-only); absent, or its directory not
   writable for the service at start (`Config::writable_state_file`, `access(W_OK)`: the unit runs
-  `DynamicUser` + `ProtectSystem=strict`) = `switchable: false` and every PUT 400.
+  `DynamicUser` + `ProtectSystem=strict`, so camera-box ships a drop-in `ReadWritePaths=` on a
+  persistent directory) = `switchable: false` and every PUT 400. Refused at load under `/tmp`,
+  `/var/tmp`, `/dev/shm`, `/run/user`, `/proc` (`TEMPORARY_PLACES`: private or removed per run, so
+  an off would not survive the restart); tests put state files in `CARGO_TARGET_TMPDIR`.
+- `StateFile::save`: `Err` = the new state is not in place (500); `Ok(Some(warning))` = the rename
+  committed but the directory sync failed (a w+x dir without r): logged as a warn, still 202.
 - `PUT /api/state` exactly `{"state":"on"|"off"}`: 202 + the status with the new `state`; the
   same state 202 and nothing else; 400 bad body; 403 not allowed / any proxy header; 409 while a
   change applies (`ChangeGate`); 500 when the file is not written (the gate is released, the
@@ -52,11 +57,14 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   `RestartPreventExitStatus=78` leaves 75 restarting) and `RestartForceExitStatus=75`, so a
   drop-in changing `Restart=` cannot break switching. The hub ends its server gracefully first
   (the dlink leg's `stop()`), the cambox stops its audio thread like a SIGTERM.
-- **The hub's drain has a deadline (review round 1):** a graceful axum end waits for every
+- **The hub's drain has a deadline (review rounds 1-2):** a graceful axum end waits for every
   request in flight, and one stuck client (an unfinished upload, the endless `/interkom.mjpeg`)
-  kept the hub in its old state forever with the file already flipped. `request_restart` starts
-  a `restart-deadline` thread that exits 75 after `RESTART_DEADLINE` (3 s) with a warn line.
-  Pinned on the real binary (`hub/tests/rig_process_86.rs`, a request held open).
+  kept the hub in its old state forever with the file already flipped. `drain_bounded` cuts the
+  drain `RESTART_DEADLINE` (3 s) after the restart was asked (a Ctrl-C drain is never cut); THEN
+  the dlink leg says goodbye with its own `dlink::STOP_WAIT` (5 s), then exit 75. A
+  `restart-backstop` thread exits after `RESTART_BACKSTOP` (10 s >= both, pinned) should the
+  whole end still hang. Pinned on the real binary (`hub/tests/rig_process_86.rs`, a request held
+  open; a `/ws` upgrade does NOT hold the drain).
 - An OFF service starts only its API: hub `run_off` (`/api/status` = `off_status`,
   `/api/version`, `PUT /api/state`, behind the Dante guard; no Dante device, VBAN socket, card,
   WebRTC, levels listener); cambox `run_off` (status + PUT on `status_bind`; no card, UDP 6980,
@@ -64,6 +72,8 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
 - Who may PUT: hub = the site file's controllers (the `PUT /api/config` allowlist, no proxy
   header). Cambox = loopback, its `status_bind` address (mediabox's machine service relays from
   the box) + its config's `controllers` (IPv4-mapped peers count as IPv4), no proxy header.
+- An OFF cambox whose state file is no longer writable (another dynamic uid, a changed mount)
+  logs an error and reads `warn`, `healthy: false`, the file named in its problem.
 - An OFF hub whose site file names no controller can never be switched on remotely: it logs an
   error at start and its status reads `warn` with a problem naming the site file and the state
   file to remove.

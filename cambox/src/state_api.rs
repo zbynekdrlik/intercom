@@ -202,7 +202,8 @@ async fn put_state(
     }
     let path = file.path().display().to_string();
     match tokio::task::spawn_blocking(move || file.save(want)).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(warning))) => tracing::warn!("state: {warning}"),
         Ok(Err(e)) => {
             api.gate.end();
             tracing::error!("state: PUT from {peer} failed, {path} not written: {e}; the service keeps running as before (user {user})");

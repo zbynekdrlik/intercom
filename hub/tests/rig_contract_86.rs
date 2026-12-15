@@ -373,6 +373,15 @@ fn main_wires_the_contract_86() {
     assert!(main.contains("std::process::exit(intercom_rig::RESTART_EXIT_CODE)"));
     assert!(main.contains("board.with_contract(contract)"));
     assert_eq!(intercom_rig::RESTART_EXIT_CODE, 75);
+    // The drain is cut first, then the Dante device gets its whole goodbye wait (review round 2).
+    assert!(main.contains("drain_bounded(intercom_hub::http_serve::serve("));
+    let drain = main.find("let served = drain_bounded(").unwrap();
+    let goodbye = main.find("leg.stop()").unwrap();
+    assert!(drain < goodbye);
+    assert!(
+        intercom_hub::rig_api::RESTART_BACKSTOP
+            >= intercom_hub::rig_api::RESTART_DEADLINE + dlink::STOP_WAIT
+    );
     let unit = include_str!("../../systemd/intercom-hub.service");
     assert!(
         unit.contains("Restart=on-failure"),

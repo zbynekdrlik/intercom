@@ -27,7 +27,7 @@ fn the_config_takes_a_machine_name_a_state_file_and_controllers() {
     assert_eq!(c.state_file, None);
     assert!(c.controllers.is_empty());
     assert!(!Contract::from_config(&c).switchable);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let file = dir.path().join("cambox-state.json");
     let c = Config::parse(&format!(
         "{BASE}machine_name = \"linux-cam7\"\nstate_file = \"{}\"\ncontrollers = [\"10.77.8.10\"]\n",
@@ -39,7 +39,7 @@ fn the_config_takes_a_machine_name_a_state_file_and_controllers() {
     assert_eq!(c.writable_state_file(), Some(file.as_path()));
     // A state file the service cannot write (the camera's read-only root): not switchable.
     let ro = Config::parse(&format!(
-        "{BASE}state_file = \"/proc/intercom-cambox-state.json\"\n"
+        "{BASE}state_file = \"/sys/intercom-cambox-state.json\"\n"
     ))
     .unwrap();
     assert!(!Contract::from_config(&ro).switchable);
@@ -54,6 +54,10 @@ fn the_config_takes_a_machine_name_a_state_file_and_controllers() {
         "state_file = \"relative.json\"",
         "controllers = [\"0.0.0.0\"]",
         "controllers = [\"cam7.lan\"]",
+        "state_file = \"/tmp/cambox-state.json\"",
+        "state_file = \"/var/tmp/s.json\"",
+        "state_file = \"/dev/shm/s.json\"",
+        "state_file = \"/run/user/0/s.json\"",
     ] {
         assert!(Config::parse(&format!("{BASE}{bad}\n")).is_err(), "{bad}");
     }
@@ -70,7 +74,7 @@ fn health_follows_the_reasons() {
 
 #[test]
 fn the_off_status_is_ok_and_off() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let file = dir.path().join("machine.json");
     std::fs::write(
         &file,
@@ -104,7 +108,7 @@ struct Api {
 }
 
 fn api(current: ServiceState, with_file: bool, controllers: Vec<IpAddr>) -> Api {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let file = dir.path().join("state.json");
     let status: StatusJson =
         Arc::new(move || json!({"app": "intercom-cambox", "state": current.as_str()}));
@@ -234,7 +238,7 @@ async fn an_unwritable_file_is_500_and_frees_the_gate() {
         api,
         file: "/nonexistent/dir/state.json".into(),
         restart,
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
     };
     for _ in 0..2 {
         let (code, v) = put(&a, LOOPBACK, r#"{"state":"off"}"#, &[]).await;
@@ -247,7 +251,7 @@ async fn an_unwritable_file_is_500_and_frees_the_gate() {
 /// switch, a state file the service cannot write makes every PUT a 400.
 #[tokio::test]
 async fn from_the_config_the_own_address_may_switch_and_a_read_only_file_refuses() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let file = dir.path().join("s.json");
     let own = "10.77.9.67";
     let text = format!(
@@ -273,14 +277,14 @@ async fn from_the_config_the_own_address_may_switch_and_a_read_only_file_refuses
     assert_eq!(StateFile::new(&a.file).load(), Ok(ServiceState::Off));
 
     let ro = Config::parse(
-        "stream_name = \"cam7\"\nhub = \"10.77.9.202\"\nstatus_bind = \"127.0.0.1:8793\"\nstate_file = \"/proc/x.json\"\n",
+        "stream_name = \"cam7\"\nhub = \"10.77.9.202\"\nstatus_bind = \"127.0.0.1:8793\"\nstate_file = \"/sys/x.json\"\n",
     )
     .unwrap();
     let b = Api {
         api: StateApi::new(&ro, ServiceState::On, status, Arc::new(Notify::new())),
-        file: "/proc/x.json".into(),
+        file: "/sys/x.json".into(),
         restart: Arc::new(Notify::new()),
-        _dir: tempfile::tempdir().unwrap(),
+        _dir: tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap(),
     };
     let (code, v) = put(&b, LOOPBACK, r#"{"state":"off"}"#, &[]).await;
     assert_eq!(code, StatusCode::BAD_REQUEST, "{v}");

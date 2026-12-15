@@ -449,7 +449,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("bind HTTP {http_addr}"))?;
     // A connection on the Dante leg is closed at once (intercom#25); axum::serve has no accept hook.
-    let served = intercom_hub::http_serve::serve(
+    let served = drain_bounded(intercom_hub::http_serve::serve(
         listener,
         router(state)
             .merge(phone_router(PhoneApi::new(phone_leg)))
@@ -458,7 +458,7 @@ async fn main() -> Result<()> {
             .merge(state_router(state_api)),
         dante_guard,
         shutdown_or_restart(restart),
-    )
+    ))
     .await;
     // The Dante device says goodbye before the process ends, also when the server failed (its own
     // wait is dlink::STOP_WAIT).
@@ -477,16 +477,17 @@ static RESTART_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 fn request_restart(notify: &tokio::sync::Notify) {
     RESTART_REQUESTED.store(true, std::sync::atomic::Ordering::SeqCst);
     notify.notify_one();
-    // The graceful end waits for every request in flight; a client that never lets go (a stuck
-    // upload, the endless /interkom.mjpeg) must not keep the hub in its old state (review round 1).
+    // The backstop only (review round 2): `drain_bounded` ends the drain after RESTART_DEADLINE,
+    // then the Dante device says goodbye (its own wait, dlink::STOP_WAIT). Should the whole end
+    // still hang, this thread exits anyway.
     let spawned = std::thread::Builder::new()
-        .name("restart-deadline".into())
+        .name("restart-backstop".into())
         .spawn(|| {
-            std::thread::sleep(intercom_hub::rig_api::RESTART_DEADLINE);
+            std::thread::sleep(intercom_hub::rig_api::RESTART_BACKSTOP);
             tracing::warn!(
-                deadline_ms = intercom_hub::rig_api::RESTART_DEADLINE.as_millis() as u64,
+                backstop_ms = intercom_hub::rig_api::RESTART_BACKSTOP.as_millis() as u64,
                 code = intercom_rig::RESTART_EXIT_CODE,
-                "state: the server did not drain within the deadline (a client holds a request open), exiting now"
+                "state: the hub did not end within the backstop after the state change (the drain or the Dante goodbye hangs), exiting now"
             );
             std::process::exit(intercom_rig::RESTART_EXIT_CODE);
         });
@@ -503,6 +504,31 @@ fn exit_if_restart_requested() {
             "state: exiting so systemd restarts the hub into its new state"
         );
         std::process::exit(intercom_rig::RESTART_EXIT_CODE);
+    }
+}
+
+/// The server run, its graceful drain cut at [`intercom_hub::rig_api::RESTART_DEADLINE`] once a
+/// restart was asked (review round 1): a client that never lets go (a stuck upload, the endless
+/// `/interkom.mjpeg`) must not keep the hub in its old state. Dropping the server closes those
+/// connections; a Ctrl-C drain is not cut.
+async fn drain_bounded(
+    served: impl std::future::Future<Output = std::io::Result<()>>,
+) -> std::io::Result<()> {
+    let deadline = async {
+        while !RESTART_REQUESTED.load(std::sync::atomic::Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(intercom_hub::rig_api::RESTART_DEADLINE).await;
+    };
+    tokio::select! {
+        r = served => r,
+        () = deadline => {
+            tracing::warn!(
+                deadline_ms = intercom_hub::rig_api::RESTART_DEADLINE.as_millis() as u64,
+                "state: the HTTP drain did not finish within the deadline (a client holds a request open), closing it"
+            );
+            Ok(())
+        }
     }
 }
 
@@ -605,8 +631,13 @@ async fn run_off(
         .await
         .with_context(|| format!("bind HTTP {http_addr}"))?;
     tracing::info!(version = VERSION, %http_addr, "intercom-hub is OFF: only /api/status, /api/version and PUT /api/state answer");
-    intercom_hub::http_serve::serve(listener, router, dante_guard, shutdown_or_restart(restart))
-        .await?;
+    drain_bounded(intercom_hub::http_serve::serve(
+        listener,
+        router,
+        dante_guard,
+        shutdown_or_restart(restart),
+    ))
+    .await?;
     exit_if_restart_requested();
     Ok(())
 }

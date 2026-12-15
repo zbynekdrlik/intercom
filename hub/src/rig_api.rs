@@ -33,6 +33,9 @@ pub const RESTART_DELAY: Duration = Duration::from_millis(300);
 /// The longest a requested restart waits for the server to drain: a client holding a connection
 /// open (a phone's `/ws`, the endless `/interkom.mjpeg`) must never keep the hub from switching.
 pub const RESTART_DEADLINE: Duration = Duration::from_secs(3);
+/// The last resort after a requested restart: the drain's deadline plus the Dante device's own
+/// goodbye wait (`dlink::STOP_WAIT`, 5 s) plus a margin. Only a hang past both ends it here.
+pub const RESTART_BACKSTOP: Duration = Duration::from_secs(10);
 
 /// The status as it is now (on: the live board, off: [`crate::status::off_status`]).
 pub type StatusFn = Arc<dyn Fn() -> HubStatus + Send + Sync>;
@@ -164,7 +167,10 @@ async fn put_state(
     let file = api.file.clone();
     let saved = tokio::task::spawn_blocking(move || file.save(want)).await;
     match saved {
-        Ok(Ok(())) => {}
+        Ok(Ok(None)) => {}
+        Ok(Ok(Some(warning))) => {
+            tracing::warn!(%peer, file = %api.file.path().display(), "state: {warning}")
+        }
         Ok(Err(e)) => {
             api.gate.end();
             tracing::error!(%peer, user_agent = %agent, dcontroller_user = %user, from = api.current.as_str(), want = want.as_str(), file = %api.file.path().display(), error = %e, "state: PUT failed, the state file was not written; the hub keeps running as before");

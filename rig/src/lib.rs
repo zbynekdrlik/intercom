@@ -239,7 +239,11 @@ impl StateFile {
 
     /// Store `state`: a temporary file beside it, synced, then renamed over it, so a crash leaves
     /// the old state or the new one, never half a file.
-    pub fn save(&self, state: ServiceState) -> Result<(), String> {
+    ///
+    /// `Err` = the new state is NOT in place. `Ok(Some(warning))` = it is (the rename committed),
+    /// only syncing its directory failed, so a power cut right now could still undo it: the caller
+    /// logs the warning and goes on, since the state the next start reads is the new one.
+    pub fn save(&self, state: ServiceState) -> Result<Option<String>, String> {
         let tmp = self.path.with_extension("tmp");
         let body = serde_json::to_string(&StateJson { state }).map_err(|e| e.to_string())?;
         let write = || -> std::io::Result<()> {
@@ -247,15 +251,23 @@ impl StateFile {
             f.write_all(body.as_bytes())?;
             f.write_all(b"\n")?;
             f.sync_all()?;
-            std::fs::rename(&tmp, &self.path)?;
-            // The rename itself survives a power cut only once its directory is synced.
-            let dir = match self.path.parent() {
-                Some(d) if !d.as_os_str().is_empty() => d,
-                _ => std::path::Path::new("."),
-            };
-            std::fs::File::open(dir)?.sync_all()
+            std::fs::rename(&tmp, &self.path)
         };
-        write().map_err(|e| format!("{}: {e}", self.path.display()))
+        write().map_err(|e| format!("{}: {e}", self.path.display()))?;
+        // The rename itself survives a power cut only once its directory is synced.
+        let dir = match self.path.parent() {
+            Some(d) if !d.as_os_str().is_empty() => d,
+            _ => std::path::Path::new("."),
+        };
+        Ok(std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .err()
+            .map(|e| {
+                format!(
+                    "{} written, but its directory was not synced: {e}",
+                    self.path.display()
+                )
+            }))
     }
 }
 
@@ -410,17 +422,36 @@ mod tests {
         let d = tmpdir("state");
         let f = StateFile::new(d.join("service-state.json"));
         assert_eq!(f.load(), Ok(ServiceState::On));
-        f.save(ServiceState::Off).unwrap();
+        assert_eq!(f.save(ServiceState::Off).unwrap(), None);
         assert_eq!(f.load(), Ok(ServiceState::Off));
         assert_eq!(
             std::fs::read_to_string(f.path()).unwrap(),
             "{\"state\":\"off\"}\n"
         );
         assert!(!d.join("service-state.tmp").exists());
-        f.save(ServiceState::On).unwrap();
+        assert_eq!(f.save(ServiceState::On).unwrap(), None);
         assert_eq!(f.load(), Ok(ServiceState::On));
         std::fs::write(f.path(), "garbage").unwrap();
         assert!(f.load().is_err());
+    }
+
+    /// A directory the service may write into but not open (w+x, no r): the rename commits, only
+    /// the directory sync fails. That is a warning, never an error: the new state is in place.
+    #[test]
+    fn a_directory_that_cannot_be_synced_still_saves_with_a_warning() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmpdir("nosync");
+        let inner = d.join("wx");
+        std::fs::create_dir(&inner).unwrap();
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o300)).unwrap();
+        let f = StateFile::new(inner.join("s.json"));
+        let saved = f.save(ServiceState::Off);
+        std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let warning = saved
+            .unwrap()
+            .expect("the directory sync must fail without read permission");
+        assert!(warning.contains("not synced"), "{warning}");
+        assert_eq!(f.load(), Ok(ServiceState::Off));
     }
 
     #[test]
