@@ -122,7 +122,7 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   losing blocks under load is a dstack matter.
 - **W of an RX-only device = 15 ms (dlink v0.6.32; `dlink::RX_WORK_MARGIN_NS` since v0.6.106):**
   the hub is RX-only, so its pump margin is 1440 samples at 96 kHz, not 576;
-  P (13041666 ns) and the RX path are unchanged. A late pump catches up instead of re-bootstrapping.
+  P and the RX path are unchanged (P was 13041666 ns then; strih-snv 26 ms since intercom#92). A late pump catches up instead of re-bootstrapping.
   The pump WARN's `max_process_us` is that second's max.
 - **The unit:** `StateDirectory=intercom-hub` (ProtectSystem=strict leaves nothing else writable).
 - **`/api/state`:** `participants[].dlink` on the dlink participant only: device, iface,
@@ -229,7 +229,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   7.0 = P 8 ms, the step after the PP link fix dstack#487, 29.11.2026 max network latency 2362 us). History: 4.5 ms from 25.11 had a late packet and went back
   to the default 13.041666 ms (the exact default; 13.04 is rounded). A late packet in dstack's
   next-day read means back to the default. Pinned in `hub/tests/dlink_5.rs`.
-- strih-snv: default terms (50 late, 6.39 ms max; no margin). Change only on dstack's review.
+- strih-snv: `receive_buffer_ms = 25.0`, so P = 26 ms (intercom#92, owner 16.12.2026: the intercom has no
+  low-latency need; the default 13.04 ms went red on dcontroller whenever the hub's pump ran late on the busy
+  box, `behind_max_us` up to 21.6 ms on CPUs 0-1). Set in the converter's `DLINK`, never in the TOML by hand.
+  `hub/tests/support/dlink_sim.rs` strips it, so the intercom#56 model stays at the P it was measured at
+  (13.04 ms). Before: the default terms (50 late, 6.39 ms max).
 
 ## The optional pump margin `work_margin_ms` (intercom#56, dstack#526; OFF by default)
 
@@ -292,3 +296,23 @@ and the box's nginx keeps `127.0.0.1:8790`.
   once per 10 s, so a stalled journal write would hold that thread, as the existing ring-drop
   warning can. Nothing proves more than that (an earlier simulated "with vs without" test could not
   fail by construction and was removed, review round 1).
+
+## Dante dropouts on a strih box: read the history before touching placement (intercom#92, owner 16.12.2026)
+
+dcontroller's red FOH -> hub lines are the hub's own heartbeat late counter (0x8004): a packet older than
+P + one block at the READ, not on the wire (`dstack/src/media/rx/intake.rs`). When they rise, the hub's
+journal says why: `dstack::stream::watch: engine pump lost or overran blocks this second` (`missed=`,
+`cause=late`) and `dstack::media::late: RX holes`; per-thread run-queue wait comes from
+`/proc/<pid>/task/*/schedstat` (fields 2 and 3 over 10 s).
+
+The owner's rule after the 1.12 -> 16.12 episode: CPU placement, priority and buffer changes on a strih
+box went left-right for weeks because each session forgot the earlier moves. So:
+- **Read camera-box `.claude/rules/strih-cpu-map.md` "Attempt history" FIRST** (`gh api
+  repos/zbynekdrlik/camera-box/contents/.claude/rules/strih-cpu-map.md?ref=dev`). The hub was on 0-1 before
+  23.11 (rx holes), on CPU 0 from 1.12 (accepted on a 1.5 h quiet read, then failed every day:
+  2.6k-23k pump-lost seconds/day 10.-16.12), on 0-1 since 16.12 13:18 (CPU 1 = the Dante RX IRQ).
+- **Never propose or ask for a placement/priority change without the owner's go**, and never a single
+  core move as a fix: the box is CPU-bound; a move only trades which neighbour starves the hub. RT
+  priority for dlink's threads is rejected by the owner (risk to OBS / capture).
+- **A change is accepted only on a read under SERVICE load** (a production with all cameras), never on a
+  quiet window; the read goes on the ticket AND as a row in camera-box's attempt history.

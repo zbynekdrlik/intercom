@@ -105,6 +105,10 @@ DLINK = {
     # The FOH Dante sources send at 96 kHz and a Dante flow needs both ends at one rate (dstack
     # 3.11.2026): the device runs at it, dlink v0.5.20 halves it to the hub's 48 kHz.
     "network_rate": 96000,
+    # intercom#92 (owner 16.12.2026): the receive buffer of the Dante latency P = 1 ms network + this.
+    # The default (12.04 ms, P 13.04 ms) went red on dcontroller whenever the hub's pump ran late on the
+    # busy box (pump behind up to 21.6 ms on CPUs 0-1); the intercom has no low-latency need, so P 26 ms.
+    "receive_buffer_ms": 25.0,
     # The two Abletons' own Dante devices on the FOH PC, 96 kHz (dasio 3.11.2026; the owner: no
     # return to VB-Matrix, so the Yamaha card's TX is silent). A rename of a TX channel follows here.
     "subscribe": [
@@ -464,6 +468,9 @@ def render(model):
     out.append(f"rx = [{joined}]")
     for key in ("arc_port", "cmc_port", "flows_port", "process_id", "network_rate"):
         out.append(f"{key} = {DLINK[key]}")
+    out.append("# intercom#92 (owner 16.12.2026): P = 1 ms network latency + 25 ms = 26 ms; the default 13.04 ms")
+    out.append("# went red whenever the hub's pump ran late on the busy box.")
+    out.append(f"receive_buffer_ms = {DLINK['receive_buffer_ms']}")
     out.append("")
     for rx, tx_channel, tx_device in DLINK["subscribe"]:
         if rx not in DLINK["rx"]:

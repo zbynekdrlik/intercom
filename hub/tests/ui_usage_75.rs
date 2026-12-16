@@ -382,6 +382,11 @@ fn the_store_appends_lines_and_reads_them_back_after_a_restart() {
         .unwrap();
     wait_for("the batch", || store.summary(1).events == 3);
     let file = path.join(month_file_name(local_day(now).unwrap()));
+    // `record` counts the batch, then appends it after the aggregate's lock (no file I/O under
+    // it), so the summary can read 3 before the line is on disk: wait for the file itself.
+    wait_for("the month file", || {
+        std::fs::read_to_string(&file).is_ok_and(|t| t.lines().count() == 3)
+    });
     let lines: Vec<UsageEvent> = std::fs::read_to_string(&file)
         .unwrap()
         .lines()

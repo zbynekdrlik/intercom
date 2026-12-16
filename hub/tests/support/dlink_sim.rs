@@ -144,13 +144,25 @@ pub struct Outcome {
 /// The seconds after the holds at which the latency is read.
 pub const AFTER_S: [u64; 6] = [2, 10, 30, 60, 90, 119];
 
-/// strih-snv's `[dlink]` table with the key set or unset, loaded by the hub's own loader.
+/// The receive buffer strih-snv ships since intercom#92 (P 26 ms).
+const SNV_BUFFER: &str = "receive_buffer_ms = 25.0\n";
+
+/// strih-snv's `[dlink]` table with the key set or unset, loaded by the hub's own loader. The model's
+/// results were measured at the DEFAULT latency terms (P 13.04 ms, intercom#56, before intercom#92
+/// raised strih-snv to P 26 ms), so the shipped receive buffer is taken out: the pinned numbers and
+/// the matrix in `.claude/rules/strih-intercom-dlink.md` stay the ones measured.
 pub fn snv(work_margin_ms: Option<f64>) -> (Matrix, DlinkConfig, usize) {
     let at = "network_rate = 96000\n";
     assert_eq!(SNV.matches(at).count(), 1, "one [dlink] network_rate line");
+    assert_eq!(
+        SNV.matches(SNV_BUFFER).count(),
+        1,
+        "one shipped receive_buffer_ms line"
+    );
+    let base = SNV.replace(SNV_BUFFER, "");
     let text = match work_margin_ms {
-        Some(ms) => SNV.replace(at, &format!("{at}work_margin_ms = {ms:?}\n")),
-        None => SNV.to_string(),
+        Some(ms) => base.replace(at, &format!("{at}work_margin_ms = {ms:?}\n")),
+        None => base,
     };
     let m = Matrix::from_toml(&text).expect("strih-snv's TOML loads");
     let (d, id) = m.dlink_participant().expect("its Dante device");
