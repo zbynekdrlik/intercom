@@ -112,3 +112,9 @@ paths:
   + 10, the fake TURN key API at + 11). CI apt-installs `coturn` in the rust, coverage and web-e2e
   jobs; on dev1 run a `dpkg -x` copy through a wrapper (`.claude/rules/strih-intercom.md`, "The
   hub's own TURN relay").
+- A whole `cargo test -p intercom-hub` on a loaded dev1 (load ~38, 15.12.2026) timed out the
+  `webrtc_leg_42` crew tests (16 / 10 phones behind one key, a DTLS handshake timeout); the file
+  alone passed 18/18 in 7 s. Check `uptime` and rerun the file alone before suspecting a change;
+  CI's runner is the judge.
+- A test state file for the rig contract never goes under `/tmp` (the hub and the cambox refuse
+  it at load, intercom#86): use `tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))`.
