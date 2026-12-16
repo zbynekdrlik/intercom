@@ -292,3 +292,23 @@ and the box's nginx keeps `127.0.0.1:8790`.
   once per 10 s, so a stalled journal write would hold that thread, as the existing ring-drop
   warning can. Nothing proves more than that (an earlier simulated "with vs without" test could not
   fail by construction and was removed, review round 1).
+
+## Dante dropouts on a strih box: read the history before touching placement (intercom#92, owner 16.12.2026)
+
+dcontroller's red FOH -> hub lines are the hub's own heartbeat late counter (0x8004): a packet older than
+P + one block at the READ, not on the wire (`dstack/src/media/rx/intake.rs`). When they rise, the hub's
+journal says why: `dstack::stream::watch: engine pump lost or overran blocks this second` (`missed=`,
+`cause=late`) and `dstack::media::late: RX holes`; per-thread run-queue wait comes from
+`/proc/<pid>/task/*/schedstat` (fields 2 and 3 over 10 s).
+
+The owner's rule after the 1.12 -> 16.12 episode: CPU placement, priority and buffer changes on a strih
+box went left-right for weeks because each session forgot the earlier moves. So:
+- **Read camera-box `.claude/rules/strih-cpu-map.md` "Attempt history" FIRST** (`gh api
+  repos/zbynekdrlik/camera-box/contents/.claude/rules/strih-cpu-map.md?ref=dev`). The hub was on 0-1 before
+  23.11 (rx holes), on CPU 0 from 1.12 (accepted on a 1.5 h quiet read, then failed every day:
+  2.6k-23k pump-lost seconds/day 10.-16.12), on 0-1 since 16.12 13:18 (CPU 1 = the Dante RX IRQ).
+- **Never propose or ask for a placement/priority change without the owner's go**, and never a single
+  core move as a fix: the box is CPU-bound; a move only trades which neighbour starves the hub. RT
+  priority for dlink's threads is rejected by the owner (risk to OBS / capture).
+- **A change is accepted only on a read under SERVICE load** (a production with all cameras), never on a
+  quiet window; the read goes on the ticket AND as a row in camera-box's attempt history.
