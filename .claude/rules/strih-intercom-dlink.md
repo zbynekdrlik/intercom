@@ -152,6 +152,10 @@ Both `dlink` and the `dstack` dev-dependency move together in `hub/Cargo.toml`; 
 week (Wednesday morning) and sends ONE upgrade ask with notes measured from our pin; take that tag
 then, release, and send dstack and camera-box the tag + the
 `intercom-hub-linux-amd64.tar.gz.sha256` value.
+The resend server (v0.6.261, on for dlink's `normal` profile) listens on UDP `31848 + slot`
+(strih-snv 31849, strih-pp 31850): the box's leg filter must let it in (dstack's generic filter
+covers 29800-31879). A consumer workspace does NOT get dstack's `[patch.crates-io] cpal`
+(v0.6.293); the hub has no cpal, so nothing to add.
 Read dstack's CHANGELOG between the two tags first: a `Port:` line names an API that moved
 (v0.6.22: `Config::latency_ns` gone, `budget_ns` replaces it) and a test that pinned the old value.
 Then run the 96k test under CPU contention before pushing: CI's Coverage runner is slow enough to
@@ -220,8 +224,9 @@ and the box's nginx keeps `127.0.0.1:8790`.
 
 ## The deployed latency terms (intercom#46, 21.11.2026)
 
-- strih-pp: `receive_buffer_ms = 7.0`, so P = 8 ms (dstack#381, after the PP link fix dstack#487;
-  29.11.2026 max network latency 2362 us). History: 4.5 ms from 25.11 had a late packet and went back
+- strih-pp: `receive_buffer_ms = 5.0`, so P = 6 ms (dstack#381, intercom#77, 16.12.2026, with dstack
+  v0.6.298's #526 pump fixes; a late packet in dstack's read of the 20.12 PP service puts it back to
+  7.0 = P 8 ms, the step after the PP link fix dstack#487, 29.11.2026 max network latency 2362 us). History: 4.5 ms from 25.11 had a late packet and went back
   to the default 13.041666 ms (the exact default; 13.04 is rounded). A late packet in dstack's
   next-day read means back to the default. Pinned in `hub/tests/dlink_5.rs`.
 - strih-snv: default terms (50 late, 6.39 ms max; no margin). Change only on dstack's review.
@@ -242,7 +247,7 @@ and the box's nginx keeps `127.0.0.1:8790`.
 - **The baseline of a trial is the SAME build with the key unset**, compared with the key set,
   never 1.9.37 (which also lacks the late-pass log below).
 - **Install note:** the release package also carries `intercom.strih-pp.toml` with
-  `receive_buffer_ms = 7.0` (P = 8 ms, dstack#381). A build for dstack#526 must NOT be installed on
+  `receive_buffer_ms = 5.0` (P = 6 ms since 1.9.61, dstack#381; 7.0 / P 8 ms before). A build for dstack#526 must NOT be installed on
   strih-pp: dstack#381 is a separate step after 2.12.2026 and needs dstack's OK for its 24 h read.
 - **Rollback order:** REMOVE the key from `/etc/intercom-hub/intercom.toml` FIRST, then install
   1.9.37 or 1.9.38: both refuse an unknown `[dlink]` key and would not start.
