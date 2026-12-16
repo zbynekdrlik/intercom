@@ -122,7 +122,7 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   losing blocks under load is a dstack matter.
 - **W of an RX-only device = 15 ms (dlink v0.6.32; `dlink::RX_WORK_MARGIN_NS` since v0.6.106):**
   the hub is RX-only, so its pump margin is 1440 samples at 96 kHz, not 576;
-  P (13041666 ns) and the RX path are unchanged. A late pump catches up instead of re-bootstrapping.
+  P and the RX path are unchanged (P was 13041666 ns then; strih-snv 26 ms since intercom#92). A late pump catches up instead of re-bootstrapping.
   The pump WARN's `max_process_us` is that second's max.
 - **The unit:** `StateDirectory=intercom-hub` (ProtectSystem=strict leaves nothing else writable).
 - **`/api/state`:** `participants[].dlink` on the dlink participant only: device, iface,
@@ -229,7 +229,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   7.0 = P 8 ms, the step after the PP link fix dstack#487, 29.11.2026 max network latency 2362 us). History: 4.5 ms from 25.11 had a late packet and went back
   to the default 13.041666 ms (the exact default; 13.04 is rounded). A late packet in dstack's
   next-day read means back to the default. Pinned in `hub/tests/dlink_5.rs`.
-- strih-snv: default terms (50 late, 6.39 ms max; no margin). Change only on dstack's review.
+- strih-snv: `receive_buffer_ms = 25.0`, so P = 26 ms (intercom#92, owner 16.12.2026: the intercom has no
+  low-latency need; the default 13.04 ms went red on dcontroller whenever the hub's pump ran late on the busy
+  box, `behind_max_us` up to 21.6 ms on CPUs 0-1). Set in the converter's `DLINK`, never in the TOML by hand.
+  `hub/tests/support/dlink_sim.rs` strips it, so the intercom#56 model stays at the P it was measured at
+  (13.04 ms). Before: the default terms (50 late, 6.39 ms max).
 
 ## The optional pump margin `work_margin_ms` (intercom#56, dstack#526; OFF by default)
 

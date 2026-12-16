@@ -1217,9 +1217,10 @@ fn a_latency_term_at_either_end_of_the_range_is_accepted() {
 // network peaks up to 4.24 ms, so it went back to 13.04 ms. After the PP link fix (dstack#487),
 // the 29.11 service peaked at 2362 us network latency, so P steps to 8 ms = the default 1 ms
 // network latency + a 7 ms receive buffer. intercom#77 (16.12.2026, dstack v0.6.298 with the #526
-// pump fixes): P steps to 6 ms = 1 ms + a 5 ms receive buffer. strih-snv keeps the default terms.
+// pump fixes): P steps to 6 ms = 1 ms + a 5 ms receive buffer. intercom#92 (owner 16.12.2026): strih-snv
+// goes from the default 13.04 ms to P 26 ms = 1 ms + a 25 ms receive buffer (the pump ran up to 21.6 ms late).
 #[test]
-fn strih_pp_runs_6_ms_and_strih_snv_the_default_13_04_ms() {
+fn strih_pp_runs_6_ms_and_strih_snv_26_ms() {
     let pp = Matrix::from_toml(include_str!("../../intercom.strih-pp.toml"))
         .unwrap()
         .dlink
@@ -1240,9 +1241,10 @@ fn strih_pp_runs_6_ms_and_strih_snv_the_default_13_04_ms() {
         .unwrap();
     assert_eq!(
         (snv.network_latency_ms, snv.receive_buffer_ms),
-        (None, None),
-        "strih-snv keeps the default terms"
+        (None, Some(25.0)),
+        "strih-snv: 1 ms network (default) + 25 ms buffer"
     );
     let split = snv.link_config(48_000).split().unwrap();
-    assert_eq!(split.latency_ns, 13_041_666, "strih-snv: P = 13.04 ms");
+    assert_eq!(split.receive_buffer_ns, 25_000_000);
+    assert_eq!(split.latency_ns, 26_000_000, "strih-snv: P = 26 ms");
 }

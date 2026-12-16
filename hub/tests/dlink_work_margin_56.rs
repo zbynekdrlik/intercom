@@ -36,8 +36,9 @@ fn before_the_key(d: &DlinkConfig) -> dlink::Config {
         })
         .process_id(d.process_id.unwrap())
         .network_rate(96_000);
-    if d.receive_buffer_ms.is_some() {
-        c = c.receive_buffer_ns(5_000_000);
+    if let Some(ms) = d.receive_buffer_ms {
+        // strih-pp 5 ms (intercom#77), strih-snv 25 ms (intercom#92): whole ms in both TOMLs.
+        c = c.receive_buffer_ns(ms as u64 * 1_000_000);
     }
     for sub in &d.subscribe {
         let i = d.rx.iter().position(|r| *r == sub.rx).unwrap();
@@ -49,10 +50,11 @@ fn before_the_key(d: &DlinkConfig) -> dlink::Config {
 #[test]
 fn unset_both_shipped_tomls_keep_today_s_config_and_split() {
     // (TOML, P, the receive buffer, the hand-off lead H in samples, the RX path): the numbers of
-    // 1.9.38 (dlink v0.6.215; strih-pp P 6 ms since 1.9.61, intercom#77), W 1440 samples = 15 ms on
+    // 1.9.38 (dlink v0.6.215; strih-pp P 6 ms since 1.9.61, intercom#77; strih-snv P 26 ms since
+    // 1.9.63, intercom#92), W 1440 samples = 15 ms on
     // both.
     for (name, toml, p, buffer, lead, path) in [
-        ("strih-snv", SNV, 13_041_666, 12_041_666, 375, 14_999_999),
+        ("strih-snv", SNV, 26_000_000, 25_000_000, 748, 27_958_333),
         ("strih-pp", PP, 6_000_000, 5_000_000, 172, 7_958_333),
     ] {
         assert!(!toml.contains("work_margin"), "{name}: no shipped value");
