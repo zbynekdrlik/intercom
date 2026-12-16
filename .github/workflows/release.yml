@@ -61,6 +61,9 @@ jobs:
       - name: WebKitGTK and ALSA runtimes for the --version checks
         run: |
           set -euo pipefail
+          # The runner image's packages.microsoft.com source answers 403 (15./16.12.2026, intercom#77) and fails
+          # the whole update; nothing here installs from it, so it goes first.
+          { sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libwebkit2gtk-4.1-0 libasound2t64
 

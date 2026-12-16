@@ -118,3 +118,10 @@ paths:
   CI's runner is the judge.
 - A test state file for the rig contract never goes under `/tmp` (the hub and the cambox refuse
   it at load, intercom#86): use `tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR"))`.
+
+## The runner's packages.microsoft.com source (intercom#77, 15./16.12.2026)
+
+The GitHub ubuntu-24.04 image ships an apt source on `packages.microsoft.com` that started answering
+403 (`InRelease ... is no longer signed`), which fails the whole `apt-get update` (the tray job on
+15.12, the release tarball on 16.12). No job installs from it, so every `sudo apt-get update` in
+`ci.yml` and `release.yml` first removes any source file naming it. A new apt step takes the same line.
