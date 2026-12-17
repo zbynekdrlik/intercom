@@ -20,9 +20,9 @@ status_bind = "127.0.0.1:8793"
 # false = this box has no power button: the mic then stays muted for good.
 # button = true
 
-# sidetone_gain = 100.0
+# sidetone_gain = 68.0
 # mic_gain = 12.0
-# headphone_gain = 8.0
+# headphone_gain = 5.5
 # limiter_enabled = true
 # limiter_threshold = 0.5
 
