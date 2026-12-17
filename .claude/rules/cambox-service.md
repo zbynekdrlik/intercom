@@ -136,10 +136,11 @@ value with it first.
 
 ## Headset loudness (intercom#96, owner by ear on cam5, 17.12.2026)
 
-- Return -> headset = `headphone_gain` (default 8x = +18.1 dB, clamped at full scale) + the card's
-  `PCM` (CSCTEK 0573:1573: -64..-8 dB, 842 of 896 = -11.38 dB). The clip comes BEFORE the card, so a
+- Return -> headset = `headphone_gain` (default 5.5x = +14.8 dB, clamped at full scale) + the card's
+  `PCM` (CSCTEK 0573:1573: -64..-8 dB), which belongs at its maximum, 896 = -8.00 dB: the same loudness
+  as the 8x at -11.38 dB he approved, with more room before the clip. The clip comes BEFORE the card, so a
   bigger gain lifts only the noise once speech is loud. Never raise it again for "too quiet": first
   the cutter's distance to the mic, then the gain knob on his sound card.
 - `PCM` and `Mic` belong to camera-box's setup, not to this service. On 17.12.2026 `PCM` differed:
   cam1/3/4 -19.75, cam2 -8.00, cam5/6/7 -11.38 dB. Read it before comparing two cameras by ear.
-- The sidetone (`sidetone_gain` 100x) passes the same `PCM`.
+- The sidetone (`sidetone_gain` 68x, was 100x at -11.38 dB) passes the same `PCM`.

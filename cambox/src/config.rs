@@ -75,16 +75,18 @@ fn default_card() -> String {
 fn default_true() -> bool {
     true
 }
+/// 100 until 17.12.2026; lowered with the headset card raised to its maximum (intercom#96).
 fn default_sidetone_gain() -> f32 {
-    100.0
+    68.0
 }
 fn default_mic_gain() -> f32 {
     12.0
 }
 /// 15 until 17.12.2026: the cutters' mic already arrives near full scale, so 15x clipped the speech
-/// and lifted only the noise (intercom#96). 8 is the owner's choice by ear on cam5.
+/// and lifted only the noise (intercom#96). 5.5 with the card's `PCM` at its maximum (-8 dB) is as
+/// loud as the 8x at -11.4 dB the owner chose by ear on cam5, with 3.3 dB more room before the clip.
 fn default_headphone_gain() -> f32 {
-    8.0
+    5.5
 }
 fn default_limiter_threshold() -> f32 {
     0.5
@@ -251,8 +253,8 @@ mod tests {
         assert_eq!((c.card.as_str(), c.button), ("HID", true));
         assert_eq!(
             (c.sidetone_gain, c.mic_gain, c.headphone_gain),
-            (100.0, 12.0, 8.0),
-            "8x headphones: the owner's value by ear (intercom#96)"
+            (68.0, 12.0, 5.5),
+            "the loudness the owner chose by ear, with the card at its maximum (intercom#96)"
         );
         assert_eq!((c.limiter_enabled, c.limiter_threshold), (true, 0.5));
         assert_eq!(c.playback_lead_frames, 256);
