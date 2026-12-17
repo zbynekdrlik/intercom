@@ -574,7 +574,13 @@ fn participant_link(
                     Some(_) => {}
                 }
             }
-            if p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none()) {
+            // A camera without an address was never heard since the start (its first packet sets
+            // one) and its name is unknown here: it is at the other venue, not a fault
+            // (intercom#69). Any other output without an address is a config or DNS error.
+            let unaddressed =
+                p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none());
+            let absent = unaddressed && p.role == CAMBOX_ROLE;
+            if unaddressed && !absent {
                 j.warn(format!("no address to send {name}'s mix to"));
             }
             let addr = p
@@ -586,6 +592,7 @@ fn participant_link(
                 .unwrap_or_else(|| "any sender".to_string());
             let line = format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s));
             match idle {
+                _ if absent => format!("{addr} not on this network"),
                 Some(i) => format!("{line}, {i}"),
                 None => line,
             }
