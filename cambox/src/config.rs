@@ -249,7 +249,8 @@ mod tests {
         assert_eq!((c.card.as_str(), c.button), ("HID", true));
         assert_eq!(
             (c.sidetone_gain, c.mic_gain, c.headphone_gain),
-            (100.0, 12.0, 15.0)
+            (100.0, 12.0, 8.0),
+            "8x headphones: the owner's value by ear (intercom#96)"
         );
         assert_eq!((c.limiter_enabled, c.limiter_threshold), (true, 0.5));
         assert_eq!(c.playback_lead_frames, 256);
