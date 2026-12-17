@@ -574,12 +574,12 @@ fn participant_link(
                     Some(_) => {}
                 }
             }
-            // A camera without an address was never heard since the start (its first packet sets
-            // one) and its name is unknown here: it is at the other venue, not a fault
-            // (intercom#69). Any other output without an address is a config or DNS error.
+            // A camera whose name does not resolve here and that was never heard since the start is
+            // at the other venue, not a fault (intercom#69). One that IS heard without an address
+            // (no steady source to learn it from) gets no mix: a fault, as on any other output.
             let unaddressed =
                 p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none());
-            let absent = unaddressed && p.role == CAMBOX_ROLE;
+            let absent = unaddressed && p.role == CAMBOX_ROLE && p.last_rx_age_ms.is_none();
             if unaddressed && !absent {
                 j.warn(format!("no address to send {name}'s mix to"));
             }
@@ -592,7 +592,7 @@ fn participant_link(
                 .unwrap_or_else(|| "any sender".to_string());
             let line = format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s));
             match idle {
-                _ if absent => format!("{addr} not on this network"),
+                _ if absent => format!("{addr} has no address here, never heard"),
                 Some(i) => format!("{line}, {i}"),
                 None => line,
             }
