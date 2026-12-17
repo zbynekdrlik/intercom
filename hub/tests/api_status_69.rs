@@ -474,9 +474,7 @@ fn dante_refusals_and_a_picture_error_warn_the_hub() {
     );
 }
 
-#[test]
-fn a_vban_output_without_an_address_warns() {
-    let mut s = healthy();
+fn without_an_address(mut s: HubState) -> HubState {
     s.attach_return_addrs(vec![(
         0,
         intercom_hub::return_addr::ReturnAddrState {
@@ -484,9 +482,32 @@ fn a_vban_output_without_an_address_warns() {
             source: intercom_hub::return_addr::ReturnSource::Unresolved,
         },
     )]);
-    let cam = status(&s);
+    s
+}
+
+#[test]
+fn a_camera_at_the_other_venue_is_no_fault() {
+    // 2026-12-17 (dcontroller, intercom#69): the cameras at PP have no address on the SNV network,
+    // and the healthy strih-snv hub read "4 parts down" on the Map.
+    let mut s = healthy();
+    s.participants[0].last_rx_age_ms = None;
+    let st = status(&without_an_address(s));
+    let cam = link(&st, "cam7");
+    assert_eq!(cam.health, Health::Ok, "{:?}", cam.problems);
+    assert!(cam.problems.is_empty(), "{:?}", cam.problems);
+    assert!(
+        cam.detail.starts_with("cam7.lan not on this network"),
+        "{}",
+        cam.detail
+    );
+}
+
+#[test]
+fn another_vban_output_without_an_address_warns() {
+    let mut s = healthy();
+    s.participants[0].role = "program_ref".to_string();
     assert_eq!(
-        link(&cam, "cam7").problems,
+        link(&status(&without_an_address(s)), "cam7").problems,
         ["no address to send cam7's mix to"]
     );
 }
