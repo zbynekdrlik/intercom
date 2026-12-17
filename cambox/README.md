@@ -143,7 +143,7 @@ starts is exit code 78, which the unit does not restart. An unknown key is an er
 | `button` | true or false | `true` | |
 | `sidetone_gain` | number | `100.0` | 0 to 1000 |
 | `mic_gain` | number | `12.0` | 0 to 1000 |
-| `headphone_gain` | number | `15.0` | 0 to 1000 |
+| `headphone_gain` | number | `8.0` | 0 to 1000 |
 | `limiter_enabled` | true or false | `true` | |
 | `limiter_threshold` | number | `0.5` | 0.01 to 1 |
 | `playback_lead_frames` | whole number | `256` | 64 to 768 (frames at 48 kHz before each write; see Sidetone latency) |

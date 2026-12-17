@@ -81,8 +81,10 @@ fn default_sidetone_gain() -> f32 {
 fn default_mic_gain() -> f32 {
     12.0
 }
+/// 15 until 17.12.2026: the cutters' mic already arrives near full scale, so 15x clipped the speech
+/// and lifted only the noise (intercom#96). 8 is the owner's choice by ear on cam5.
 fn default_headphone_gain() -> f32 {
-    15.0
+    8.0
 }
 fn default_limiter_threshold() -> f32 {
     0.5
