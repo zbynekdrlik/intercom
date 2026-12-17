@@ -477,6 +477,14 @@ jobs:
       - name: Playwright
         working-directory: tests/e2e
         run: npx playwright test
+      - name: Keep the failed tests' traces
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure
+          path: tests/e2e/test-results
+          if-no-files-found: ignore
+          retention-days: 14
 
   release-tag:
     name: Tag vX.Y.Z

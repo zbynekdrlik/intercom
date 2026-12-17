@@ -81,8 +81,10 @@ fn default_sidetone_gain() -> f32 {
 fn default_mic_gain() -> f32 {
     12.0
 }
+/// 15 until 17.12.2026: the cutters' mic already arrives near full scale, so 15x clipped the speech
+/// and lifted only the noise (intercom#96). 8 is the owner's choice by ear on cam5.
 fn default_headphone_gain() -> f32 {
-    15.0
+    8.0
 }
 fn default_limiter_threshold() -> f32 {
     0.5
@@ -249,7 +251,8 @@ mod tests {
         assert_eq!((c.card.as_str(), c.button), ("HID", true));
         assert_eq!(
             (c.sidetone_gain, c.mic_gain, c.headphone_gain),
-            (100.0, 12.0, 15.0)
+            (100.0, 12.0, 8.0),
+            "8x headphones: the owner's value by ear (intercom#96)"
         );
         assert_eq!((c.limiter_enabled, c.limiter_threshold), (true, 0.5));
         assert_eq!(c.playback_lead_frames, 256);

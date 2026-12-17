@@ -94,6 +94,8 @@ paths:
   `levels-webkit` runs locally on a newer engine: `npm install --no-save @playwright/test@1.58.0`
   into a scratch dir and run its `cli.js` with `NODE_PATH` there and
   `PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright` (1.58 = `webkit-2248`, present); CI's 2104 stays the gate.
+- A failed E2E test on CI leaves its trace and screenshot in the run's `e2e-failure` artifact: read it
+  with `npx playwright show-trace` before any rerun.
 - Since intercom#34 the E2E run also starts the REAL hub (`start-levels-hub.js`, the `levels`
   project): build `cargo build --release -p intercom-hub` first, or set `INTERCOM_HUB_BIN`, also for
   a `--project=phone` run (Playwright starts every webServer). On CI the `web-e2e` job `needs: rust`
