@@ -496,9 +496,20 @@ fn a_camera_at_the_other_venue_is_no_fault() {
     assert_eq!(cam.health, Health::Ok, "{:?}", cam.problems);
     assert!(cam.problems.is_empty(), "{:?}", cam.problems);
     assert!(
-        cam.detail.starts_with("cam7.lan not on this network"),
+        cam.detail
+            .starts_with("cam7.lan has no address here, never heard"),
         "{}",
         cam.detail
+    );
+}
+
+#[test]
+fn a_heard_camera_without_an_address_warns() {
+    // Its packets arrive (an address is learned only from a steady source), so it is here and gets
+    // no mix back: a fault.
+    assert_eq!(
+        link(&status(&without_an_address(healthy())), "cam7").problems,
+        ["no address to send cam7's mix to"]
     );
 }
 
