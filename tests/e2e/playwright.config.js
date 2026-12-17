@@ -54,7 +54,10 @@ module.exports = defineConfig({
   reporter: "line",
   use: {
     baseURL: `http://127.0.0.1:${PORT}`,
-    trace: "off",
+    // A failed test keeps its trace and a screenshot; CI uploads them (`e2e-failure`). On 17.12.2026
+    // the levels-webkit fader test hung 45 s on CI and left nothing to read (intercom#69, PR #95).
+    trace: "retain-on-failure",
+    screenshot: "only-on-failure",
   },
   projects: [
     // The stub-hub specs except the WebKit-only worker-upgrade spec (see its header).
