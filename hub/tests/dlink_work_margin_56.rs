@@ -86,6 +86,19 @@ fn unset_both_shipped_tomls_keep_today_s_config_and_split() {
 }
 
 #[test]
+fn strih_snv_ships_w_42_67_ms_and_strih_pp_keeps_the_default() {
+    // intercom#92 (owner 18.12.2026, "zvys"): under service load the pump ran 15-32 ms late in 90 %
+    // of the seconds that lost blocks; W 4096 samples holds those. strih-pp keeps dlink's default.
+    let shipped = |toml: &str| {
+        let d = Matrix::from_toml(toml).unwrap().dlink.unwrap();
+        let c = d.link_config(48_000);
+        (d.work_margin_ms, c.split().unwrap().margin)
+    };
+    assert_eq!(shipped(SNV), (Some(42.67), 4096), "strih-snv");
+    assert_eq!(shipped(PP), (None, 1440), "strih-pp");
+}
+
+#[test]
 fn w_42_67_ms_is_exactly_4096_samples_and_moves_nothing_else() {
     let m = snv_with("work_margin_ms = 42.67").unwrap();
     let (d, id) = m.dlink_participant().unwrap();
