@@ -10,11 +10,25 @@ use intercom_hub::state::{HubState, RuntimeStats};
 const SNV: &str = include_str!("../../intercom.strih-snv.toml");
 const PP: &str = include_str!("../../intercom.strih-pp.toml");
 
+/// The W strih-snv ships since intercom#92 (owner 18.12.2026).
+const SNV_W: &str = "work_margin_ms = 42.67\n";
+
+/// strih-snv's shipped TOML without its W line: the key's own behaviour is tested from "unset".
+fn snv_unset() -> String {
+    assert_eq!(
+        SNV.matches(SNV_W).count(),
+        1,
+        "one shipped work_margin_ms line"
+    );
+    SNV.replace(SNV_W, "")
+}
+
 /// strih-snv's shipped TOML with `lines` added to its `[dlink]` table.
 fn snv_with(lines: &str) -> anyhow::Result<Matrix> {
     let at = "network_rate = 96000\n";
-    assert_eq!(SNV.matches(at).count(), 1, "one [dlink] network_rate line");
-    Matrix::from_toml(&SNV.replace(at, &format!("{at}{lines}\n")))
+    let snv = snv_unset();
+    assert_eq!(snv.matches(at).count(), 1, "one [dlink] network_rate line");
+    Matrix::from_toml(&snv.replace(at, &format!("{at}{lines}\n")))
 }
 
 fn refusal(value: &str) -> String {
@@ -48,16 +62,24 @@ fn before_the_key(d: &DlinkConfig) -> dlink::Config {
 }
 
 #[test]
-fn unset_both_shipped_tomls_keep_today_s_config_and_split() {
+fn unset_the_key_keeps_the_config_and_split_it_had_before() {
     // (TOML, P, the receive buffer, the hand-off lead H in samples, the RX path): the numbers of
     // 1.9.38 (dlink v0.6.215; strih-pp P 6 ms since 1.9.61, intercom#77; strih-snv P 26 ms since
     // 1.9.63, intercom#92), W 1440 samples = 15 ms on
-    // both.
+    // both. strih-snv ships W 42.67 ms since intercom#92: its line is taken out here.
+    let snv = snv_unset();
     for (name, toml, p, buffer, lead, path) in [
-        ("strih-snv", SNV, 26_000_000, 25_000_000, 748, 27_958_333),
+        (
+            "strih-snv",
+            snv.as_str(),
+            26_000_000,
+            25_000_000,
+            748,
+            27_958_333,
+        ),
         ("strih-pp", PP, 6_000_000, 5_000_000, 172, 7_958_333),
     ] {
-        assert!(!toml.contains("work_margin"), "{name}: no shipped value");
+        assert!(!toml.contains("work_margin"), "{name}: unset");
         let d = Matrix::from_toml(toml).unwrap().dlink.unwrap();
         let c = d.link_config(48_000);
         assert_eq!(c, before_the_key(&d), "{name}: the same dlink config");
@@ -86,12 +108,25 @@ fn unset_both_shipped_tomls_keep_today_s_config_and_split() {
 }
 
 #[test]
+fn strih_snv_ships_w_42_67_ms_and_strih_pp_keeps_the_default() {
+    // intercom#92 (owner 18.12.2026, "zvys"): under service load the pump ran 15-32 ms late in 90 %
+    // of the seconds that lost blocks; W 4096 samples holds those. strih-pp keeps dlink's default.
+    let shipped = |toml: &str| {
+        let d = Matrix::from_toml(toml).unwrap().dlink.unwrap();
+        let c = d.link_config(48_000);
+        (d.work_margin_ms, c.split().unwrap().margin)
+    };
+    assert_eq!(shipped(SNV), (Some(42.67), 4096), "strih-snv");
+    assert_eq!(shipped(PP), (None, 1440), "strih-pp");
+}
+
+#[test]
 fn w_42_67_ms_is_exactly_4096_samples_and_moves_nothing_else() {
     let m = snv_with("work_margin_ms = 42.67").unwrap();
     let (d, id) = m.dlink_participant().unwrap();
     let c = d.link_config(48_000);
     // Only W differs from the config without the key.
-    let unset = Matrix::from_toml(SNV).unwrap().dlink.unwrap();
+    let unset = Matrix::from_toml(&snv_unset()).unwrap().dlink.unwrap();
     assert_eq!(c, before_the_key(&unset).work_margin_ns(42_670_000));
     assert_eq!(c.split().unwrap().margin, 4096);
     assert_eq!(c.device().unwrap().work_margin, 4096);
@@ -111,7 +146,7 @@ fn w_42_67_ms_is_exactly_4096_samples_and_moves_nothing_else() {
     let latency = &with["participants"][id]["dlink"]["latency"];
     assert_eq!(latency["work_margin_ns"], 42_666_666);
     // The key adds no field anywhere: the same snapshot but for that one number.
-    let m0 = Matrix::from_toml(SNV).unwrap();
+    let m0 = Matrix::from_toml(&snv_unset()).unwrap();
     let mut without = serde_json::to_value(HubState::snapshot(&m0, "test", &stats)).unwrap();
     without["participants"][id]["dlink"]["latency"]["work_margin_ns"] = 42_666_666.into();
     assert_eq!(with, without);

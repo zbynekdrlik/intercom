@@ -243,8 +243,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   shipped TOMLs in `hub/tests/dlink_work_margin_56.rs`). dlink's `device()` / `split()` decide the
   limits (192..=4096 samples at 96 kHz, rounded to the nearest sample) and word the refusal; the
   hub checks only the ms format of its other terms. 42.67 ms = 4096 samples = 42.666666 ms.
-- **It is NOT a fix**, and no shipped TOML sets it. The cause of the 29./30.11 losses is not known.
-  Setting it on a rig needs dstack's evidence, an agreed off-air test and the OWNER's decision.
+- **strih-snv ships 42.67 ms since 1.9.67 (intercom#92, owner 18.12.2026 "zvys").** Under service
+  load on CPUs 0-1 (production 17.12.2026) the pump ran 15-32 ms late in 90 % of the 640 seconds
+  that lost blocks; no CPU or priority change. Costs the FOH program and click about 28 ms in the
+  cutters' ears. strih-pp stays unset. The tests take the shipped line out (`snv_unset()`,
+  `support/dlink_sim.rs`) to test the key from "unset"; a new value is decided by the owner.
 - **Seen:** `/api/state` `participants[<foh_dante>].dlink.latency.work_margin_ns` (the W used,
   whole samples: 42666666 for 42.67); the start line `dlink: the hub's Dante device enabled`
   carries `work_margin_ms` (the key) and `latency` (the split). No `/api/state` field was added.
