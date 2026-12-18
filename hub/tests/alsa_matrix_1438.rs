@@ -313,7 +313,7 @@ fn an_s32_pipe_carries_four_bytes_a_sample_and_reads_its_fill_in_frames() {
     // and the guard reads the fill in 6-channel S32 frames.
     let (mut reader, writer) = std::io::pipe().expect("pipe");
     let probe = writer.try_clone().expect("clone the write end");
-    let control = intercom_hub::hdmi_leg::aplay_pipe_control_for(48_000, 256, 1024);
+    let control = intercom_hub::alsa_leg::aplay_pipe_control_for(48_000, 256, 1024);
     let mut sink = PipeFillWriter::with_control(writer, 6, control).with_format(PcmFormat::S32Le);
     let block: Vec<i16> = (0..256 * 6).map(|i| i as i16 + 1).collect();
     let report = sink.write_block(&block).unwrap();

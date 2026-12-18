@@ -20,10 +20,10 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 
-/// The default ALSA period of a card leg: one hub block (5.33 ms at 48 kHz), like the HDMI leg.
+/// The default ALSA period of a card leg: one hub block (5.33 ms at 48 kHz).
 pub const ALSA_CARD_DEFAULT_PERIOD_FRAMES: usize = 256;
 
-/// The ALSA buffer of a card leg in periods (aplay keeps it full on playback): 4, like the HDMI leg.
+/// The ALSA buffer of a card leg in periods (aplay keeps it full on playback): 4.
 pub const ALSA_CARD_PERIODS: usize = 4;
 
 /// The allowed `alsa_period_frames`. The playback pipe must also fit a Linux pipe at its trim mark
@@ -327,6 +327,17 @@ pub fn card_argv(
         format!("--buffer-size={}", period * ALSA_CARD_PERIODS),
         "-".into(),
     ]
+}
+
+/// Whether an aplay stderr line reports an xrun (`underrun!!! (at least N ms long)`).
+pub fn is_xrun_line(line: &str) -> bool {
+    line.contains("underrun!!!")
+}
+
+/// Whether an aplay stderr line is its start banner (`Playing raw data 'stdin' : ...`), never the
+/// reason it exited.
+pub fn is_banner_line(line: &str) -> bool {
+    line.starts_with("Playing ")
 }
 
 /// Whether an arecord stderr line reports an xrun (`overrun!!! (at least N ms long)`).

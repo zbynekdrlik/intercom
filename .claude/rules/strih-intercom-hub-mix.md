@@ -163,7 +163,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
 
 The issue-1401 adaptive program target (`adaptive_target.rs`: the largest gap of the last 10 min,
 6..12 blocks, raised at once, lowered a block per 10 min) and its gentle setpoint walk are GONE. They
-moved the cutters' and the vestibule's program latency while running, against the owner's
+moved the cutters' program latency while running, against the owner's
 no-runtime-latency rule.
 
 - Every ingress leg now holds a FIXED target from its TOML `target_ms`, read at start. A program

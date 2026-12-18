@@ -214,10 +214,10 @@ fn an_aplay_pipe_names_aplay_when_its_reader_is_gone() {
     drop(reader);
     let msg = sink.sample_fill().expect_err("a dead pw-cat").to_string();
     assert!(msg.contains("pw-cat closed its stdin pipe"), "{msg}");
-    // The aplay legs name their own binary: AplaySink spawns both the HDMI and the card aplay.
+    // The aplay leg names its own binary: AplaySink spawns the card's aplay.
     let src =
-        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/hdmi_leg.rs"))
-            .expect("read hdmi_leg.rs");
+        std::fs::read_to_string(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/alsa_leg.rs"))
+            .expect("read alsa_leg.rs");
     assert!(src.contains(".with_reader("), "AplaySink names its reader");
 }
 

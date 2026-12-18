@@ -28,8 +28,9 @@ fn strih_pp_matrix_loads_as_the_camera_intercom_without_a_program_out() {
         "no pipewire participant on strih-pp"
     );
     // issue 1431: every camera cam1-7 (a joint event brings the SNV cameras here too);
-    // intercom#32: + the Dante participant, which took lv1's four points (lv1 routed nowhere).
-    assert_eq!((m.participants.len(), m.points.len()), (12, 164));
+    // intercom#32: + the Dante participant, which took lv1's four points (lv1 routed nowhere);
+    // intercom#85: - the vestibule and its two points (dstack's dlisten plays HDMI-1 now).
+    assert_eq!((m.participants.len(), m.points.len()), (11, 162));
     // intercom#34: the cutters' level sliders (no click at PP; tests/levels_34.rs); since
     // intercom#38 one per source plus the master (tests/levels_38.rs), not the three groups.
     let sliders: Vec<&str> = m.levels.specs().iter().map(|s| s.name.as_str()).collect();
@@ -100,34 +101,52 @@ fn assert_program_only(toml: &str, stream: &str) {
     assert_eq!(streams, [stream.to_string()]);
 }
 
-/// issue 1424 part 3 (owner 13.10.2026, "mozme to tak spravit"): the PP vestibule TV hears the
-/// program straight from the hub on strih-pp's HDMI-1 (the Blackmagic HDMI-to-SDI converter), both
-/// channels at unity and nothing else; the connector is named, never a card/device number. Since
-/// intercom#32 (18.11.2026) the program is dsg's stream master over Dante: lv1 stopped sending.
+/// intercom#85 (owner 14.12.2026 + 18.12.2026): the PP vestibule TV's program audio left the hub;
+/// dstack's dlisten plays dsg's Dante stream onto HDMI-1. The PP matrix has no `vestibule`
+/// participant, no `program_monitor` and no point into anything but the cutters from the program.
 #[test]
-fn strih_pp_vestibule_hears_the_program_on_hdmi_1() {
-    use intercom_hub::matrix::ADAPTER_ALSA_HDMI;
+fn strih_pp_has_no_vestibule_and_no_hdmi_leg() {
     let m = Matrix::from_toml(PP_TOML).expect("the PP matrix must load through Matrix::from_toml");
-    let dante = m.id_of("dsg_dante").expect("the Dante program");
-    let ves = m.id_of("vestibule").expect("the vestibule participant");
-    let p = &m.participants[ves];
-    assert_eq!(p.adapter, ADAPTER_ALSA_HDMI);
-    assert_eq!(p.role, "program_monitor");
-    assert_eq!(p.hdmi_connector.as_deref(), Some("HDMI-1"));
-    assert_eq!((p.in_channels, p.out_channels), (0, 2));
-    assert_eq!(m.alsa_hdmi_outputs(), [(ves, "HDMI-1".to_string(), 2)]);
-    let mut to_ves: Vec<(usize, usize, usize, f32)> = m
-        .points
-        .iter()
-        .filter(|pt| pt.dst == ves)
-        .map(|pt| (pt.src, pt.in_ch, pt.out_ch, pt.gain_db))
-        .collect();
-    to_ves.sort_by_key(|r| r.1);
-    assert_eq!(to_ves, [(dante, 1, 1, 0.0), (dante, 2, 2, 0.0)]);
     assert!(
-        m.points.iter().all(|pt| pt.src != ves),
-        "the vestibule is an output only"
+        m.id_of("vestibule").is_none(),
+        "the vestibule is on dlisten"
     );
+    assert!(
+        m.participants
+            .iter()
+            .all(|p| p.adapter != "alsa_hdmi" && p.role != "program_monitor"),
+        "no participant is on the removed HDMI leg"
+    );
+    assert!(
+        !PP_TOML.lines().any(|l| {
+            let l = l.trim_start();
+            !l.starts_with('#') && (l.contains("alsa_hdmi") || l.contains("hdmi_connector"))
+        }),
+        "no TOML line (outside comments) names the HDMI leg"
+    );
+}
+
+/// intercom#85: a TOML that still names the removed HDMI leg fails the load loudly, naming the
+/// release that removed it and the pin that keeps it, like a `[janus]` table (never a hub that
+/// silently drops the vestibule). The shape is the old strih-pp `vestibule` participant.
+#[test]
+fn a_toml_with_the_removed_alsa_hdmi_adapter_is_refused_with_a_clear_error() {
+    use intercom_hub::matrix::ALSA_HDMI_REMOVED;
+    let old = format!(
+        "{PP_TOML}\n[[participant]]\nname = \"vestibule\"\nrole = \"program_monitor\"\n\
+         adapter = \"alsa_hdmi\"\nhdmi_connector = \"HDMI-1\"\nin_channels = 0\nout_channels = 2\n"
+    );
+    let err = format!(
+        "{:#}",
+        Matrix::from_toml(&old).expect_err("alsa_hdmi must be refused")
+    );
+    assert!(
+        err.contains("participant 'vestibule': adapter 'alsa_hdmi' is no longer supported"),
+        "{err}"
+    );
+    assert!(err.contains(ALSA_HDMI_REMOVED), "{err}");
+    assert!(ALSA_HDMI_REMOVED.contains("pin intercom v1.9.67"));
+    assert!(ALSA_HDMI_REMOVED.contains("dlisten"));
 }
 
 /// issue 1438: the PP cutters open the Yamaha MG-XU directly through ALSA by its card ID `MGXU`
@@ -160,7 +179,8 @@ fn strih_pp_cutters_open_the_mg_xu_by_card_id_1438() {
 
 /// intercom#32 (owner 18.11.2026, the PP rig upgrade: "PP on the SNV level"): the strih-pp hub is
 /// its own Dante device, the strih-snv shape: dsg's stream master L/R at 96 kHz. It took every
-/// point lv1's VBAN had (the SNV cut-over pattern): the vestibule at unity, the cans at -8 dB; lv1
+/// point lv1's VBAN had (the SNV cut-over pattern): the cans at -8 dB (the vestibule's unity pair
+/// went to dstack's dlisten, intercom#85); lv1
 /// stays declared and routed nowhere, so the program never sounds twice.
 #[test]
 fn strih_pp_hears_dsg_s_stream_master_over_its_own_dante_device() {
@@ -199,12 +219,7 @@ fn strih_pp_hears_dsg_s_stream_master_over_its_own_dante_device() {
     from_dante.sort_by(|a, b| a.partial_cmp(b).unwrap());
     assert_eq!(
         from_dante,
-        [
-            ("cutters", 1, 1, -8.0),
-            ("cutters", 2, 2, -8.0),
-            ("vestibule", 1, 1, 0.0),
-            ("vestibule", 2, 2, 0.0),
-        ]
+        [("cutters", 1, 1, -8.0), ("cutters", 2, 2, -8.0),]
     );
     let lv1 = m.id_of("lv1").expect("lv1 stays declared");
     assert!(

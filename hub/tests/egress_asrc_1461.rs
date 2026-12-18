@@ -1,7 +1,7 @@
 //! Issue 1461 lane 2 (design comment 6376769274): the hub's EGRESS crossings -- the cutters' card
-//! and the vestibule HDMI through aplay, the strih-pp program sink through pw-cat -- and the phones'
-//! ring cross the reader's clock with the resampler, never by writing a block one frame short or
-//! long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the old ring's servo).
+//! through aplay (the vestibule HDMI too until intercom#85), the strih-pp program sink through
+//! pw-cat -- and the phones' ring cross the reader's clock with the resampler, never by writing a
+//! block one frame short or long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the old ring's servo).
 //!
 //! Graded black-box through the real pieces: [`PipeFillControl`] plans every write and
 //! [`EgressQueue`] turns it into the samples it puts into the pipe; [`PacedRing`] is pushed by the
@@ -277,7 +277,7 @@ fn an_aplay_card_at_the_hubs_rate_plays_the_tone_clean() {
 }
 
 #[test]
-fn a_drifting_aplay_card_or_hdmi_clock_is_resampled_never_a_frame_dropped_or_repeated() {
+fn a_drifting_aplay_card_clock_is_resampled_never_a_frame_dropped_or_repeated() {
     for (ppm, seed) in [(50.0, 41), (-50.0, 42), (200.0, 43), (-200.0, 44)] {
         assert_pipe_clean(pipe_case(Reader::Aplay, ppm, seed));
     }

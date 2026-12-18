@@ -137,9 +137,8 @@ fn the_pip_lands_in_every_cambox_return_and_the_phones_never_the_cutters_or_the_
                 }
             }
         }
-        // The cutters, the program monitor / HDMI leg, the speakers: named, so a TOML change that
-        // made one a listener fails here.
-        for never in ["cutters", "vestibule", "speakers"] {
+        // The cutters, the speakers: named, so a TOML change that made one a listener fails here.
+        for never in ["cutters", "speakers"] {
             if let Some(id) = m.id_of(never) {
                 assert!(!e.pip_targets()[id], "{never}");
             }

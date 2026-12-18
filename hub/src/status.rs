@@ -4,7 +4,7 @@
 //!
 //! `{app, version, run_id, health, problems, links}`. The hub judges its health itself; dcontroller
 //! never guesses a threshold. `links` = one map edge per connection the hub holds: one per
-//! participant leg (a cambox, a program feed, the card, the HDMI leg, the Dante device, a PipeWire
+//! participant leg (a cambox, a program feed, the card, the Dante device, a PipeWire
 //! sink) and one per phone on the WebRTC leg.
 //!
 //! What colours what:
@@ -13,8 +13,8 @@
 //!   the picture source failing, the hub's own Dante device down. A link's problem stays on its
 //!   link: a cambox is silent whenever its cameraman is muted or the box is off between events,
 //!   so a silent link is `warn` on that link at most and never colours the hub.
-//! - A LINK is `bad` only when the hub's own end of it is broken (a card not on the box, an HDMI
-//!   connector that does not resolve, the Dante device not running); a peer that is quiet or
+//! - A LINK is `bad` only when the hub's own end of it is broken (a card not on the box, the
+//!   Dante device not running); a peer that is quiet or
 //!   connecting is `warn`.
 //!
 //! `/api/state` counters are cumulative since the hub started, so "rising" needs history: a
@@ -31,8 +31,8 @@ use serde::Serialize;
 
 use crate::headset_proof::{ProofState, Proofs};
 use crate::matrix::{
-    ADAPTER_ALSA, ADAPTER_ALSA_HDMI, ADAPTER_DLINK, ADAPTER_NONE, ADAPTER_PIPEWIRE, ADAPTER_VBAN,
-    ADAPTER_WEBRTC, CAMBOX_ROLE,
+    ADAPTER_ALSA, ADAPTER_DLINK, ADAPTER_NONE, ADAPTER_PIPEWIRE, ADAPTER_VBAN, ADAPTER_WEBRTC,
+    CAMBOX_ROLE,
 };
 use crate::state::{HubState, ParticipantState};
 use crate::webrtc_leg::PhoneFacet;
@@ -81,7 +81,7 @@ pub struct Link {
     /// The map name at the other end: the participant's TOML `map_node`, else its name (`cam7`,
     /// `cutters`); a far-end Dante device's name for the Dante leg; the phone's display name.
     pub to: String,
-    /// `vban` / `dante` / `alsa` / `hdmi` / `pipewire` / `webrtc`.
+    /// `vban` / `dante` / `alsa` / `pipewire` / `webrtc`.
     pub kind: String,
     pub direction: Direction,
     pub health: Health,
@@ -288,7 +288,6 @@ fn rate(per_s: Option<f64>) -> String {
 fn link_kind(adapter: &str) -> &str {
     match adapter {
         ADAPTER_DLINK => "dante",
-        ADAPTER_ALSA_HDMI => "hdmi",
         // vban, alsa, pipewire and anything newer keep their adapter name.
         other => other,
     }
@@ -620,26 +619,6 @@ fn participant_link(
                     }
                 }
                 format!("card {} ({})", a.card, a.pcm)
-            }
-            None => String::new(),
-        },
-        ADAPTER_ALSA_HDMI => match &p.hdmi {
-            Some(h) => {
-                if !h.resolved {
-                    j.bad(format!("HDMI {}: {}", h.connector, h.reason));
-                } else if !h.running {
-                    j.bad(format!(
-                        "aplay is not playing on {}",
-                        h.hw.as_deref().unwrap_or("?")
-                    ));
-                }
-                if watch.observe(&key("xruns"), h.xruns, now).rising {
-                    j.warn(format!("xruns rising ({})", h.xruns));
-                }
-                match &h.hw {
-                    Some(hw) => format!("{} on {hw}", h.connector),
-                    None => h.connector.clone(),
-                }
             }
             None => String::new(),
         },

@@ -11,7 +11,6 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::alsa_card::{AlsaDirFacet, AlsaLegFacet, ALSA_CARD_PERIODS};
-use crate::hdmi_audio::{HdmiLegFacet, ALSA_HDMI_BUFFER_FRAMES, ALSA_HDMI_PERIOD_FRAMES};
 use crate::local_audio::LocalAudioFacet;
 use crate::matrix::Matrix;
 use crate::ndi_video::VideoStats;
@@ -46,48 +45,6 @@ pub struct JitterFacet {
     pub stalls: u64,
     /// Audio is flowing (false while priming: before the first packet or after an underrun).
     pub primed: bool,
-}
-
-/// The hub's HDMI audio leg as `/api/state` shows it (issue 1424 part 3): the connector the matrix
-/// names, the hw PCM it resolved to (or why it is silent), whether aplay runs, and its xruns. The
-/// pipe's fill and depth are in the participant's `local_audio` facet.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct HdmiLegState {
-    pub connector: String,
-    /// The connector matched exactly one HDMI PCM.
-    pub resolved: bool,
-    /// `hw:<card>,<device>` once resolved, else null.
-    pub hw: Option<String>,
-    /// The named reason of the last resolve (`matched`, or why the leg is silent).
-    pub reason: &'static str,
-    /// aplay is playing on `hw` (it has read from the pipe since its spawn).
-    pub running: bool,
-    /// Resolves since the hub started (one before every aplay spawn).
-    pub resolves: u64,
-    /// aplay's xruns (`underrun!!!`) since the hub started.
-    pub xruns: u64,
-    /// The leg's fixed delay after the pipe: aplay's ALSA buffer (kept full) and the period it holds.
-    /// The leg's total added delay = `local_audio.pipe_depth_frames` + these two (frames at the hub
-    /// rate), on top of the program feed's jitter target.
-    pub alsa_buffer_frames: usize,
-    pub alsa_period_frames: usize,
-}
-
-impl HdmiLegState {
-    fn new(connector: String, f: HdmiLegFacet) -> Self {
-        let hw = f.hw();
-        HdmiLegState {
-            connector,
-            resolved: hw.is_some(),
-            hw,
-            reason: f.reason(),
-            running: f.running,
-            resolves: f.resolves,
-            xruns: f.xruns,
-            alsa_buffer_frames: ALSA_HDMI_BUFFER_FRAMES,
-            alsa_period_frames: ALSA_HDMI_PERIOD_FRAMES,
-        }
-    }
 }
 
 /// One side of a card leg as `/api/state` shows it (issue 1438).
@@ -206,8 +163,6 @@ pub struct RuntimeStats {
     /// The resampler leg's jitter-buffer facet (issues 1401 + 1461), `None` for the other
     /// participants.
     pub jitter: Option<JitterFacet>,
-    /// The HDMI audio leg facet (issue 1424 part 3), `None` for every non-`alsa_hdmi` participant.
-    pub hdmi: Option<HdmiLegFacet>,
     /// The card leg facet (issue 1438), `None` for every non-`alsa` participant.
     pub alsa: Option<AlsaLegFacet>,
     /// The hub's own Dante device (intercom#5), `None` for every non-`dlink` participant.
@@ -294,9 +249,6 @@ pub struct ParticipantState {
     /// JSON for every other participant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub jitter: Option<JitterFacet>,
-    /// The HDMI audio leg (issue 1424 part 3), present only for an `alsa_hdmi` participant.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hdmi: Option<HdmiLegState>,
     /// The card leg (issue 1438), present only for an `alsa` participant.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alsa: Option<AlsaLegState>,
@@ -405,12 +357,6 @@ impl HubState {
                     decode_rejects: vban.then_some(s.decode_rejects),
                     local_audio: s.local_audio,
                     jitter: s.jitter,
-                    hdmi: s
-                        .hdmi
-                        .filter(|_| p.adapter == crate::matrix::ADAPTER_ALSA_HDMI)
-                        .map(|f| {
-                            HdmiLegState::new(p.hdmi_connector.clone().unwrap_or_default(), f)
-                        }),
                     // the spec was resolved once at load: no parsing on the hub-mix thread
                     alsa: matrix
                         .alsa_spec(id)
@@ -538,22 +484,6 @@ impl HubState {
         } else {
             String::new()
         };
-        // The HDMI audio legs (issue 1424 part 3): where each plays, its pipe depth and its xruns,
-        // or that it is silent (the reason is on /api/state and in the leg's own log line).
-        let hdmi: String = self
-            .participants
-            .iter()
-            .filter_map(|p| p.hdmi.as_ref().map(|h| (p, h)))
-            .map(|(p, h)| match &h.hw {
-                Some(hw) => format!(
-                    " hdmi={}:{hw}:depth={}:xruns={}",
-                    p.name,
-                    p.local_audio.map_or(0, |l| l.pipe_depth_frames),
-                    h.xruns
-                ),
-                None => format!(" hdmi={}:silent", p.name),
-            })
-            .collect();
         // The card legs (issue 1438): the card, the playback pipe depth and each side's xruns
         // (playback/capture) while every side moves audio, else which side is down and why.
         let alsa: String = self
@@ -590,7 +520,7 @@ impl HubState {
             })
             .collect();
         format!(
-            "intercom-hub: status participants={} underruns={} overruns={}{}{}{}{}{}{}{}{}{} {}",
+            "intercom-hub: status participants={} underruns={} overruns={}{}{}{}{}{}{}{}{} {}",
             self.participants.len(),
             self.total_naming_worst(|p| p.underruns),
             self.total_naming_worst(|p| p.overruns),
@@ -600,7 +530,6 @@ impl HubState {
             resyncs,
             rejects,
             undecodable,
-            hdmi,
             alsa,
             asrc,
             levels.join(" ")
@@ -676,7 +605,6 @@ out_channels = 4
                 decode_rejects: 0,
                 local_audio: None,
                 jitter: None,
-                hdmi: None,
                 alsa: None,
                 dlink: None,
             },

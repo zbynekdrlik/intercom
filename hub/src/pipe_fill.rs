@@ -1,8 +1,8 @@
 //! The fill controller of an egress playback pipe (issues 1401 + 1461): the strih-pp program sink
-//! (`pw-cat --playback`), the cutters' card and the vestibule HDMI (`aplay` on the hw PCM).
+//! (`pw-cat --playback`) and the cutters' card (`aplay` on the hw PCM).
 //!
 //! The reader takes the pipe on its own clock (a PipeWire graph quantum, [`PW_GRAPH_BURST_FRAMES`],
-//! or one ALSA period per period of the card's crystal / the HDMI audio clock). The hub writes one
+//! or one ALSA period per period of the card's crystal). The hub writes one
 //! 256-frame block per tick on its own clock. [`PipeFillControl`] decides every block write from
 //! the measured pipe fill, and [`EgressQueue`] turns the decision into the samples written:
 //!

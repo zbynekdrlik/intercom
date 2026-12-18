@@ -315,7 +315,7 @@ impl RateControl {
     }
 
     /// A controller for an EGRESS crossing (issue 1461 lane 2): the hub writes a pipe that a reader
-    /// on a foreign clock (a card, an HDMI codec, a PipeWire graph) takes from. Each point
+    /// on a foreign clock (a card, a PipeWire graph) takes from. Each point
     /// ([`RateControl::arrival`]) is then a detected read: its time on the hub's clock and the
     /// reader's frames consumed so far (written minus the measured fill, the fill's drift being
     /// the clock offset). The fitted slope is the reader's frames per hub frame; the resampler

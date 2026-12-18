@@ -50,11 +50,11 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   hub's Dante device not running (`bad`). A link's problem stays on its link: a silent cambox is
   normal between events, so it reads `ok` (idle, below) and never colours the hub.
 - **Links:** one per participant that holds a connection (not `adapter = "none"`, not a 0/0
-  unrouted one like `mbc`), `kind` = the adapter (`dlink` -> `dante`, `alsa_hdmi` -> `hdmi`),
+  unrouted one like `mbc`), `kind` = the adapter (`dlink` -> `dante`),
   `direction` from the channels (in only = `up`, out only = `down`, both = `both`); the `phones`
   participant becomes one `webrtc` link per phone (`phone-<8 hex>`, `to` = its display name). A link
-  is `bad` only when the hub's own end is broken (card absent / a side down, HDMI unresolved or
-  aplay not playing, the Dante device down). **Idle is ok (2026-12-10, owner: no amber when
+  is `bad` only when the hub's own end is broken (card absent / a side down, the Dante device
+  down). **Idle is ok (2026-12-10, owner: no amber when
   nothing is wrong):** a VBAN leg that never sent since the start, or a cambox silent >
   `LINK_SILENT_MS` (the legacy box sends nothing while muted), reads `ok` with `, idle` /
   `, idle (mic off N s)` in `detail`; only a PROGRAM feed silent > `LINK_SILENT_MS` (5 s) after it
@@ -353,8 +353,8 @@ strih, and a second hub sending VBAN back to them is double talkback.
 > **Issue 1440 (history from here on, for strih-snv):** a strih box whose facts declare the program
 > VBAN and whose TOML has no `pipewire` participant has NO PipeWire: setup step 12 pins it out and
 > purges it, step 13's hub drop-in drops the `pipewire` group + runtime env (the DynamicUser decision
-> below then reads: the operator user for the HDMI leg's `~/.Xauthority` and the card's `audio` group
-> only). strih-pp left this section's graph on 24.10.2026: lv1 sends it `strih-obs` straight into OBS
+> below then reads: the operator user and the card's `audio` group only; the HDMI leg that read
+> `~/.Xauthority` went in intercom#85). strih-pp left this section's graph on 24.10.2026: lv1 sends it `strih-obs` straight into OBS
 > (issue 1439), its TOML has no `program_out`, and the same condition purges it
 > (`.claude/rules/strih-pipewire-purge.md`).
 
@@ -661,7 +661,7 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
       exactly the prime: the target + the prime's own block, 2304 (the top-up's silence also
       covers the 16 frames the first rendered block falls short of a block).
     - **The crossing is the resampler (issue 1461).** The cans' sink is clocked by the card's
-      crystal, the HDMI leg by the GPU's audio clock, a hub `program_out` sink by its PipeWire
+      crystal, a hub `program_out` sink by its PipeWire
       driver. Issue 1401 held the pipe with single-frame drops / repeats (`pipe_drift_servo`,
       `stretch_interleaved`, deleted). Now the hub blocks queue in hub frames and each write renders
       as many reader-clock frames as the queue holds from a fractional read point
@@ -696,16 +696,16 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
       write gets the `EPIPE` that respawns a dead child, and `FIONREAD` keeps answering after the
       reader closed. Every reading therefore first asks `pipe_reader_gone` (a timeout-0 `poll` on
       the write end; Linux reports `POLLERR` once the pipe has no reader) and returns
-      `BrokenPipe` naming the reader (`PipeFillWriter::with_reader`: `aplay` for the card and HDMI
-      legs, `pw-cat` otherwise), so the sink thread respawns.
+      `BrokenPipe` naming the reader (`PipeFillWriter::with_reader`: `aplay` for the card leg, `pw-cat`
+      otherwise), so the sink thread respawns.
     - Measured on the two-clock benches (`tests/egress_servo_1401.rs`, frame counts, pw-cat at
       quantum 1024 vs 256-frame hub writes on tokio's ms-rounded wakes, the true depth from exact
-      event times; `tests/hdmi_leg_bench_1424.rs`, aplay; dev1 24.10.2026):
+      event times; `tests/aplay_pipe_bench_1424.rs`, aplay; dev1 24.10.2026):
       - pw-cat: 0 trims, 0 refills, 0 starved reads in every 1 h run at 0 / +-50 / +-200 ppm; the
         ratio within 0.5 ppm of the sink; the true depth within 133 of 1792 (the spawn's phase plus
         the walk before the first fit), the measured within 140; 16 connect delays: first read =
         the prime every time, each spawn's depth the same at 10 s and at the end (within 20);
-      - aplay (HDMI / card): the ratio within 4.6 ppm (the 1 ms readings place the period reads
+      - aplay (the card; the HDMI leg until intercom#85): the ratio within 4.6 ppm (the 1 ms readings place the period reads
         with a bias that turns with the read/write phase), the depth within 183 of 640, no refill,
         trim or xrun at 0 / +-50 / +-200 ppm, connect 0..200 ms, 15..26 ms stalls;
       - a 997 Hz tone through the real `PipeFillControl` + `EgressQueue` (`egress_asrc_1461.rs`):

@@ -179,7 +179,7 @@ _STRIH_SUFFIX = "-strih"
 _MINIFUSE_ALSA_CARD = "M4"
 _MINIFUSE_ALSA_DEVICE = 0
 _MINIFUSE_HW_CHANNELS = 6
-# One hub block (256 frames, 5.33 ms) per ALSA period, like the hub's HDMI leg.
+# One hub block (256 frames, 5.33 ms) per ALSA period.
 _MINIFUSE_ALSA_PERIOD_FRAMES = 256
 
 # issue 1345: the talkback makeup gain, in dB, on every cutters -> phones and cutters -> camN point.

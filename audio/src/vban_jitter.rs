@@ -11,7 +11,7 @@
 //!   ([`target_frames_from_ms`], rounded up to whole hub blocks) or its kind's default: a cambox
 //!   [`VBAN_TARGET_BLOCKS`] (16 ms), a program feed [`VBAN_PROGRAM_TARGET_BLOCKS`] (37.3 ms), the
 //!   card capture [`CARD_CAPTURE_TARGET_FRAMES`]. It never moves while the hub runs (the issue-1401
-//!   adaptive program target is gone: it moved the cutters' and the vestibule's program latency
+//!   adaptive program target is gone: it moved the cutters' program latency
 //!   while running).
 //! - **Prefill.** Nothing is consumed until the queue holds the target plus the resampler's
 //!   history; silence goes out meanwhile. Every prime (the first packets, a stream back after

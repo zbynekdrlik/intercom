@@ -10,7 +10,7 @@
 //! PCM16 back to `camN.lan:6980`); and exposes [`state`] over [`http`] (`/api/state` JSON + a 1 Hz
 //! `/ws` push + `/api/version`).
 //!
-//! Besides the VBAN legs it runs the local card / PipeWire / HDMI / Dante legs, the phones' in-hub
+//! Besides the VBAN legs it runs the local card / PipeWire / Dante legs, the phones' in-hub
 //! WebRTC leg (intercom#42; the Janus audiobridge leg it replaced was removed in 1.9.43) with the
 //! phone PWA, and the Interkom picture. A participant declared with `adapter = "none"` is computed
 //! by the engine but not delivered.
@@ -21,15 +21,9 @@ pub mod alsa_spec;
 pub mod block_clock;
 pub mod cambox_mute;
 pub mod config_api;
-// The part-1 connector -> HDMI PCM matcher (issue 1424). The hub's own copy since the split from
-// camera-box (intercom#1): camera-box keeps the appliance copy and its C-twin parity test against the
-// OBS output module, so both sides pick the PCM by ONE rule. Std-only.
 pub mod dante_guard;
 pub mod dlink_leg;
-pub mod drm_output_audio_match;
 pub mod engine;
-pub mod hdmi_audio;
-pub mod hdmi_leg;
 pub mod headset_proof;
 pub mod http;
 pub mod http_serve;
