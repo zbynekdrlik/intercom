@@ -38,7 +38,7 @@ Owner-requested:
 - Handle the intercom as a separate process and project (2026-11-01).
 - The hub owns its Dante device (camera-box#1485).
 
-Decided with camera-box (intercom#1): the hub carries its own `hub/src/drm_output_audio_match.rs`; the unit installer stays in camera-box.
+Decided with camera-box (intercom#1): the hub carried its own `hub/src/drm_output_audio_match.rs` (for the HDMI leg, deleted with it in intercom#85, 1.9.68: the strih-pp vestibule TV plays through dstack's dlisten now); the unit installer stays in camera-box.
 
 Proposed by a session, not yet asked for by the owner: nothing.
 

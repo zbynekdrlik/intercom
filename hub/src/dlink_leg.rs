@@ -3,7 +3,7 @@
 //! strih-snv receives dasio's Dante TX (the FOH master mix + the band's click/guide) as a Dante
 //! device of its own. Since the cut-over (3.11.2026, FOH turned `fohabl-strih` off) it carries
 //! every point the `fohabl` VBAN leg had; that leg is no longer declared (intercom#69). strih-pp
-//! (intercom#32) receives dsg's `STREAM master L/R` into the vestibule HDMI and the cutters' cans
+//! (intercom#32) receives dsg's `STREAM master L/R` into the cutters' cans
 //! the same way (it took every point of lv1's VBAN, which stopped on 18.11.2026). dstack owns the
 //! protocol, the subscriptions (kept in `state_file`), dlink's default latency terms (dlink
 //! v0.6.106: the 15 ms reference path each way, P = network latency + receive buffer) at normal

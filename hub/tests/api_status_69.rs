@@ -603,7 +603,7 @@ async fn get_api_status_serves_the_contract() {
 
 #[test]
 fn the_hubs_own_device_ends_are_bad_on_their_link() {
-    use intercom_hub::state::{AlsaLegState, AlsaSideState, HdmiLegState};
+    use intercom_hub::state::{AlsaLegState, AlsaSideState};
     // A card on the box with its capture side down.
     let mut s = healthy();
     s.participants[0].adapter = "alsa".to_string();
@@ -635,24 +635,6 @@ fn the_hubs_own_device_ends_are_bad_on_their_link() {
     assert_eq!((l.kind.as_str(), l.health), ("alsa", Health::Bad));
     assert_eq!(l.problems, ["capture: card busy"]);
     assert_eq!(l.detail, "card M4 (hw:CARD=M4,DEV=0) · 0 dBFS");
-
-    // An HDMI connector that does not resolve.
-    let mut s = healthy();
-    s.participants[0].adapter = "alsa_hdmi".to_string();
-    s.participants[0].hdmi = Some(HdmiLegState {
-        connector: "HDMI-A-1".to_string(),
-        resolved: false,
-        hw: None,
-        reason: "no HDMI PCM matched",
-        running: false,
-        resolves: 1,
-        xruns: 0,
-        alsa_buffer_frames: 256,
-        alsa_period_frames: 256,
-    });
-    let l = status(&s).links.remove(0);
-    assert_eq!((l.kind.as_str(), l.health), ("hdmi", Health::Bad));
-    assert_eq!(l.problems, ["HDMI HDMI-A-1: no HDMI PCM matched"]);
 
     // A PipeWire sink whose pipe ran dry: a warning, not a broken end.
     let mut s = healthy();

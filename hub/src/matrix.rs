@@ -32,10 +32,14 @@ run on adapter 'webrtc' with a [webrtc] table; pin intercom v1.9.42 to keep Janu
 /// The local PipeWire adapter (issue 1344): the `program_out` sink (egress) + the talkback capture
 /// (ingress) that replace the last VB-Matrix function on the strih-snv notebook.
 pub const ADAPTER_PIPEWIRE: &str = "pipewire";
-/// The hub's own HDMI audio leg (issue 1424 part 3): the participant's N-1 bus played straight into
-/// the ALSA hw PCM of a NAMED connector (`hdmi_connector`) by a supervised `aplay`, no PipeWire node
-/// (the strih-pp vestibule TV behind the HDMI-to-SDI converter on HDMI-1). An output only.
-pub const ADAPTER_ALSA_HDMI: &str = "alsa_hdmi";
+/// The REMOVED HDMI audio leg (`alsa_hdmi`, issue 1424 part 3, removed in 1.9.68, intercom#85): a
+/// participant declaring it is refused at load with [`ALSA_HDMI_REMOVED`], never ignored.
+const ADAPTER_ALSA_HDMI_REMOVED: &str = "alsa_hdmi";
+/// Why an old config naming the HDMI leg no longer loads (`adapter = "alsa_hdmi"`).
+pub const ALSA_HDMI_REMOVED: &str = "the hub's HDMI audio leg was removed in intercom 1.9.68 \
+(intercom#85): the strih-pp vestibule TV plays dsg's Dante program through dstack's dlisten; \
+to keep the leg, stop and disable dlisten.service on strih-pp (it holds the HDMI-1 PCM), \
+then pin intercom v1.9.67";
 /// A USB sound card opened directly through ALSA (issue 1438): the participant's N-1 bus played by a
 /// supervised `aplay` and its input recorded by a supervised `arecord`, both on
 /// `hw:CARD=<alsa_card>,DEV=<alsa_device>`, the card named by its ALSA card ID, never an index. No
@@ -50,10 +54,6 @@ pub const ADAPTER_DLINK: &str = "dlink";
 /// phones' WebRTC endpoint (`crate::webrtc_leg`). Only on role `phones`, at most one, and only
 /// with a `[webrtc]` table.
 pub const ADAPTER_WEBRTC: &str = "webrtc";
-
-/// The largest `hdmi_delay_ms` (issue 1424): a second of program audio is the most a picture path
-/// could ever need; a bigger value is a typo.
-pub const HDMI_DELAY_MAX_MS: u32 = 1000;
 
 /// The one role the `webrtc` adapter is permitted on (the phone/VDO.Ninja replacement leg).
 pub const PHONES_ROLE: &str = "phones";
@@ -72,7 +72,6 @@ const KNOWN_ROLES: &[&str] = &[
     PHONES_ROLE,
     "speakers",
     "line34",
-    "program_monitor",
     PROGRAM_OUT_ROLE,
 ];
 
@@ -215,15 +214,12 @@ pub struct Participant {
     /// on and what `/api/state` reports — issue 1344.
     #[serde(default)]
     pub source_streams: Vec<String>,
-    /// The connector an `alsa_hdmi` participant plays on, as X RandR names it (`HDMI-1`); resolved
-    /// to its ALSA hw PCM by the connector's EDID against the PCMs' ELDs, never a card/device number
-    /// (issue 1424 part 3). Only on the `alsa_hdmi` adapter.
+    /// Only to refuse them (intercom#85): the removed HDMI leg's keys fail the load on any
+    /// participant ([`ALSA_HDMI_REMOVED`]), never silently ignored.
     #[serde(default)]
-    pub hdmi_connector: Option<String>,
-    /// A fixed lip-sync delay of an `alsa_hdmi` leg in ms, 0..=1000 (issue 1424, 14.10.2026: the
-    /// vestibule heard the program ~170-210 ms before the picture). Absent = 0. Only on `alsa_hdmi`.
+    hdmi_connector: Option<toml::Value>,
     #[serde(default)]
-    pub hdmi_delay_ms: Option<u32>,
+    hdmi_delay_ms: Option<toml::Value>,
     /// The ALSA card ID an `alsa` participant opens (`/proc/asound/cards`: `M4` = the MiniFuse 4,
     /// `MGXU` = the Yamaha MG-XU), never a card index (issue 1438). Only on `alsa`.
     #[serde(default)]
@@ -435,9 +431,30 @@ impl Matrix {
 
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut webrtc_count = 0usize;
-        let mut hdmi_connectors: std::collections::HashSet<&str> = std::collections::HashSet::new();
         let (mut alsa_pcms, mut alsa_specs) = (std::collections::HashSet::new(), Vec::new());
         for (id, p) in raw.participants.iter().enumerate() {
+            // An old config's HDMI leg fails loud (intercom#85), before its `program_monitor` role
+            // would read as merely unknown.
+            if p.adapter == ADAPTER_ALSA_HDMI_REMOVED {
+                bail!(
+                    "participant '{}': adapter 'alsa_hdmi' is no longer supported: {}",
+                    p.name,
+                    ALSA_HDMI_REMOVED
+                );
+            }
+            let stray_hdmi_key = if p.hdmi_connector.is_some() {
+                Some("hdmi_connector")
+            } else if p.hdmi_delay_ms.is_some() {
+                Some("hdmi_delay_ms")
+            } else {
+                None
+            };
+            if let Some(key) = stray_hdmi_key {
+                bail!(
+                    "participant '{}': {key} is no longer supported: {ALSA_HDMI_REMOVED}",
+                    p.name
+                );
+            }
             if !KNOWN_ROLES.contains(&p.role.as_str()) {
                 bail!("participant '{}': unknown role '{}'", p.name, p.role);
             }
@@ -450,7 +467,6 @@ impl Matrix {
             if p.adapter != ADAPTER_VBAN
                 && p.adapter != ADAPTER_NONE
                 && p.adapter != ADAPTER_PIPEWIRE
-                && p.adapter != ADAPTER_ALSA_HDMI
                 && p.adapter != ADAPTER_ALSA
                 && p.adapter != ADAPTER_DLINK
                 && p.adapter != ADAPTER_WEBRTC
@@ -471,60 +487,6 @@ impl Matrix {
             }
             // The card leg (issue 1438): the alsa_* keys resolve and are checked in `alsa_spec`.
             alsa_specs.extend(check_alsa(id, p, &mut alsa_pcms)?);
-            // The HDMI leg (issue 1424 part 3): a named connector, an output only, one participant
-            // per connector (one aplay per hw PCM).
-            if p.adapter == ADAPTER_ALSA_HDMI {
-                let connector = p.hdmi_connector.as_deref().unwrap_or("");
-                if connector.is_empty() || connector.chars().any(char::is_whitespace) {
-                    bail!(
-                        "participant '{}': adapter 'alsa_hdmi' needs an hdmi_connector (the X RandR output name, e.g. HDMI-1), got '{}'",
-                        p.name,
-                        connector
-                    );
-                }
-                if p.in_channels != 0 {
-                    bail!(
-                        "participant '{}': adapter 'alsa_hdmi' is an output only (in_channels must be 0, got {})",
-                        p.name,
-                        p.in_channels
-                    );
-                }
-                // An HDA HDMI PCM opens with 2..=8 channels only (hw:0,7 on strih-pp: CHANNELS [2 8]).
-                if !(2..=8).contains(&p.out_channels) {
-                    bail!(
-                        "participant '{}': adapter 'alsa_hdmi' needs 2..=8 out_channels, got {}",
-                        p.name,
-                        p.out_channels
-                    );
-                }
-                if !hdmi_connectors.insert(connector) {
-                    bail!(
-                        "participant '{}': hdmi_connector '{}' is already played by another participant",
-                        p.name,
-                        connector
-                    );
-                }
-                if p.hdmi_delay_ms.is_some_and(|ms| ms > HDMI_DELAY_MAX_MS) {
-                    bail!(
-                        "participant '{}': hdmi_delay_ms must be 0..={}, got {}",
-                        p.name,
-                        HDMI_DELAY_MAX_MS,
-                        p.hdmi_delay_ms.unwrap_or(0)
-                    );
-                }
-            } else if p.hdmi_delay_ms.is_some() {
-                bail!(
-                    "participant '{}': hdmi_delay_ms is only for adapter 'alsa_hdmi' (got '{}')",
-                    p.name,
-                    p.adapter
-                );
-            } else if p.hdmi_connector.is_some() {
-                bail!(
-                    "participant '{}': hdmi_connector is only for adapter 'alsa_hdmi' (got '{}')",
-                    p.name,
-                    p.adapter
-                );
-            }
             // The ingress resampler leg's fixed target (issue 1461): only where there is one (a
             // VBAN leg, a card / PipeWire capture, the phones' WebRTC ingress), never on an
             // output-only participant.
@@ -876,21 +838,6 @@ impl Matrix {
             .collect()
     }
 
-    /// The hub's HDMI audio legs (issue 1424 part 3), as `(participant id, connector, out_channels)`:
-    /// every `alsa_hdmi` participant, fed from its OWN N-1 output bus.
-    pub fn alsa_hdmi_outputs(&self) -> Vec<(usize, String, usize)> {
-        self.participants
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p.adapter == ADAPTER_ALSA_HDMI)
-            .filter_map(|(id, p)| {
-                p.hdmi_connector
-                    .clone()
-                    .map(|connector| (id, connector, p.out_channels))
-            })
-            .collect()
-    }
-
     /// The card legs (issue 1438): every `alsa` participant's resolved card spec, fed from its OWN
     /// N-1 output bus (playback) and feeding its own input buffer (capture).
     pub fn alsa_cards(&self) -> Vec<AlsaCardSpec> {
@@ -911,14 +858,6 @@ impl Matrix {
     /// The card leg spec of participant `id`, if it is on the `alsa` adapter.
     pub fn alsa_spec(&self, id: usize) -> Option<&AlsaCardSpec> {
         self.alsa_specs.iter().find(|c| c.participant == id)
-    }
-
-    /// The lip-sync delay of the `alsa_hdmi` participant `id` in ms (0 when absent).
-    pub fn alsa_hdmi_delay_ms(&self, id: usize) -> u32 {
-        self.participants
-            .get(id)
-            .and_then(|p| p.hdmi_delay_ms)
-            .unwrap_or(0)
     }
 
     /// Participants that receive a VBAN output from us (adapter `vban`, an `out_stream` + `host`),

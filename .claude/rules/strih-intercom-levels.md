@@ -329,8 +329,8 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
 
 - **What gets it** (`pip::is_listener`): each cambox VBAN return (role `cambox`, adapter `vban`,
   out_channels > 0) and the phones participant (adapter `webrtc`; `janus` until 1.9.43): 8 legs on strih-snv
-  and strih-pp, none on the stream boxes. NEVER the cutters, the program, the HDMI leg, the Dante
-  device or the speakers (pinned on both deployed TOMLs in `hub/tests/pip_36.rs`). The phones get
+  and strih-pp, none on the stream boxes. NEVER the cutters, the program, the Dante device or the
+  speakers (pinned on both deployed TOMLs in `hub/tests/pip_36.rs`). The phones get
   it on both channels, so the mono phones bus carries it at full level.
 - **Shape** (`pip.rs` constants): 1 kHz sine, 60 ms, 10 ms raised-cosine fades (no click),
   -30 dBFS peak (~1036 PCM16), every 10 s. `PipWave` is built once in `Engine::new`; block `tick`

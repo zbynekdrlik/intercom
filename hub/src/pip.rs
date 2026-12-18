@@ -5,8 +5,8 @@
 //! cambox headphone output goes silent (cam5/cam6, intercom#59), and silence sounds the same as a
 //! quiet rig. So the hub mixes a short soft tone into every LISTENER's return once every
 //! [`PIP_INTERVAL_S`] seconds: each cambox VBAN return and the phones participant. It proves the
-//! whole path to the ear: when the pip stops, the path is dead. The cutters, the program, the HDMI
-//! leg, the Dante device and the speakers never get it ([`is_listener`]).
+//! whole path to the ear: when the pip stops, the path is dead. The cutters, the program,
+//! the Dante device and the speakers never get it ([`is_listener`]).
 //!
 //! - The shape ([`PipWave`]): a [`PIP_FREQ_HZ`] sine, [`PIP_LENGTH_MS`] long, raised-cosine fades
 //!   of [`PIP_FADE_MS`] at both ends (no click), [`PIP_LEVEL_DBFS`] peak. Built once with the
@@ -86,7 +86,7 @@ pub fn log_start(pip: &PipSwitch, has_controls: bool) {
 
 /// Whether a participant is a listener leg that gets the pip: a cambox's VBAN return (role
 /// `cambox`, adapter `vban`, with output channels) or the phones participant (adapter `webrtc`).
-/// Never the cutters, the program, the HDMI leg, the Dante device or the speakers.
+/// Never the cutters, the program, the Dante device or the speakers.
 pub fn is_listener(p: &Participant) -> bool {
     if p.out_channels == 0 {
         return false;

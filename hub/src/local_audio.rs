@@ -139,7 +139,7 @@ impl<W: Write + AsFd> PipeFillWriter<W> {
         Self::with_control(pipe, channels, PipeFillControl::new(sample_rate))
     }
 
-    /// The same guard with its own controller (issue 1424: `aplay` on an HDMI hw PCM reads one
+    /// The same guard with its own controller (issue 1424: `aplay` on a hw PCM reads one
     /// 256-frame ALSA period, [`PipeFillControl::with_quantum`]).
     pub fn with_control(pipe: W, channels: u8, control: PipeFillControl) -> Self {
         PipeFillWriter {
@@ -160,7 +160,7 @@ impl<W: Write + AsFd> PipeFillWriter<W> {
         self
     }
 
-    /// The same guard on a pipe that `reader` takes from (issue 1461: the card and HDMI legs'
+    /// The same guard on a pipe that `reader` takes from (issue 1461: the card leg's
     /// aplay), named in the error when it closes its end. pw-cat by default.
     pub fn with_reader(mut self, reader: &'static str) -> Self {
         self.reader = reader;
@@ -469,7 +469,7 @@ impl LocalAudioStats {
         self.rx_blocks.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Count one child spawn (issue 1424: the HDMI leg's aplay shares this facet).
+    /// Count one child spawn (an aplay leg shares this facet).
     pub(crate) fn record_spawn(&self) {
         self.spawns.fetch_add(1, Ordering::Relaxed);
     }
