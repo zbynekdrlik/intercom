@@ -147,6 +147,9 @@ pub const AFTER_S: [u64; 6] = [2, 10, 30, 60, 90, 119];
 /// The receive buffer strih-snv ships since intercom#92 (P 26 ms).
 const SNV_BUFFER: &str = "receive_buffer_ms = 25.0\n";
 
+/// The pump margin strih-snv ships since intercom#92 (18.12.2026); the model sets W itself.
+const SNV_W: &str = "work_margin_ms = 42.67\n";
+
 /// strih-snv's `[dlink]` table with the key set or unset, loaded by the hub's own loader. The model's
 /// results were measured at the DEFAULT latency terms (P 13.04 ms, intercom#56, before intercom#92
 /// raised strih-snv to P 26 ms), so the shipped receive buffer is taken out: the pinned numbers and
@@ -159,7 +162,12 @@ pub fn snv(work_margin_ms: Option<f64>) -> (Matrix, DlinkConfig, usize) {
         1,
         "one shipped receive_buffer_ms line"
     );
-    let base = SNV.replace(SNV_BUFFER, "");
+    assert_eq!(
+        SNV.matches(SNV_W).count(),
+        1,
+        "one shipped work_margin_ms line"
+    );
+    let base = SNV.replace(SNV_BUFFER, "").replace(SNV_W, "");
     let text = match work_margin_ms {
         Some(ms) => base.replace(at, &format!("{at}work_margin_ms = {ms:?}\n")),
         None => base,
