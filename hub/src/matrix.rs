@@ -37,8 +37,8 @@ pub const ADAPTER_PIPEWIRE: &str = "pipewire";
 const ADAPTER_ALSA_HDMI_REMOVED: &str = "alsa_hdmi";
 /// Why an old config naming the HDMI leg no longer loads (`adapter = "alsa_hdmi"`).
 pub const ALSA_HDMI_REMOVED: &str = "the hub's HDMI audio leg was removed in intercom 1.9.68 \
-(intercom#85): the strih-pp vestibule TV plays dsg's Dante program through dstack's dlisten; pin \
-intercom v1.9.67 to keep the leg";
+(intercom#85): the strih-pp vestibule TV plays dsg's Dante program through dstack's dlisten; to keep the \
+leg, stop and disable dlisten.service on strih-pp (it holds the HDMI-1 PCM), then pin intercom v1.9.67";
 /// A USB sound card opened directly through ALSA (issue 1438): the participant's N-1 bus played by a
 /// supervised `aplay` and its input recorded by a supervised `arecord`, both on
 /// `hw:CARD=<alsa_card>,DEV=<alsa_device>`, the card named by its ALSA card ID, never an index. No
@@ -213,6 +213,12 @@ pub struct Participant {
     /// on and what `/api/state` reports — issue 1344.
     #[serde(default)]
     pub source_streams: Vec<String>,
+    /// Only to refuse them (intercom#85): the removed HDMI leg's keys fail the load on any
+    /// participant ([`ALSA_HDMI_REMOVED`]), never silently ignored.
+    #[serde(default)]
+    hdmi_connector: Option<toml::Value>,
+    #[serde(default)]
+    hdmi_delay_ms: Option<toml::Value>,
     /// The ALSA card ID an `alsa` participant opens (`/proc/asound/cards`: `M4` = the MiniFuse 4,
     /// `MGXU` = the Yamaha MG-XU), never a card index (issue 1438). Only on `alsa`.
     #[serde(default)]
@@ -431,6 +437,12 @@ impl Matrix {
             if p.adapter == ADAPTER_ALSA_HDMI_REMOVED {
                 bail!(
                     "participant '{}': adapter 'alsa_hdmi' is no longer supported: {ALSA_HDMI_REMOVED}",
+                    p.name
+                );
+            }
+            if p.hdmi_connector.is_some() || p.hdmi_delay_ms.is_some() {
+                bail!(
+                    "participant '{}': hdmi_connector / hdmi_delay_ms are no longer supported: {ALSA_HDMI_REMOVED}",
                     p.name
                 );
             }

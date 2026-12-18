@@ -124,6 +124,20 @@ fn strih_pp_has_no_vestibule_and_no_hdmi_leg() {
         }),
         "no TOML line (outside comments) names the HDMI leg"
     );
+    // The header says where the vestibule audio went and how to roll back (dlisten holds the PCM).
+    let header: String = PP_TOML
+        .lines()
+        .take_while(|l| !l.starts_with('['))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for want in [
+        "18.12.2026 (intercom#85",
+        "dlisten",
+        "v1.9.67",
+        "stop + disable dlisten.service",
+    ] {
+        assert!(header.contains(want), "the header note names {want:?}");
+    }
 }
 
 /// intercom#85: a TOML that still names the removed HDMI leg fails the load loudly, naming the
@@ -146,7 +160,24 @@ fn a_toml_with_the_removed_alsa_hdmi_adapter_is_refused_with_a_clear_error() {
     );
     assert!(err.contains(ALSA_HDMI_REMOVED), "{err}");
     assert!(ALSA_HDMI_REMOVED.contains("pin intercom v1.9.67"));
+    assert!(ALSA_HDMI_REMOVED.contains("stop and disable dlisten.service"));
     assert!(ALSA_HDMI_REMOVED.contains("dlisten"));
+    // The leg's keys alone are refused too, on any adapter, never silently ignored.
+    for key in ["hdmi_connector = \"HDMI-1\"", "hdmi_delay_ms = 0"] {
+        let stray = PP_TOML.replacen(
+            "name = \"cutters\"\n",
+            &format!("name = \"cutters\"\n{key}\n"),
+            1,
+        );
+        assert_ne!(stray, PP_TOML, "the cutters block is where the key goes");
+        let err = format!("{:#}", Matrix::from_toml(&stray).expect_err(key));
+        assert!(
+            err.contains(
+                "participant 'cutters': hdmi_connector / hdmi_delay_ms are no longer supported"
+            ),
+            "{key}: {err}"
+        );
+    }
 }
 
 /// issue 1438: the PP cutters open the Yamaha MG-XU directly through ALSA by its card ID `MGXU`

@@ -38,6 +38,14 @@
 # 6.12.2026 (intercom#42, owner: no more double track): the phones run on the hub's own WebRTC leg
 # ([webrtc], since v1.9.42); v1.9.43 removed Janus and this file's [janus] table (the hub refuses
 # one now). Rollback: camera-box pins v1.9.42.
+# 18.12.2026 (intercom#85, owner 14.12. + 18.12.2026): the vestibule TV's program audio left this hub.
+# dstack's dlisten on strih-pp (device `strih-pp-dlisten`, camera-box's dlisten.service, since 18:38 the
+# same day) plays dsg's STREAM master L/R straight onto the HDMI-1 PCM, so the `vestibule` participant
+# (role program_monitor, adapter alsa_hdmi, hdmi_connector HDMI-1) and its two dsg_dante points are gone,
+# and so is the hub's HDMI leg (v1.9.68 refuses `adapter = "alsa_hdmi"`). The 13.10.2026 and 18.11.2026
+# notes above that put the vestibule on this hub are history. Rollback: stop + disable dlisten.service
+# on strih-pp (it holds the HDMI-1 PCM), then camera-box pins v1.9.67 with that release's copy of this
+# file.
 
 [hub]
 bind = "0.0.0.0:8790"
@@ -60,7 +68,8 @@ enabled = true
 # 18.11.2026 (intercom#32, owner: the PP rig upgrade, "PP on the SNV level"): the hub's own Dante
 # device, the strih-snv shape. dsg (96 kHz) sends the stream master mix; since lv1 stopped sending
 # (same day) it took all four lv1 points: the vestibule at unity (on dstack's dlisten since
-# intercom#85), the cutters' cans at -8 dB like SNV's repro. Slot 2 (ARC 4442: RX 29928-29959), so it never shares strih-snv's
+# intercom#85), the cutters' cans at -8 dB like SNV's repro. Slot 2 (ARC 4442: RX 29928-29959), so
+# it never shares strih-snv's
 # slot 1 or strih-obs's slot 0; camera-box declares it in strih-pp's STRIH_DANTE_DEVICES (its peer
 # message 18.11.2026; setup-strih step 13 opens the slot's ports).
 [dlink]

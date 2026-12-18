@@ -37,7 +37,7 @@ const MS: u64 = 1_000_000;
 const US: u64 = 1_000;
 /// The model's time step.
 const STEP: u64 = 100 * US;
-/// aplay's period and ALSA buffer on the card leg and the HDMI leg (`--period-size=256
+/// aplay's period and ALSA buffer on the card leg at its default period (`--period-size=256
 /// --buffer-size=1024`).
 const PERIOD: usize = 256;
 const ALSA_BUFFER: usize = 1024;
@@ -72,7 +72,7 @@ enum Reader {
     /// `pw-cat --playback`: one 1024-frame graph quantum per cycle of its sink's clock.
     PwCat,
     /// `aplay` on a hw PCM: one 256-frame period at a time into a 1024-frame ALSA buffer that the
-    /// card (or HDMI) clock drains; it plays once the buffer is full.
+    /// card's clock drains; it plays once the buffer is full.
     Aplay,
 }
 
