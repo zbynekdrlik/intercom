@@ -109,6 +109,10 @@ DLINK = {
     # The default (12.04 ms, P 13.04 ms) went red on dcontroller whenever the hub's pump ran late on the
     # busy box (pump behind up to 21.6 ms on CPUs 0-1); the intercom has no low-latency need, so P 26 ms.
     "receive_buffer_ms": 25.0,
+    # intercom#92 (owner 18.12.2026): the pump margin W = 4096 samples. Under service load the pump ran
+    # 15-32 ms late in 90 % of the seconds that lost blocks (production 17.12.2026); dlink's default
+    # 15 ms skipped them. Costs the FOH program and click in the cutters' ears about 28 ms.
+    "work_margin_ms": 42.67,
     # The two Abletons' own Dante devices on the FOH PC, 96 kHz (dasio 3.11.2026; the owner: no
     # return to VB-Matrix, so the Yamaha card's TX is silent). A rename of a TX channel follows here.
     "subscribe": [
@@ -471,6 +475,8 @@ def render(model):
     out.append("# intercom#92 (owner 16.12.2026): P = 1 ms network latency + 25 ms = 26 ms; the default 13.04 ms")
     out.append("# went red whenever the hub's pump ran late on the busy box.")
     out.append(f"receive_buffer_ms = {DLINK['receive_buffer_ms']}")
+    out.append("# intercom#92 (owner 18.12.2026): W = 4096 samples; the pump ran 15-32 ms late under service load.")
+    out.append(f"work_margin_ms = {DLINK['work_margin_ms']}")
     out.append("")
     for rx, tx_channel, tx_device in DLINK["subscribe"]:
         if rx not in DLINK["rx"]:
