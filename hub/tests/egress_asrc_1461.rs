@@ -1,7 +1,8 @@
 //! Issue 1461 lane 2 (design comment 6376769274): the hub's EGRESS crossings -- the cutters' card
 //! through aplay (the vestibule HDMI too until intercom#85), the strih-pp program sink through
 //! pw-cat -- and the phones' ring cross the reader's clock with the resampler, never by writing a
-//! block one frame short or long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the old ring's servo).
+//! block one frame short or long (the issue-1401 pipe servo) or splicing 1 ms out of a frame (the
+//! old ring's servo).
 //!
 //! Graded black-box through the real pieces: [`PipeFillControl`] plans every write and
 //! [`EgressQueue`] turns it into the samples it puts into the pipe; [`PacedRing`] is pushed by the

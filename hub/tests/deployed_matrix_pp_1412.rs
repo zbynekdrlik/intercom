@@ -163,20 +163,20 @@ fn a_toml_with_the_removed_alsa_hdmi_adapter_is_refused_with_a_clear_error() {
     assert!(ALSA_HDMI_REMOVED.contains("stop and disable dlisten.service"));
     assert!(ALSA_HDMI_REMOVED.contains("dlisten"));
     // The leg's keys alone are refused too, on any adapter, never silently ignored.
-    for key in ["hdmi_connector = \"HDMI-1\"", "hdmi_delay_ms = 0"] {
+    for (key, line) in [
+        ("hdmi_connector", "hdmi_connector = \"HDMI-1\""),
+        ("hdmi_delay_ms", "hdmi_delay_ms = 0"),
+    ] {
         let stray = PP_TOML.replacen(
             "name = \"cutters\"\n",
-            &format!("name = \"cutters\"\n{key}\n"),
+            &format!("name = \"cutters\"\n{line}\n"),
             1,
         );
         assert_ne!(stray, PP_TOML, "the cutters block is where the key goes");
-        let err = format!("{:#}", Matrix::from_toml(&stray).expect_err(key));
-        assert!(
-            err.contains(
-                "participant 'cutters': hdmi_connector / hdmi_delay_ms are no longer supported"
-            ),
-            "{key}: {err}"
-        );
+        let err = format!("{:#}", Matrix::from_toml(&stray).expect_err(line));
+        let want = format!("participant 'cutters': {key} is no longer supported");
+        assert!(err.contains(&want), "{line}: {err}");
+        assert!(err.contains(ALSA_HDMI_REMOVED), "{line}: {err}");
     }
 }
 

@@ -1,7 +1,7 @@
 //! The aplay egress pipe (issue 1424 part 3, kept for the card leg of issue 1438 when the HDMI leg
-//! went in intercom#85): aplay reads one ALSA period at a time, so its pipe fill controller is built
-//! for that read size, its ALSA buffer is the reserve after the prime, and its stderr lines count
-//! xruns. Std-only.
+//! went in intercom#85): aplay reads one ALSA period at a time, so its pipe fill controller is
+//! built for that read size, its ALSA buffer is the reserve after the prime, and its stderr lines
+//! count xruns. Std-only.
 
 use intercom_hub::alsa_card::{
     is_banner_line, is_xrun_line, ALSA_CARD_DEFAULT_PERIOD_FRAMES, ALSA_CARD_PERIODS,

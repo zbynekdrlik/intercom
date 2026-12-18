@@ -354,9 +354,9 @@ strih, and a second hub sending VBAN back to them is double talkback.
 > VBAN and whose TOML has no `pipewire` participant has NO PipeWire: setup step 12 pins it out and
 > purges it, step 13's hub drop-in drops the `pipewire` group + runtime env (the DynamicUser decision
 > below then reads: the operator user and the card's `audio` group only; the HDMI leg that read
-> `~/.Xauthority` went in intercom#85). strih-pp left this section's graph on 24.10.2026: lv1 sends it `strih-obs` straight into OBS
-> (issue 1439), its TOML has no `program_out`, and the same condition purges it
-> (`.claude/rules/strih-pipewire-purge.md`).
+> `~/.Xauthority` went in intercom#85). strih-pp left this section's graph on 24.10.2026: lv1 sends
+> it `strih-obs` straight into OBS (issue 1439), its TOML has no `program_out`, and the same
+> condition purges it (`.claude/rules/strih-pipewire-purge.md`).
 
 The last VB-Matrix function the strih-snv notebook lacked: local audio I/O. Two directions behind one
 `pw-cat` supervised-child shape (the bkshading gphoto2 rationale — no libpipewire FFI, so the whole
@@ -696,8 +696,8 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
       write gets the `EPIPE` that respawns a dead child, and `FIONREAD` keeps answering after the
       reader closed. Every reading therefore first asks `pipe_reader_gone` (a timeout-0 `poll` on
       the write end; Linux reports `POLLERR` once the pipe has no reader) and returns
-      `BrokenPipe` naming the reader (`PipeFillWriter::with_reader`: `aplay` for the card leg, `pw-cat`
-      otherwise), so the sink thread respawns.
+      `BrokenPipe` naming the reader (`PipeFillWriter::with_reader`: `aplay` for the card leg,
+      `pw-cat` otherwise), so the sink thread respawns.
     - Measured on the two-clock benches (`tests/egress_servo_1401.rs`, frame counts, pw-cat at
       quantum 1024 vs 256-frame hub writes on tokio's ms-rounded wakes, the true depth from exact
       event times; `tests/aplay_pipe_bench_1424.rs`, aplay; dev1 24.10.2026):
@@ -705,9 +705,10 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
         ratio within 0.5 ppm of the sink; the true depth within 133 of 1792 (the spawn's phase plus
         the walk before the first fit), the measured within 140; 16 connect delays: first read =
         the prime every time, each spawn's depth the same at 10 s and at the end (within 20);
-      - aplay (the card; the HDMI leg until intercom#85): the ratio within 4.6 ppm (the 1 ms readings place the period reads
-        with a bias that turns with the read/write phase), the depth within 183 of 640, no refill,
-        trim or xrun at 0 / +-50 / +-200 ppm, connect 0..200 ms, 15..26 ms stalls;
+      - aplay (the card; the HDMI leg until intercom#85): the ratio within 4.6 ppm (the 1 ms
+        readings place the period reads with a bias that turns with the read/write phase), the depth
+        within 183 of 640, no refill, trim or xrun at 0 / +-50 / +-200 ppm, connect 0..200 ms,
+        15..26 ms stalls;
       - a 997 Hz tone through the real `PipeFillControl` + `EgressQueue` (`egress_asrc_1461.rs`):
         every 50 ms window under -80 dB THD+N at 0 / +-50 / +-200 ppm and a 100 ppm step, both
         readers (the issue-1401 servo: 7..256 windows at -29 dB).

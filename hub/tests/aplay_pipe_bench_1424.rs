@@ -1,5 +1,6 @@
-//! issue 1424 part 3: an aplay leg's pipe against a modelled `aplay` on a hw PCM, two clocks (built
-//! for the HDMI leg; since intercom#85 removed it, the card leg of issue 1438 at its default period).
+//! issue 1424 part 3: an aplay leg's pipe against a modelled `aplay` on a hw PCM, two clocks
+//! (built for the HDMI leg; since intercom#85 removed it, the card leg of issue 1438 at its
+//! default period).
 //!
 //! aplay reads its stdin one 256-frame period at a time and writes it into a 1024-frame ALSA buffer
 //! that the card's clock drains; it starts playing once the buffer is full, and blocks on the

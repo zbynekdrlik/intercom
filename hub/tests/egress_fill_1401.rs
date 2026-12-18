@@ -198,8 +198,9 @@ fn a_four_channel_sink_measures_its_fill_in_four_channel_frames() {
 
 #[test]
 fn an_aplay_pipe_names_aplay_when_its_reader_is_gone() {
-    // Issue 1461 lane 2: the card leg (and the HDMI leg until intercom#85) shares this writer, and their respawn line read
-    // `reason=pw-cat closed its stdin pipe (aplay: ...)` for an aplay child (strih-snv, 24.10.2026).
+    // Issue 1461 lane 2: the card leg (and the HDMI leg until intercom#85) shares this writer, and
+    // their respawn line read `reason=pw-cat closed its stdin pipe (aplay: ...)` for an aplay child
+    // (strih-snv, 24.10.2026).
     let (reader, writer) = std::io::pipe().expect("pipe");
     let mut sink = PipeFillWriter::new(writer, 2, RATE).with_reader("aplay");
     drop(reader);

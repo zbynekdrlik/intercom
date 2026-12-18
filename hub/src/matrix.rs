@@ -37,8 +37,9 @@ pub const ADAPTER_PIPEWIRE: &str = "pipewire";
 const ADAPTER_ALSA_HDMI_REMOVED: &str = "alsa_hdmi";
 /// Why an old config naming the HDMI leg no longer loads (`adapter = "alsa_hdmi"`).
 pub const ALSA_HDMI_REMOVED: &str = "the hub's HDMI audio leg was removed in intercom 1.9.68 \
-(intercom#85): the strih-pp vestibule TV plays dsg's Dante program through dstack's dlisten; to keep the \
-leg, stop and disable dlisten.service on strih-pp (it holds the HDMI-1 PCM), then pin intercom v1.9.67";
+(intercom#85): the strih-pp vestibule TV plays dsg's Dante program through dstack's dlisten; \
+to keep the leg, stop and disable dlisten.service on strih-pp (it holds the HDMI-1 PCM), \
+then pin intercom v1.9.67";
 /// A USB sound card opened directly through ALSA (issue 1438): the participant's N-1 bus played by a
 /// supervised `aplay` and its input recorded by a supervised `arecord`, both on
 /// `hw:CARD=<alsa_card>,DEV=<alsa_device>`, the card named by its ALSA card ID, never an index. No
@@ -436,13 +437,21 @@ impl Matrix {
             // would read as merely unknown.
             if p.adapter == ADAPTER_ALSA_HDMI_REMOVED {
                 bail!(
-                    "participant '{}': adapter 'alsa_hdmi' is no longer supported: {ALSA_HDMI_REMOVED}",
-                    p.name
+                    "participant '{}': adapter 'alsa_hdmi' is no longer supported: {}",
+                    p.name,
+                    ALSA_HDMI_REMOVED
                 );
             }
-            if p.hdmi_connector.is_some() || p.hdmi_delay_ms.is_some() {
+            let stray_hdmi_key = if p.hdmi_connector.is_some() {
+                Some("hdmi_connector")
+            } else if p.hdmi_delay_ms.is_some() {
+                Some("hdmi_delay_ms")
+            } else {
+                None
+            };
+            if let Some(key) = stray_hdmi_key {
                 bail!(
-                    "participant '{}': hdmi_connector / hdmi_delay_ms are no longer supported: {ALSA_HDMI_REMOVED}",
+                    "participant '{}': {key} is no longer supported: {ALSA_HDMI_REMOVED}",
                     p.name
                 );
             }
