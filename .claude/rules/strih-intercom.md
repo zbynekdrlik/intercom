@@ -929,6 +929,12 @@ Janus. The Janus contract is in the git history before v1.9.43. What holds now:
 
 ## Gotchas folded from the M1 review
 
+- **A removed leg is refused, never ignored** (`[janus]` / `JANUS_REMOVED` in 1.9.43, `alsa_hdmi` /
+  `ALSA_HDMI_REMOVED` in 1.9.68, intercom#85): `Participant` has no `deny_unknown_fields`, so a
+  removed key is silently dropped unless kept as a refusal-only `Option<toml::Value>`. Check the
+  adapter and its keys BEFORE the role check (an old block's role is gone too and would read as
+  merely `unknown role`), name the pin that keeps the leg, and pin the refusal on the old deployed
+  block in the deployed-matrix test.
 - **Jitter underruns count ONLY for a previously-LIVE stream that ran dry** (`vban_io.rs::pop_block`
   guards on `last_rx.is_some()`). A buffer that has NEVER received a packet — an `adapter="none"`
   participant, an unrouted program ref, or a vban leg before startup — pops silence with NO
