@@ -1,6 +1,9 @@
 //! intercom#56: the log-only measurement of late `dlink-rx` passes (`LatePasses`). A pure function
 //! of the pass starts, so every test uses made-up times and never sleeps. It says that a pass was
 //! late, never why.
+//!
+//! A program of its own, not a module of `it/` (intercom#104): it replaces the global allocator to
+//! count allocations, and a program has only one.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;

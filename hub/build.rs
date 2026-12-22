@@ -1,7 +1,7 @@
 // Embeds the Leptos UI (`ui/dist`, built by Trunk) into the hub binary (intercom#48). A missing
 // or incomplete `ui/dist`, a UI source newer than it (edited, not rebuilt) or a dist file on a hub
 // route FAILS the build: never a hub without its page or with a stale one, never a silent fallback.
-// The logic lives in build_ui.rs so the hub's tests pin it (hub/tests/ui_embed_48.rs).
+// The logic lives in build_ui.rs so the hub's tests pin it (hub/tests/it/ui_embed_48.rs).
 
 #[path = "build_ui.rs"]
 mod build_ui;

@@ -1,6 +1,6 @@
 //! The phone page's plain logic (intercom#48 phase B): every constant, text, number format and
 //! decision of the old `web/app.js` that needs no browser, tested on the host
-//! (`ui/tests/phone_logic_48.rs`). The browser half is `phone/`.
+//! (`ui/tests/it/phone_logic_48.rs`). The browser half is `phone/`.
 //!
 //! The values are the old page's, one for one; the comments say where each came from.
 

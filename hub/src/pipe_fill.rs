@@ -42,7 +42,7 @@
 //! readings place each of the reader's reads within ~1 ms for the rate fit.
 //!
 //! Pure (no I/O, no external crate) and clocked by the caller (nanoseconds on any monotonic
-//! clock), so the two-clock benches (`tests/egress_servo_1401.rs`, `tests/egress_asrc_1461.rs`) run
+//! clock), so the two-clock benches (`tests/it/egress_servo_1401.rs`, `tests/it/egress_asrc_1461.rs`) run
 //! it on frame counts and samples alone. The pipe I/O is [`crate::local_audio::PipeFillWriter`].
 
 use std::collections::VecDeque;

@@ -1,7 +1,7 @@
 //! The in-hub WebRTC phone leg's pure parts (intercom#42, owner decision B 20.11.2026; design
 //! comment 7041415746): the `[webrtc]` config, the phone ids, the signalling request limits and the
 //! slot table. No socket, no thread, no clock: everything here is decided from its inputs, so the
-//! limits are pinned by plain unit tests (`hub/tests/webrtc_signal_42.rs`).
+//! limits are pinned by plain unit tests (`hub/tests/it/webrtc_signal_42.rs`).
 //!
 //! Signalling is WHEP-like over the hub's own HTTP port (no WebSocket, no new nginx location):
 //!

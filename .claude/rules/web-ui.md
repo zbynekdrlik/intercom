@@ -6,7 +6,7 @@ paths:
   - "hub/build.rs"
   - "hub/build_ui.rs"
   - "hub/src/ui_assets.rs"
-  - "hub/tests/ui_embed_48.rs"
+  - "hub/tests/it/ui_embed_48.rs"
 ---
 
 # The web UI on the house stack: Leptos CSR -> WASM, Trunk, served by the hub (intercom#48)
@@ -55,7 +55,7 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   (deleted); the Playwright specs ran UNCHANGED against it.
 - **The usage log (intercom#75):** `usage_logic.rs` (pure) + `usage.rs` (one capture listener per
   page, installed by `start()`): every control's use is recorded by its `data-role`, so EVERY new
-  control needs a `data-role` (or sits inside one); `ui/tests/usage_dom_75.rs` fails otherwise.
+  control needs a `data-role` (or sits inside one); `ui/tests/it/usage_dom_75.rs` fails otherwise.
   `.claude/rules/ui-usage.md`.
 - Trunk: `filehash = false` (fixed names `/intercom-ui.js`, `/intercom-ui_bg.wasm`,
   `/levels.css`; the hub serves every UI file `no-store`, so a new hub never meets a cached old
@@ -94,10 +94,10 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
 
 ## Tests (the three tiers)
 
-- Host logic: `cd ui && cargo test` (`ui/tests/logic_48.rs`, `ui/tests/phone_logic_48.rs`).
-- Components: `wasm-bindgen-test` in headless Chrome (`ui/tests/levels_dom_48.rs`, `cfg(wasm32)`):
+- Host logic: `cd ui && cargo test` (`ui/tests/it/logic_48.rs`, `ui/tests/it/phone_logic_48.rs`).
+- Components: `wasm-bindgen-test` in headless Chrome (`ui/tests/it/levels_dom_48.rs`, `cfg(wasm32)`):
   the board's hooks, the mute toggle, the throttled send, the range's value, the root's page pick;
-  `ui/tests/phone_dom_48.rs`: every hook of the phone page in its start state, the view following
+  `ui/tests/it/phone_dom_48.rs`: every hook of the phone page in its start state, the view following
   its signals, the layers closing from the view, the bar driving the mic hint + Media Session.
   Local on dev1: the 0.2.130 `wasm-bindgen-test-runner` from the wasm-bindgen release tarball and a
   chromedriver matching `google-chrome --version` (Chrome for Testing zip) in the scratchpad, then
@@ -108,7 +108,7 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
 - E2E: Playwright `levels` + `levels-webkit` on the real hub (`.claude/rules/strih-intercom-levels.md`);
   the phone page: `webrtc` (phone.spec.js, webrtc.spec.js, webrtc-turn.spec.js on the real hub),
   `phone` (ice.spec.js, picture-sw.spec.js on the stub), `iphone-webkit` (CI only on dev1).
-- Embedding: `hub/tests/ui_embed_48.rs` (the refusals on scratch dirs, the generated source, the
+- Embedding: `hub/tests/it/ui_embed_48.rs` (the refusals on scratch dirs, the generated source, the
   embedded files = `ui/dist` byte for byte, the shell), `levels_34.rs` (the served routes).
 
 ## Gotchas

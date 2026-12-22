@@ -2,14 +2,14 @@
 paths:
   - "hub/src/levels.rs"
   - "hub/src/headset_proof.rs"
-  - "hub/tests/headset_proof_53.rs"
+  - "hub/tests/it/headset_proof_53.rs"
   - "hub/src/config_api.rs"
   - "hub/src/levels_http.rs"
   - "hub/src/engine.rs"
   - "hub/src/http_serve.rs"
-  - "hub/tests/levels_34.rs"
+  - "hub/tests/it/levels_34.rs"
   - "hub/src/pip.rs"
-  - "hub/tests/pip_36.rs"
+  - "hub/tests/it/pip_36.rs"
   - "ui/**"
   - "hub/src/ui_assets.rs"
   - "tests/e2e/levels*"
@@ -202,14 +202,14 @@ comment 7038129667.
     enabled only while the camera reports, `logic::headset_testable`, and not for 5 s after a
     start) and the last result (`headset-tone`, hidden while empty). Status line after a start:
     `<label>: testovací tón v slúchadlách (2 s)`; a 409 shows the hub's text.
-  - **Tests:** `hub/tests/headset_proof_53.rs` (the state machine: grey forever without reports,
+  - **Tests:** `hub/tests/it/headset_proof_53.rs` (the state machine: grey forever without reports,
     the pip-only idle box never red, red after 16 silent fed seconds and back, a silent mix not red,
     only new reports count, stopped -> red -> gone, red -> red no second warning; the intake's
     source / body / stream checks, the log floor, a foreign TEXT stream left to the demux; the tick
     from the snapshot + `/api/status` (silent warns, stopped only the detail); the tone slot, the
     tone only in its leg (bit-identical elsewhere), refused for a camera that does not report, the
     result incl. `inconclusive`; the routes; the `main.rs` wiring), `intercom-vban` `headset.rs`,
-    `cambox` `report.rs` + `tests/hub_report_53.rs`, `ui/tests/headset_53.rs` (host) +
+    `cambox` `report.rs` + `tests/hub_report_53.rs`, `ui/tests/it/headset_53.rs` (host) +
     `headset_dom_53.rs` (wasm; locally only with the 0.2.130 runner first on `PATH`,
     `.claude/rules/web-ui.md`), `tests/python/test_event_watch.py`, and `levels.spec.js` "a camera box's headset
     report ..." (the stand-in box at 127.0.0.85 reports: green, silent-while-fed red after ~16 s
@@ -262,12 +262,12 @@ path, never a second. A change from either side changes the config's ETag.
 
 ## Tests
 
-- `hub/tests/levels_38.rs`: the master (resolution, refusals, 0 dB identity, trim on top of the
+- `hub/tests/it/levels_38.rs`: the master (resolution, refusals, 0 dB identity, trim on top of the
   source trims, boost clamp, mute = silence on that output only, the talkback legs untouched), one
   camera's fader moving only that camera, the `from` migration (group -> sources, own value wins,
   clamp, unknown, the rewritten file loses nothing, a real #34 file on both deployed TOMLs), the
   additive `master` API field, both deployed TOMLs' per-source shape.
-- `hub/tests/levels_34.rs`: the resolution and every refusal, both deployed TOMLs' sliders (and the
+- `hub/tests/it/levels_34.rs`: the resolution and every refusal, both deployed TOMLs' sliders (and the
   stream boxes' none), the engine (0 dB bit identity, an exact trim, a boost on top of the TOML gain,
   mute only its points), the state file (round trip, clamp, unknown, corrupt, missing, the atomic
   write), `/api/state` facets, and the control routes on a real `http_serve` listener (reqwest).
@@ -330,7 +330,7 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
 - **What gets it** (`pip::is_listener`): each cambox VBAN return (role `cambox`, adapter `vban`,
   out_channels > 0) and the phones participant (adapter `webrtc`; `janus` until 1.9.43): 8 legs on strih-snv
   and strih-pp, none on the stream boxes. NEVER the cutters, the program, the Dante device or the
-  speakers (pinned on both deployed TOMLs in `hub/tests/pip_36.rs`). The phones get
+  speakers (pinned on both deployed TOMLs in `hub/tests/it/pip_36.rs`). The phones get
   it on both channels, so the mono phones bus carries it at full level.
 - **Shape** (`pip.rs` constants): 1 kHz sine, 60 ms, 10 ms raised-cosine fades (no click),
   -30 dBFS peak (~1036 PCM16), every 10 s. `PipWave` is built once in `Engine::new`; block `tick`

@@ -9,11 +9,11 @@ paths:
   - "hub/src/state.rs"
   - "hub/src/vban_jitter.rs"
   - "hub/src/pipe_fill.rs"
-  - "hub/tests/vban_jitter_state_1401.rs"
-  - "hub/tests/hub_catchup_1401.rs"
-  - "hub/tests/mix_thread_1401.rs"
-  - "hub/tests/asrc_1461.rs"
-  - "hub/tests/memory_lock_1401.rs"
+  - "hub/tests/it/vban_jitter_state_1401.rs"
+  - "hub/tests/it/hub_catchup_1401.rs"
+  - "hub/tests/it/mix_thread_1401.rs"
+  - "hub/tests/it/asrc_1461.rs"
+  - "hub/tests/it/memory_lock_1401.rs"
   - "systemd/intercom-hub.service"
 ---
 
@@ -48,8 +48,8 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
   cambox `audio` thread uses them too). Above every SCHED_OTHER task, below dantesync (50) and PipeWire's own real-time
   threads.
   - The unit grants it: `LimitRTPRIO=10` in `systemd/intercom-hub.service` `[Service]`; the
-    setup-strih step-12 drop-in leaves it alone. Pinned by `hub/tests/hub_unit_provisioning_1345.rs`
-    (the unit), camera-box (the drop-in) and `hub/tests/mix_thread_1401.rs` (`MIX_RT_PRIORITY`).
+    setup-strih step-12 drop-in leaves it alone. Pinned by `hub/tests/it/hub_unit_provisioning_1345.rs`
+    (the unit), camera-box (the drop-in) and `hub/tests/it/mix_thread_1401.rs` (`MIX_RT_PRIORITY`).
   - Refused: ONE warning (`SCHED_FIFO 10 refused ... the unit needs LimitRTPRIO=10`) and the thread
     runs SCHED_OTHER; the hub never fails to start over it.
   - The thread reads its own class at start and publishes it as `mix_thread_sched` on
@@ -95,7 +95,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
     The call shares the credential grade's line (verify-strih stays at 1000).
   - The unit change applies at the next hub restart: setup-strih step 13 reinstalls the unit but
     never restarts a running hub, so a box reads `memory_locked: false` until it is restarted.
-  - Tests: `hub/tests/memory_lock_1401.rs` (std + the crate; the decision, the pre-fault,
+  - Tests: `hub/tests/it/memory_lock_1401.rs` (std + the crate; the decision, the pre-fault,
     the main.rs order and the unit pins), the `/api/state` field in `vban_jitter_state_1401.rs`,
     `tests/python/test_strih_hub_memlock_1401.py`.
 - **Absolute deadlines.** `MonoClock::sleep_until` = `clock_nanosleep(CLOCK_MONOTONIC,
@@ -119,7 +119,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
   logs a lost-tick warning at most once a second and an unresolved-output warning once a second.
 - A mix thread that ends (a panic) stops the daemon (the `hub-mix-watch` thread exits 1,
   `Restart=on-failure`) instead of leaving every output silent behind a frozen `/api/state`.
-- **The bench numbers** (`tests/hub_catchup_1401.rs`: a +20 ppm cambox leg, the FOH leg at
+- **The bench numbers** (`tests/it/hub_catchup_1401.rs`: a +20 ppm cambox leg, the FOH leg at
   -20 ppm, 1 ms jitter, the program pipe on the hub's clock, the cans pipe at +50 ppm; one stall
   every 60 s, 19 stalls, 3 seeds = 57 stalls a row; step 3 in comment 5981169929, step 4 measured
   by the lane with the same bench):

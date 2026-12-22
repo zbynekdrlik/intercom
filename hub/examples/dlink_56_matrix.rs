@@ -1,4 +1,4 @@
-//! intercom#56: every case of the late-pump simulation (`hub/tests/support/dlink_sim.rs`) for
+//! intercom#56: every case of the late-pump simulation (`hub/tests/it/support/dlink_sim.rs`) for
 //! W = 1440 (the key unset) and W = 4096, one CSV row per run: 6 pump delays (16..46 ms) x 5
 //! `dlink-rx` holds (none, and the pump's delay + 0 / 20 / 40 / 60 ms) at 50 us a block, plus the
 //! pump delays with 400 and 800 us blocks and `dlink-rx` not held, each at 8 timing offsets: 672 runs
@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-#[path = "../tests/support/dlink_sim.rs"]
+#[path = "../tests/it/support/dlink_sim.rs"]
 mod dlink_sim;
 use dlink_sim::{case, run_all, Case, Outcome, AFTER_S, MS, OFFSETS, SECOND, W_4096};
 

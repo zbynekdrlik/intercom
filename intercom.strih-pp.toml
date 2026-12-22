@@ -34,7 +34,7 @@
 # 29.10.2026 (issue 1431, a joint event): every camera cam1-7, so the strih behind strih.lan serves
 # the SNV cameras too. A camera sits at the same 10.77.9.6N at both venues; that address is only the
 # start-up return address, the hub sends each camN its mix to wherever camN's own stream comes from.
-# Loaded through the daemon's own Matrix::from_toml by hub/tests/deployed_matrix_pp_1412.rs.
+# Loaded through the daemon's own Matrix::from_toml by hub/tests/it/deployed_matrix_pp_1412.rs.
 # 6.12.2026 (intercom#42, owner: no more double track): the phones run on the hub's own WebRTC leg
 # ([webrtc], since v1.9.42); v1.9.43 removed Janus and this file's [janus] table (the hub refuses
 # one now). Rollback: camera-box pins v1.9.42.
