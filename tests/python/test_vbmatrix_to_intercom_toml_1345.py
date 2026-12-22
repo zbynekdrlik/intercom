@@ -246,7 +246,7 @@ def test_the_dlink_device_is_declared_and_carries_fohabl_s_points():
     assert d["rx"] == ["PA 0DB L", "PA 0DB R", "CLICK BEAT 3", "GUIDE"]
     # The live subscriptions since dcontroller's FOH rename of 20.12.2026 (intercom#91): the program
     # comes from the Yamaha card, click and guide from the band Ableton's own Dante device.
-    yamaha, band = "foh-abl-yamaha-accelerator", "band-asio-dante"
+    yamaha, band = "foh-card-snv", "band-snv"
     assert d["subscribe"] == [
         {"rx": "PA 0DB L", "tx_channel": "PA 0DB L", "tx_device": yamaha},
         {"rx": "PA 0DB R", "tx_channel": "PA 0DB R", "tx_device": yamaha},

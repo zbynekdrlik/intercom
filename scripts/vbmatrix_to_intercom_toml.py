@@ -118,10 +118,10 @@ DLINK = {
     # the program from the Yamaha card, click and guide from the band Ableton's own Dante device,
     # both 96 kHz. dcontroller owns the names; a rename of a TX channel follows here.
     "subscribe": [
-        ("PA 0DB L", "PA 0DB L", "foh-abl-yamaha-accelerator"),
-        ("PA 0DB R", "PA 0DB R", "foh-abl-yamaha-accelerator"),
-        ("CLICK BEAT 3", "CLICK BEAT 3", "band-asio-dante"),
-        ("GUIDE", "GUIDE IEM", "band-asio-dante"),
+        ("PA 0DB L", "PA 0DB L", "foh-card-snv"),
+        ("PA 0DB R", "PA 0DB R", "foh-card-snv"),
+        ("CLICK BEAT 3", "CLICK BEAT 3", "band-snv"),
+        ("GUIDE", "GUIDE IEM", "band-snv"),
     ],
 }
 # The VBAN program reference the Dante device replaces (intercom#5 cut-over, 3.11.2026).

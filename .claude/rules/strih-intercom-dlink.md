@@ -49,8 +49,8 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   state_file holds no subscription for takes the declared one; one Dante Controller sets is saved
   and wins. Declared ones are never saved (v0.5.12; v0.5.11 saved them with the next save, so a
   TOML edit stopped reaching the channel); a Controller change of the channel clears the mark.
-- **strih-snv's mapping** (dcontroller's rename of 20.12.2026, dcontroller#164, intercom#91; 96 kHz):
-  `foh-abl-yamaha-accelerator` `PA 0DB L` / `PA 0DB R`, `band-asio-dante` `CLICK BEAT 3` /
+- **strih-snv's mapping** (dcontroller's rename of 20.12. and 22.12.2026, dcontroller#164, intercom#91, #108; 96 kHz):
+  `foh-card-snv` `PA 0DB L` / `PA 0DB R`, `band-snv` `CLICK BEAT 3` /
   `GUIDE IEM`. dcontroller owns the names; a TX rename must follow in the converter's `DLINK`, which
   counts only when the state file is lost.
 - **strih-pp's mapping** (intercom#32, owner 18.11.2026, the PP rig upgrade): dsg's `STREAM master L` /
