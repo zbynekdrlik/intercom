@@ -4,8 +4,8 @@ paths:
   - "hub/src/rig_api.rs"
   - "hub/src/status.rs"
   - "hub/src/main.rs"
-  - "hub/tests/rig_contract_86.rs"
-  - "hub/tests/rig_process_86.rs"
+  - "hub/tests/it/rig_contract_86.rs"
+  - "hub/tests/it/rig_process_86.rs"
   - "systemd/*.service"
   - "cambox/src/state_api.rs"
   - "cambox/src/status.rs"
@@ -73,7 +73,7 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   the exit) (a Ctrl-C drain is never cut); THEN
   the dlink leg says goodbye with its own `dlink::STOP_WAIT` (5 s), then exit 75. A
   `restart-backstop` thread exits after `RESTART_BACKSTOP` (10 s >= both, pinned) should the
-  whole end still hang. Pinned on the real binary (`hub/tests/rig_process_86.rs`, a request held
+  whole end still hang. Pinned on the real binary (`hub/tests/it/rig_process_86.rs`, a request held
   open; a `/ws` upgrade does NOT hold the drain).
 - An OFF service starts only its API: hub `run_off` (`/api/status` = `off_status`,
   `/api/version`, `PUT /api/state`, behind the Dante guard; no Dante device, VBAN socket, card,
@@ -94,10 +94,10 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
 
 ## Tests
 
-`hub/tests/rig_process_86.rs` (the real binary over this machine's LAN address as the
+`hub/tests/it/rig_process_86.rs` (the real binary over this machine's LAN address as the
 controller: off with a request held open exits 75 within the deadline, the restarted off hub
 holds no VBAN socket, on brings it back; off with no controller warns),
-`hub/tests/rig_contract_86.rs` (TOML keys, on/off status, mediabox name, every PUT answer on a
+`hub/tests/it/rig_contract_86.rs` (TOML keys, on/off status, mediabox name, every PUT answer on a
 real listener, the restart asked once and after the answer, the `main.rs` wiring + unit anchor),
 `cambox/tests/rig_contract_86.rs` (config keys, `health_of`, off status, every PUT answer through
 the router with a chosen peer), `cambox/tests/lifecycle.rs` `..._86` (a real process: off via PUT

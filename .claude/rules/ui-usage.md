@@ -4,9 +4,9 @@ paths:
   - "ui/src/usage_logic.rs"
   - "ui/src/levels.rs"
   - "ui/src/phone/view.rs"
-  - "ui/tests/usage*"
+  - "ui/tests/it/usage*"
   - "hub/src/ui_usage*.rs"
-  - "hub/tests/ui_usage_75.rs"
+  - "hub/tests/it/ui_usage_75.rs"
   - "tray/src/lib.rs"
   - "tray/src/linux.rs"
   - "tests/e2e/ui-usage.spec.js"
@@ -31,7 +31,7 @@ summary. Pattern: songplayer issue 256. Design: issue 75 comments 7624798507 + 7
   `<tag>` (a visible gap). One `page` event per load once the page is visible. Buffered; POSTed to
   the page's OWN listener every 10 s, at once at 200, by `navigator.sendBeacon` on hide / pagehide.
   A failed send is dropped (statistics: never a status line).
-- **A NEW CONTROL NEEDS ITS OWN `data-role`.** `ui/tests/usage_dom_75.rs` mounts both pages and
+- **A NEW CONTROL NEEDS ITS OWN `data-role`.** `ui/tests/it/usage_dom_75.rs` mounts both pages and
   fails on any element matching `CONTROL_SELECTOR` without its own `data-role` (one inside a
   hooked container would otherwise borrow the container's name: review round 1, the phone's two
   layer buttons got `lost-retry` / `tap-sound` for it); add the new control's name to its list.
@@ -75,12 +75,12 @@ removal candidate; a `<tag>` row is a control without a hook (a bug: give it a `
 
 ## Tests
 
-- `hub/tests/ui_usage_75.rs`: the wire (the shared fixture `tests/fixtures/ui_usage_batch.json`,
+- `hub/tests/it/ui_usage_75.rs`: the wire (the shared fixture `tests/fixtures/ui_usage_batch.json`,
   every refusal), the calendar, the aggregate (counts, days, first/last, caps, retention), the
   store (append, restart replay, a bad line, an old month deleted, a failing dir), the routes on a
   real listener (both pages, the tray's exact body, the guard, 413, the bucket, the summary only on
   `:8791`), the `main.rs` wiring.
-- `ui/tests/usage_75.rs` (host: naming, exclusion, buffer, the fixture), `ui/tests/usage_dom_75.rs`
+- `ui/tests/it/usage_75.rs` (host: naming, exclusion, buffer, the fixture), `ui/tests/it/usage_dom_75.rs`
   (wasm: every control of both pages named), `tray/tests/tray_75_usage.rs` (the body, the post, a
   refusal, the thread).
 - `tests/e2e/ui-usage.spec.js` (project `levels`, the real hub): the level page's mute twice + a

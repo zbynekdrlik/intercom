@@ -16,7 +16,7 @@
 //! has its own receive jitter buffer. Only the part beyond it is given up, through the VBAN legs'
 //! `skip_missed`, and counted (`lost_ticks`).
 //!
-//! What the two-clock bench (`tests/hub_catchup_1401.rs`) measured since step 4 (design
+//! What the two-clock bench (`tests/it/hub_catchup_1401.rs`) measured since step 4 (design
 //! 5981457044): the VBAN legs stay clean up to a 26 ms late wake (four ticks run late), because
 //! every leg's cap holds what arrives while the loop is late
 //! ([`crate::vban_jitter::vban_cap_blocks`]). Both `pw-cat` pipes stay refill-free up to 24 ms: a

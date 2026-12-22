@@ -32,7 +32,7 @@ the M1 core (the VBAN leg + engine + converter). Design: issue 1345 comment "Des
 dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/av-rig-services.md`):
 `{app: "intercom-hub", version, run_id, health, problems, links}`, built by
 `status::hub_status` from the `/api/state` snapshot (`hub/src/status.rs`; tests
-`hub/tests/api_status_69.rs`). `/api/state` is unchanged (the snapshot's `in_channels` /
+`hub/tests/it/api_status_69.rs`). `/api/state` is unchanged (the snapshot's `in_channels` /
 `out_channels` are `#[serde(skip)]`, only for the link direction).
 
 - **Hub health = the hub's own problems only:** lost ticks rising, the mix thread not
@@ -83,7 +83,7 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   - **`latency_ms` (intercom#73, the contract's number, never text in `detail`)** = a resampler
     leg's fixed `target_frames` in ms, or the Dante latency (`latency_ns`), rounded to 0.01 ms;
     absent from the JSON when unknown (a phone, a leg with no jitter facet yet). dcontroller
-    labels the Map's edges with it. Tests: `hub/tests/api_status_73.rs`.
+    labels the Map's edges with it. Tests: `hub/tests/it/api_status_73.rs`.
 - `run_id` = 32 random hex from `/dev/urandom` per process (a change = the hub restarted). A change
   of the hub's or a link's health is logged once (`status: hub health changed` / `status: link
   health changed`); the first read logs `status: hub health`.
@@ -91,7 +91,7 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
 ## `/api/config` + `/api/schema` + `/api/sources` — dcontroller sets the sliders and the pip (intercom#69)
 
 `hub/src/config_api.rs`, merged into the main listener (`:8790`) in `main.rs`; tests
-`hub/tests/config_api_69.rs`. The settings half of the av-rig contract.
+`hub/tests/it/config_api_69.rs`. The settings half of the av-rig contract.
 
 - `GET /api/config` = `{levels: {<slider>: {db, muted}}, pip: {enabled}}` (`pip` only on a hub
   with listener legs AND sliders: without sliders the pip has no live switch and no stored value at
@@ -198,7 +198,7 @@ cameras on the SNV strih). The hub therefore sends each `camN` return leg to the
   and sends only while unmuted), so a leg learns its address only after the cameraman's first
   unmute. Until then the start-up address is used, which is right as long as the camera keeps its
   fixed `10.77.9.6N` at both venues.
-- Tests: `hub/tests/return_addr_1431.rs` (the table, the filter, `/api/state`, both TOMLs'
+- Tests: `hub/tests/it/return_addr_1431.rs` (the table, the filter, `/api/state`, both TOMLs'
   legs, the PP mesh, the `main.rs` wiring anchor); the PP counts in `deployed_matrix_pp_1412.rs`
   (12 participants / 164 points since intercom#32; camera-box keeps its own
   `test_strih_pp_box_1412.py`).
@@ -689,9 +689,9 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
       the write end; Linux reports `POLLERR` once the pipe has no reader) and returns
       `BrokenPipe` naming the reader (`PipeFillWriter::with_reader`: `aplay` for the card leg,
       `pw-cat` otherwise), so the sink thread respawns.
-    - Measured on the two-clock benches (`tests/egress_servo_1401.rs`, frame counts, pw-cat at
+    - Measured on the two-clock benches (`tests/it/egress_servo_1401.rs`, frame counts, pw-cat at
       quantum 1024 vs 256-frame hub writes on tokio's ms-rounded wakes, the true depth from exact
-      event times; `tests/aplay_pipe_bench_1424.rs`, aplay; dev1 24.10.2026):
+      event times; `tests/it/aplay_pipe_bench_1424.rs`, aplay; dev1 24.10.2026):
       - pw-cat: 0 trims, 0 refills, 0 starved reads in every 1 h run at 0 / +-50 / +-200 ppm; the
         ratio within 0.5 ppm of the sink; the true depth within 133 of 1792 (the spawn's phase plus
         the walk before the first fit), the measured within 140; 16 connect delays: first read =
@@ -756,13 +756,13 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
     - the status line shows no `lost=` while camboxes are off, and `tx_dropped` stays 0 on every
       leg; an off cambox shows as `unresolved_discards` rising (or `ip -s neigh show <ip>`
       INCOMPLETE/FAILED), not in the hub.
-  - Tests: `tests/egress_fill_1401.rs` (the plan table with the starvation flag, FIONREAD on a
+  - Tests: `tests/it/egress_fill_1401.rs` (the plan table with the starvation flag, FIONREAD on a
     real `std::io::pipe`, the sink writer priming an empty pipe and then the block and refilling it
     once it read empty for 6 ms, the 4-channel byte math, the facet
     counters, `classify_send`, `tx_dropped` on the facet + status line, the `main.rs` anchor of one
     sender per output, the sink-thread anchor feeding `record_write`) and `vban_io`'s in-file
     `a_sender_socket_never_blocks` (a `recv_from` with a 2 s timeout must return `WouldBlock` at
-    once). Step 2 + issue 1461 lane 2: `tests/egress_servo_1401.rs`:
+    once). Step 2 + issue 1461 lane 2: `tests/it/egress_servo_1401.rs`:
     - the setpoint and its derivation, each write = exactly its report's frames through
       `EgressQueue` (a held or trimmed block still leaves the queue);
     - the start hold, pure and on a real pipe, and a reader closed during the hold (`BrokenPipe`);
@@ -775,7 +775,7 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
     - the two-clock bench (the 16 spawns, 0 / +-50 / +-200 ppm for 1 h; < 1 s in a debug build).
       It bounds the TRUE depth (from exact event times), separately the depth the controller
       itself measures, and the ratio against the sink's clock.
-    - `tests/egress_asrc_1461.rs`: the tone through both readers and the phones' ring (above).
+    - `tests/it/egress_asrc_1461.rs`: the tone through both readers and the phones' ring (above).
   - The block loop lives in `main.rs` `run_block_loop(BlockLoop)` (moved out of `main()` in the
     same change, which had grown past the ~300-line budget); `main()` only builds the
     `BlockLoop` and spawns it.
@@ -790,23 +790,23 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
   the catch-up of up to four late ticks, the measured stall-length table and its residuals, the
   fixed program target and the live check.
 - **Tests + the bench.**
-  - `tests/asrc_1461.rs`: the resampler (unity ratio at phase 0 = a delayed identity, DC gain 1 at
+  - `tests/it/asrc_1461.rs`: the resampler (unity ratio at phase 0 = a delayed identity, DC gain 1 at
     every phase and ratio, a 100 Hz / 1 kHz / 5 kHz sine read at -1000..+1000 ppm from four start
     phases lands under -85 dB of the continuous sine, rendering block by block = one pass, the
     interleaved render = the planar one, `frames_needed`, the least-squares fit, `target_ms`
     rounding) and a two-clock bench on frame counts: a jittered cambox at +-50, +-500 and +540 ppm (cam1) for
     2 h, a 0 -> +100 ppm step, the FOH burst pattern at its fixed target, a lost tick every 30 s,
     an 1100 ppm sender (counted resyncs, the target never moves).
-  - `tests/asrc_leg_1461.rs` (black box through the real `JitterBuffer`): a 1 kHz sine from a
+  - `tests/it/asrc_leg_1461.rs` (black box through the real `JitterBuffer`): a 1 kHz sine from a
     cambox at +-50 / +-500 ppm and across a 100 ppm step, every 50 ms window fitted with a
     free-frequency sine: THD+N under -80 dB in every window (the issue-1401 servo failed 24 / 75
     of 600 windows at -29 dB, the RED), and the grader's own control (one cut frame fails it).
-  - `tests/vban_jitter_1401.rs` (the policy re-pinned on the resampler leg),
-    `tests/vban_jitter_bench_1401.rs` (the issue-1401 scenarios: 8 h at +-20 ppm FOH and cambox,
+  - `tests/it/vban_jitter_1401.rs` (the policy re-pinned on the resampler leg),
+    `tests/it/vban_jitter_bench_1401.rs` (the issue-1401 scenarios: 8 h at +-20 ppm FOH and cambox,
     the +540 ppm cam1 ADC, bursts, lost ticks every 30 s and every 0.5 s, mutes every 20 s, 60 ms
     stalls, the old-policy control; graded on no silent block / skip / resync, the depth inside
-    the band, the ratio within 3 ppm of the sender), `tests/vban_jitter_state_1401.rs` (facet,
-    status line, `input_buffers` on the deployed TOML), `tests/vban_program_target_1401.rs`
+    the band, the ratio within 3 ppm of the sender), `tests/it/vban_jitter_state_1401.rs` (facet,
+    status line, `input_buffers` on the deployed TOML), `tests/it/vban_program_target_1401.rs`
     (both strih TOMLs' `target_ms`).
 - **Issue 1461 lane 2 (the egress + the phones)** is in "The egress" above and in "25.9.2026
   phone audio" below: no hub crossing is left that inserts or drops a frame.
@@ -857,7 +857,7 @@ crossing, fixed targets; the map of every audio path is `.claude/rules/audio-clo
   - `/api/state`: `decode_rejects` on every VBAN participant; the status line appends
     `decode_rejects=N(<worst leg>)` only when > 0. verify-strih item 16 NOTEs a leg with a non-zero
     count (`strih_intercom_hub_version_grade`, below).
-  - Tests: `hub/tests/vban_decode_rejects_1467.rs` (its `mod wiring` = the matrix + serde
+  - Tests: `hub/tests/it/vban_decode_rejects_1467.rs` (its `mod wiring` = the matrix + serde
     half).
   - Open (review round 1, design-accepted): verify item 16 NOTEs a hub older than the checkout on
     nearly every run, because the workspace version moves on every PR while an installed hub is
@@ -934,7 +934,7 @@ Janus. The Janus contract is in the git history before v1.9.43. What holds now:
   intercom#69 the converter drops it with lv1 (`DEAD_VBAN_LEGS`, both 0 packets on an event day).
   A program leg that comes back needs it removed from `DEAD_VBAN_LEGS` and the TOML regenerated.
 - **The deployed matrix is load-tested through the REAL `Matrix::from_toml`** (not just tomllib) by
-  `hub/tests/deployed_matrix.rs` (`include_str!("../../intercom.strih-snv.toml")`) — so a
+  `hub/tests/it/deployed_matrix.rs` (`include_str!("../../../intercom.strih-snv.toml")`) — so a
   future converter/XML change that produces a byte-parity-passing but daemon-REJECTED TOML fails at
   CI, not at rig startup. Keep that test's expected shape (12 participants / 208 points since
   intercom#69) in sync.
@@ -948,7 +948,7 @@ Janus. The Janus contract is in the git history before v1.9.43. What holds now:
   `bash -n`/`shellcheck -S warning` on the scripts, the doc-lazy grep on touched `.rs`.
 - **CI:** the `intercom-hub` job runs the Rust unit tests (matrix/engine/vban_io/state/http, incl.
   the random-port VBAN loopback) + the moved codec tests; the appliance `test` job runs
-  `hub/tests/hub_unit_provisioning_1345.rs` (the unit anchors; the setup-strih / verify-strih anchors are in camera-box).
+  `hub/tests/it/hub_unit_provisioning_1345.rs` (the unit anchors; the setup-strih / verify-strih anchors are in camera-box).
 - **What the first compile actually caught (19.9.2026, three CI rounds):** (1) `chunks_exact(N)`
   with a constant N → the Rust 1.98 deny lint `chunks_exact_to_as_chunks` (use `as_chunks::<N>().0.iter()` + `from_le_bytes(*c)`; bkshading.md
   lists the same trap); (2) an axum handler returning `Json<Arc<T>>` fails the `Handler` bound
@@ -1056,7 +1056,7 @@ below); the Janus path (janus.js, the `/janus` WebSocket, the audiobridge join /
   `web/`), so the binary is self-contained on strih-snv with no runtime file/CDN
   dependency. The M1 plain-text `/` index is REPLACED by the PWA index; `/api/version`,
   `/api/state`, `/ws` stay byte-identical. Each asset has a pure `*_asset()` fn + a
-  `*_CONTENT_TYPE` const so the route tests (`hub/tests/webui_assets_1345.rs`) pin the
+  `*_CONTENT_TYPE` const so the route tests (`hub/tests/it/webui_assets_1345.rs`) pin the
   payload + type without a server. `/sw.js` carries `Service-Worker-Allowed: /`. NO new crate.
 - **The page contract — the phone UX rework (owner ruling 25.9.2026, design comment 5828494404).**
   Opening the link CONNECTS: there is NO connect button. At boot `startSession()` opens the native
@@ -1231,7 +1231,7 @@ build swaps the real receiver for the stub test-pattern source so the libndi-fre
 - `GET /interkom.jpg` → the latest single JPEG (200), or 503 + a short text body when there is no
   frame yet / video is disabled. A curl-able liveness check.
 - Pure helpers `mjpeg_part(&[u8]) -> Vec<u8>` (the framing) + `frame_is_stale(updated, now, max_age)`
-  are unit-tested WITHOUT a server (`hub/tests/ndi_video_1345.rs`).
+  are unit-tested WITHOUT a server (`hub/tests/it/ndi_video_1345.rs`).
 - `/api/state` gains a HUB-LEVEL additive `video` facet (`slot::VideoStats`:
   `{source, connected, fps_actual, last_frame_age_ms, frames, last_error}`), present only when a
   `[video]` config is declared (`#[serde(skip_serializing_if = "Option::is_none")]`) — an additive
@@ -1250,7 +1250,7 @@ Bandwidth per phone ≈ 2 Mbit/s at 480p / 10 fps (~25 KB/frame) on the LAN. **A
 Cloudflare (`cf-connecting-ip`, the tunnel for mobile data) is paced to 40 KB/s** (`MjpegPacer`,
 `TUNNEL_MJPEG_BYTES_PER_S`, issue 36): unpaced it ran 2-7 Mbit/s on 19.11.2026 next to the live
 stream, the tunnel timed out ("no recent network activity") and the phones lost the audio
-signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/mjpeg_pacer_36.rs`.
+signalling with it. A skipped frame is dropped, never queued. Tests: `hub/tests/it/mjpeg_pacer_36.rs`.
 
 ### How to verify
 
@@ -1307,7 +1307,7 @@ event, every outage explained, three events in a row with none hub/network-side.
   outage starts when the PAGE was gone (`away_ms` back from its reconnect), which can be before
   the hub ended the session: that stretch is taken out of the connected time.
 - **The page's report (`away`).** The page keeps an away episode (`ui/src/phone_away.rs`, pure,
-  `ui/tests/phone_away_36.rs`; browser glue `ui/src/phone/away.rs` + hooks in `mod.rs` /
+  `ui/tests/it/phone_away_36.rs`; browser glue `ui/src/phone/away.rs` + hooks in `mod.rs` /
   `system.rs`) from the moment it was hidden, froze, or lost its session (`Phone::lose(trigger)`,
   an offer the hub did not take) until it is connected again; a return that KEEPS the session ends
   it unreported. The reconnect's own offer carries it as the additive `away` object of `POST
@@ -1596,8 +1596,8 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   - Rejected: raising str0m's 15 s (a library constant, a fork, and the session would still die on
     the first `Disconnected`); a phone-side fast rejoin alone (an audible gap and a lost slot on
     every short gap).
-  - Tests: `hub/tests/webrtc_ice_grace_42.rs` (a str0m phone with a radio gap, `ClientOpts::gap` in
-    the shared harness `hub/tests/webrtc_phone/`): its sends lost for 17 s (`gap_uplink_only`, the
+  - Tests: `hub/tests/it/webrtc_ice_grace_42.rs` (a str0m phone with a radio gap, `ClientOpts::gap` in
+    the shared harness `hub/tests/it/webrtc_phone/`): its sends lost for 17 s (`gap_uplink_only`, the
     29.11. shape) and back = the same session and slot, ICE recovered well inside the grace, the
     room heard through the whole gap, its audio in the slot again; quiet both ways for good = kept
     for the grace, then ended; both read the journal (`ICE recovered` + `after_ms`, the end line's
@@ -1658,7 +1658,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   `DELETE`s (keepalive), `pagehide` too unless `persisted` (a back/forward-cache page keeps its
   PeerConnection); the next offer names the last id as `replaces`. The backoff, the generation
   counter, `MEDIA_STALL_MS` and the UX are the M3b contract above.
-- **Tests:** `hub/tests/webrtc_signal_42.rs` (config, matrix, ids, limits, slots),
+- **Tests:** `hub/tests/it/webrtc_signal_42.rs` (config, matrix, ids, limits, slots),
   `webrtc_room_42.rs` (N-1 with a distinct tone per phone graded by a Hann-windowed Goertzel: own
   tone < -90 dB pure / < -50 dB after Opus; the hub hears every phone and never the bus; slot
   generations), `webrtc_leg_42.rs` (a str0m CLIENT against the real network task + room over
@@ -1813,7 +1813,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
     refreshed while wanted, channels (bounded, remembered, rebound past 600 s, retried after a
     refusal, 0x4FFF), wrap / unwrap, `transmit_route`, `relay_recent`, `advertise_relayed`,
     `turn_udp_server`, `offer_candidate_ips`), `webrtc_turn_relay_42.rs` (REAL coturn,
-    `hub/tests/coturn`: a str0m phone that sees only the relay candidate, tone both ways, every
+    `hub/tests/it/coturn`: a str0m phone that sees only the relay candidate, tone both ways, every
     datagram it got came from the relayed address, `pair` relay, channels in use; refresh and
     rotation against coturn; a hub restart on the same `udp_bind` allocates at once; coturn frozen
     past the keepalive timeout (`Coturn::pause`) and thawed: a new allocation from a new local

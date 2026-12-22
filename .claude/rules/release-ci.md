@@ -3,7 +3,9 @@ paths:
   - ".github/workflows/**"
   - "Cargo.toml"
   - "Cargo.lock"
-  - "hub/tests/hub_unit_provisioning_1345.rs"
+  - "hub/tests/it/hub_unit_provisioning_1345.rs"
+  - "hub/tests/it/main.rs"
+  - "ui/tests/it/main.rs"
   - "tests/e2e/**"
   - "ui/Cargo.toml"
   - "hub/build.rs"
@@ -114,6 +116,11 @@ paths:
   + 10, the fake TURN key API at + 11). CI apt-installs `coturn` in the rust, coverage and web-e2e
   jobs; on dev1 run a `dpkg -x` copy through a wrapper (`.claude/rules/strih-intercom.md`, "The
   hub's own TURN relay").
+- **The tests of `hub` and `ui` are one program per crate** (`tests/it/main.rs`, intercom#104; one
+  file = one ~70 MB program before). A new file goes to `tests/it/` with its `mod` line; run one with
+  `--test it <file>::`. They share the process: capture the log through `support/hub_log.rs` and
+  pick lines by something only that test writes. A test that changes the whole process (the global
+  allocator in `hub/tests/dlink_late_pass_56.rs`) stays its own file in `tests/`.
 - A whole `cargo test -p intercom-hub` on a loaded dev1 (load ~38, 15.12.2026) timed out the
   `webrtc_leg_42` crew tests (16 / 10 phones behind one key, a DTLS handshake timeout); the file
   alone passed 18/18 in 7 s. Check `uptime` and rerun the file alone before suspecting a change;

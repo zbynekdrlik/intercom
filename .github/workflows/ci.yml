@@ -87,7 +87,7 @@ jobs:
         run: command -v cmake >/dev/null || ({ { sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f; } && sudo apt-get update && sudo apt-get install -y cmake)
 
       # intercom#42 phase 3: the hub-side TURN relay tests run a REAL TURN server (coturn's
-      # turnserver as a user process on loopback, hub/tests/coturn); a missing one fails them.
+      # turnserver as a user process on loopback, hub/tests/it/coturn); a missing one fails them.
       # intercom#55: `intercom-cambox` links ALSA (libasound2-dev).
       - name: coturn (the TURN relay tests) and the ALSA headers
         # A stuck apt fetch must fail fast (23.11.2026: one hung 1.5 h under the 6 h job default).
@@ -367,7 +367,7 @@ jobs:
         run: command -v cmake >/dev/null || ({ { sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f; } && sudo apt-get update && sudo apt-get install -y cmake)
 
       # intercom#42 phase 3: the hub-side TURN relay tests run a REAL TURN server (coturn's
-      # turnserver as a user process on loopback, hub/tests/coturn); a missing one fails them.
+      # turnserver as a user process on loopback, hub/tests/it/coturn); a missing one fails them.
       # intercom#55: `intercom-cambox` links ALSA (libasound2-dev).
       - name: coturn (the TURN relay tests) and the ALSA headers
         # A stuck apt fetch must fail fast (23.11.2026: one hung 1.5 h under the 6 h job default).

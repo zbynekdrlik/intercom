@@ -8,7 +8,7 @@
 //! ends the episode without a report: nothing was lost.
 //!
 //! Plain Rust, no DOM: the times are `Date.now()` ms handed in by `phone/` (host-tested in
-//! `ui/tests/phone_away_36.rs`).
+//! `ui/tests/it/phone_away_36.rs`).
 
 use serde::Serialize;
 use serde_json::Value;

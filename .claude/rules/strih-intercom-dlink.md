@@ -1,16 +1,17 @@
 ---
 paths:
   - "hub/src/dlink_leg.rs"
-  - "hub/tests/dlink_5.rs"
+  - "hub/tests/it/dlink_5.rs"
   - "hub/src/inputs.rs"
   - "intercom.strih-snv.toml"
   - "intercom.strih-pp.toml"
   - "hub/src/dante_guard.rs"
   - "hub/src/pktinfo.rs"
   - "hub/src/http_serve.rs"
-  - "hub/tests/dante_guard_25.rs"
-  - "hub/tests/dlink_*_56.rs"
-  - "hub/tests/support/dlink_sim.rs"
+  - "hub/tests/it/dante_guard_25.rs"
+  - "hub/tests/it/dlink_*_56.rs"
+  - "hub/tests/dlink_late_pass_56.rs"
+  - "hub/tests/it/support/dlink_sim.rs"
   - "hub/examples/dlink_56_*.rs"
 ---
 
@@ -132,7 +133,7 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
 
 ## Tests
 
-`hub/tests/dlink_5.rs`: the ring (order, wrap, drops), `to_i16`, the processor, the drain, every
+`hub/tests/it/dlink_5.rs`: the ring (order, wrap, drops), `to_i16`, the processor, the drain, every
 matrix refusal, the ports reaching `DeviceConfig`, the facet, the unit, and one REAL dlink device
 on `Clock::System` hearing its own test TX tone through `RxProcessor`, subscribed only by the
 TOML's `[[dlink.subscribe]]` (no seeded state file; dstack's own dlink test
@@ -162,7 +163,7 @@ Then run the 96k test under CPU contention before pushing: CI's Coverage runner 
 expose a pump-margin regression a quiet dev box hides (v0.6.22/v0.6.23 shrank W and lost blocks;
 fixed in v0.6.24). Recipe: pin the test and two shell busy loops (`while :; do :; done`, killed by
 PID, never `pkill -f`) to one core with `taskset -c 0`, then
-`taskset -c 0 cargo test -p intercom-hub --test dlink_5 a_96k_transmitter`, three times.
+`taskset -c 0 cargo test -p intercom-hub --test it dlink_5::a_96k_transmitter`, three times.
 A failure prints both devices' `Link::status()` JSON: read `engine` (`overruns`, `rebootstraps`,
 `missed`, `max_process_us`), `rx[].gaps` and `tx[].holes` to tell which side lost the tone. Since v0.6.25 the journal also carries a 1/s WARN `engine pump lost or overran blocks this second` (deltas, `max_process_us`, B/W/P/offset): a tone gap in that second is the pump, one without it is the flow.
 **Keep `[profile.dev.package.rubato]` and `[profile.dev.package.dstack-resample]` at `opt-level = 3`** in the workspace `Cargo.toml` (dlink docs, v0.6.25): unoptimised,
@@ -218,7 +219,7 @@ and the box's nginx keeps `127.0.0.1:8790`.
   (`is_excluded` = `DanteGuard::is_dante`). NDI `connect` skips a source whose `p_url_address` is
   Dante and keeps looking. (The Janus `rtp_bind` and Janus's own ICE candidates, camera-box#1499,
   went with Janus in 1.9.43.)
-- Tests: `hub/tests/dante_guard_25.rs`. It drives the real `IP_PKTINFO` on loopback (`lo` as the
+- Tests: `hub/tests/it/dante_guard_25.rs`. It drives the real `IP_PKTINFO` on loopback (`lo` as the
   dlink iface) and the real accept loop (`DANTE_SUBNET` 127.0.0.0/8: closed with no byte; another
   subnet: 200).
 
@@ -228,11 +229,11 @@ and the box's nginx keeps `127.0.0.1:8790`.
   v0.6.298's #526 pump fixes; a late packet in dstack's read of the 20.12 PP service puts it back to
   7.0 = P 8 ms, the step after the PP link fix dstack#487, 29.11.2026 max network latency 2362 us). History: 4.5 ms from 25.11 had a late packet and went back
   to the default 13.041666 ms (the exact default; 13.04 is rounded). A late packet in dstack's
-  next-day read means back to the default. Pinned in `hub/tests/dlink_5.rs`.
+  next-day read means back to the default. Pinned in `hub/tests/it/dlink_5.rs`.
 - strih-snv: `receive_buffer_ms = 25.0`, so P = 26 ms (intercom#92, owner 16.12.2026: the intercom has no
   low-latency need; the default 13.04 ms went red on dcontroller whenever the hub's pump ran late on the busy
   box, `behind_max_us` up to 21.6 ms on CPUs 0-1). Set in the converter's `DLINK`, never in the TOML by hand.
-  `hub/tests/support/dlink_sim.rs` strips it, so the intercom#56 model stays at the P it was measured at
+  `hub/tests/it/support/dlink_sim.rs` strips it, so the intercom#56 model stays at the P it was measured at
   (13.04 ms). Before: the default terms (50 late, 6.39 ms max).
 
 ## The optional pump margin `work_margin_ms` (intercom#56, dstack#526; OFF by default)
@@ -240,7 +241,7 @@ and the box's nginx keeps `127.0.0.1:8790`.
 - **What it is:** `[dlink] work_margin_ms` (ms, decimals) goes to dlink's `Config::work_margin_ns`
   only when set: W, how late dlink's pump may run before it skips blocks. Unset = dlink's RX-only
   default, 1440 samples (15 ms), so the config and the split stay exactly as before (pinned for both
-  shipped TOMLs in `hub/tests/dlink_work_margin_56.rs`). dlink's `device()` / `split()` decide the
+  shipped TOMLs in `hub/tests/it/dlink_work_margin_56.rs`). dlink's `device()` / `split()` decide the
   limits (192..=4096 samples at 96 kHz, rounded to the nearest sample) and word the refusal; the
   hub checks only the ms format of its other terms. 42.67 ms = 4096 samples = 42.666666 ms.
 - **strih-snv ships 42.67 ms since 1.9.67 (intercom#92, owner 18.12.2026 "zvys").** Under service
@@ -258,7 +259,7 @@ and the box's nginx keeps `127.0.0.1:8790`.
   strih-pp: dstack#381 is a separate step after 2.12.2026 and needs dstack's OK for its 24 h read.
 - **Rollback order:** REMOVE the key from `/etc/intercom-hub/intercom.toml` FIRST, then install
   1.9.37 or 1.9.38: both refuse an unknown `[dlink]` key and would not start.
-- **What the model says** (`hub/tests/dlink_late_burst_56.rs` + `support/dlink_sim.rs`, simulated
+- **What the model says** (`hub/tests/it/dlink_late_burst_56.rs` + `support/dlink_sim.rs`, simulated
   time; real: dstack's pump schedule, dlink's `Rated`, the hub's processor, ring, drain and leg;
   modelled: the pump loop, sockets, Dante rings, the `dlink-rx` and hub-mix loops, one clock). The
   matrix (672 runs of 120 s, `cargo run --release -p intercom-hub --example dlink_56_matrix --

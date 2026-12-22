@@ -1,5 +1,5 @@
 // The UI embedding of `hub/build.rs` (intercom#48), std only so the hub's tests can include it
-// (`hub/tests/ui_embed_48.rs`, `#[path]`) and pin the refusals.
+// (`hub/tests/it/ui_embed_48.rs`, `#[path]`) and pin the refusals.
 //
 // The hub serves the Leptos UI Trunk built into `ui/dist` (`trunk build --release` in `ui/`). Every
 // file there is compiled into the binary with `include_bytes!`, so the box needs no file at run

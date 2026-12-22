@@ -3,8 +3,8 @@ paths:
   - "hub/src/alsa_card.rs"
   - "hub/src/alsa_leg.rs"
   - "hub/src/alsa_spec.rs"
-  - "hub/tests/alsa_*_1438.rs"
-  - "hub/tests/check_config_1438.rs"
+  - "hub/tests/it/alsa_*_1438.rs"
+  - "hub/tests/it/check_config_1438.rs"
   - "hub/tests/fixtures/alsa_card_1438/**"
   - "intercom.strih-pp.toml"
 ---
