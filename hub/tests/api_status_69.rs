@@ -209,7 +209,7 @@ fn the_dante_device_down_makes_the_hub_bad() {
     let st = status(&s);
     // intercom#69 agreement: one link per far-end Dante device; with the device down (no live RX
     // channels) the devices of the declared [[dlink.subscribe]].
-    for dev in ["master-asio-dante", "band-asio-dante"] {
+    for dev in ["foh-abl-yamaha-accelerator", "band-asio-dante"] {
         let dante = link(&st, &format!("foh_dante/{dev}"));
         assert_eq!(
             (dante.kind.as_str(), dante.direction, dante.to.as_str()),
@@ -241,7 +241,11 @@ fn the_dante_device_down_makes_the_hub_bad() {
     // the Map).
     want.extend([
         ("cutters", "alsa", Direction::Both),
-        ("foh_dante/master-asio-dante", "dante", Direction::Up),
+        (
+            "foh_dante/foh-abl-yamaha-accelerator",
+            "dante",
+            Direction::Up,
+        ),
         ("foh_dante/band-asio-dante", "dante", Direction::Up),
     ]);
     assert_eq!(edges, want);

@@ -48,17 +48,16 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   state_file holds no subscription for takes the declared one; one Dante Controller sets is saved
   and wins. Declared ones are never saved (v0.5.12; v0.5.11 saved them with the next save, so a
   TOML edit stopped reaching the channel); a Controller change of the channel clears the mark.
-- **strih-snv's mapping** (dasio 3.11.2026, permanent; the owner: no return to VB-Matrix): the
-  two Abletons' own Dante devices on the FOH PC (10.77.7.30, 96 kHz): `master-asio-dante`
-  `Repro 0db L` / `Repro 0db R`, `band-asio-dante` `Click 3doba` / `Guide 2 iem`. A TX rename on
-  the FOH side must follow in the converter's `DLINK`. History: 2.11. the Yamaha card
-  (`foh-abl-yamaha-accelerator` 07/08/09/32) via FOH VB-Matrix, silent since the move.
+- **strih-snv's mapping** (dcontroller's rename of 20.12.2026, dcontroller#164, intercom#91; 96 kHz):
+  `foh-abl-yamaha-accelerator` `PA 0DB L` / `PA 0DB R`, `band-asio-dante` `CLICK BEAT 3` /
+  `GUIDE IEM`. dcontroller owns the names; a TX rename must follow in the converter's `DLINK`, which
+  counts only when the state file is lost.
 - **strih-pp's mapping** (intercom#32, owner 18.11.2026, the PP rig upgrade): dsg's `STREAM master L` /
   `STREAM master R` (96 kHz) as `dsg_dante`. Since LV1 stopped sending VBAN `strih` to strih-pp
   (18.11.2026, the vestibule went silent) it took every lv1 point, the SNV cut-over pattern: the
   vestibule HDMI at unity (since intercom#85 dstack's dlisten plays it, not the hub), the cutters'
-  cans at -8 dB; lv1 stays declared and routed nowhere, so the
-  program never sounds twice. The PP TOML
+  cans at -8 dB; the dead lv1 leg left the TOML on 22.12.2026
+  (intercom#69), so the program never sounds twice. The PP TOML
   is hand-edited (the converter generates strih-snv only), so a dsg TX rename must follow in
   `intercom.strih-pp.toml` `[[dlink.subscribe]]`.
 - **A running flow of zeros is a SOURCE question, not ours:** 1.9.6 had status 9 and a granted

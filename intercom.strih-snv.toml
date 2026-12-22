@@ -23,7 +23,7 @@ enabled = true
 [dlink]
 name = "strih-snv-intercom"
 iface = "enp7s0.70"
-rx = ["REPRO L", "REPRO R", "CLICK 3doba", "GUIDE"]
+rx = ["PA 0DB L", "PA 0DB R", "CLICK BEAT 3", "GUIDE"]
 arc_port = 4441
 cmc_port = 8801
 flows_port = 4456
@@ -36,23 +36,23 @@ receive_buffer_ms = 25.0
 work_margin_ms = 42.67
 
 [[dlink.subscribe]]
-rx = "REPRO L"
-tx_channel = "Repro 0db L"
-tx_device = "master-asio-dante"
+rx = "PA 0DB L"
+tx_channel = "PA 0DB L"
+tx_device = "foh-abl-yamaha-accelerator"
 
 [[dlink.subscribe]]
-rx = "REPRO R"
-tx_channel = "Repro 0db R"
-tx_device = "master-asio-dante"
+rx = "PA 0DB R"
+tx_channel = "PA 0DB R"
+tx_device = "foh-abl-yamaha-accelerator"
 
 [[dlink.subscribe]]
-rx = "CLICK 3doba"
-tx_channel = "Click 3doba"
+rx = "CLICK BEAT 3"
+tx_channel = "CLICK BEAT 3"
 tx_device = "band-asio-dante"
 
 [[dlink.subscribe]]
 rx = "GUIDE"
-tx_channel = "Guide 2 iem"
+tx_channel = "GUIDE IEM"
 tx_device = "band-asio-dante"
 
 [[participant]]

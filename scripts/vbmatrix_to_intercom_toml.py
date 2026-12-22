@@ -93,8 +93,9 @@ DLINK = {
     "iface": "enp7s0.70",
     # fohabl-strih's four channels, in its order (dasio's 30.10 FOH VB-Matrix analysis). No name may
     # equal 1.9.3's "Master"/"Click" up to case: dstack keeps a saved file's names for the old
-    # channels and refuses a duplicate (hence "CLICK 3doba", the source's own name).
-    "rx": ["REPRO L", "REPRO R", "CLICK 3doba", "GUIDE"],
+    # channels and refuses a duplicate (hence "CLICK BEAT 3", the source's own name). The names are
+    # dcontroller's since its rename of 20.12.2026 (dcontroller#164, intercom#91).
+    "rx": ["PA 0DB L", "PA 0DB R", "CLICK BEAT 3", "GUIDE"],
     "arc_port": 4441,
     "cmc_port": 8801,
     "flows_port": 4456,
@@ -113,13 +114,14 @@ DLINK = {
     # 15-32 ms late in 90 % of the seconds that lost blocks (production 17.12.2026); dlink's default
     # 15 ms skipped them. Costs the FOH program and click in the cutters' ears about 28 ms.
     "work_margin_ms": 42.67,
-    # The two Abletons' own Dante devices on the FOH PC, 96 kHz (dasio 3.11.2026; the owner: no
-    # return to VB-Matrix, so the Yamaha card's TX is silent). A rename of a TX channel follows here.
+    # The fallback for a lost state file, equal to the live subscriptions of 22.12.2026 (intercom#91):
+    # the program from the Yamaha card, click and guide from the band Ableton's own Dante device,
+    # both 96 kHz. dcontroller owns the names; a rename of a TX channel follows here.
     "subscribe": [
-        ("REPRO L", "Repro 0db L", "master-asio-dante"),
-        ("REPRO R", "Repro 0db R", "master-asio-dante"),
-        ("CLICK 3doba", "Click 3doba", "band-asio-dante"),
-        ("GUIDE", "Guide 2 iem", "band-asio-dante"),
+        ("PA 0DB L", "PA 0DB L", "foh-abl-yamaha-accelerator"),
+        ("PA 0DB R", "PA 0DB R", "foh-abl-yamaha-accelerator"),
+        ("CLICK BEAT 3", "CLICK BEAT 3", "band-asio-dante"),
+        ("GUIDE", "GUIDE IEM", "band-asio-dante"),
     ],
 }
 # The VBAN program reference the Dante device replaces (intercom#5 cut-over, 3.11.2026).
