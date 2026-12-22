@@ -29,8 +29,9 @@ fn strih_pp_matrix_loads_as_the_camera_intercom_without_a_program_out() {
     );
     // issue 1431: every camera cam1-7 (a joint event brings the SNV cameras here too);
     // intercom#32: + the Dante participant, which took lv1's four points (lv1 routed nowhere);
-    // intercom#85: - the vestibule and its two points (dstack's dlisten plays HDMI-1 now).
-    assert_eq!((m.participants.len(), m.points.len()), (11, 162));
+    // intercom#85: - the vestibule and its two points (dstack's dlisten plays HDMI-1 now);
+    // intercom#69: - the dead lv1 leg, which had no point left.
+    assert_eq!((m.participants.len(), m.points.len()), (10, 162));
     // intercom#34: the cutters' level sliders (no click at PP; tests/levels_34.rs); since
     // intercom#38 one per source plus the master (tests/levels_38.rs), not the three groups.
     let sliders: Vec<&str> = m.levels.specs().iter().map(|s| s.name.as_str()).collect();
@@ -211,8 +212,8 @@ fn strih_pp_cutters_open_the_mg_xu_by_card_id_1438() {
 /// intercom#32 (owner 18.11.2026, the PP rig upgrade: "PP on the SNV level"): the strih-pp hub is
 /// its own Dante device, the strih-snv shape: dsg's stream master L/R at 96 kHz. It took every
 /// point lv1's VBAN had (the SNV cut-over pattern): the cans at -8 dB (the vestibule's unity pair
-/// went to dstack's dlisten, intercom#85); lv1
-/// stays declared and routed nowhere, so the program never sounds twice.
+/// went to dstack's dlisten, intercom#85); the
+/// dead lv1 leg is not shipped any more (intercom#69), so the program never sounds twice.
 #[test]
 fn strih_pp_hears_dsg_s_stream_master_over_its_own_dante_device() {
     let m = Matrix::from_toml(PP_TOML).expect("the PP matrix must load");
@@ -252,9 +253,8 @@ fn strih_pp_hears_dsg_s_stream_master_over_its_own_dante_device() {
         from_dante,
         [("cutters", 1, 1, -8.0), ("cutters", 2, 2, -8.0),]
     );
-    let lv1 = m.id_of("lv1").expect("lv1 stays declared");
     assert!(
-        m.points.iter().all(|p| p.src != lv1),
-        "lv1 is routed nowhere: the program never sounds twice"
+        m.id_of("lv1").is_none(),
+        "the dead VBAN lv1 leg is not shipped (intercom#69)"
     );
 }
