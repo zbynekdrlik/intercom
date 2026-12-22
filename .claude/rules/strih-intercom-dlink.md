@@ -155,7 +155,10 @@ then, release, and send dstack and camera-box the tag + the
 `intercom-hub-linux-amd64.tar.gz.sha256` value.
 The resend server (v0.6.261, on for dlink's `normal` profile) listens on UDP `31848 + slot`
 (strih-snv 31849, strih-pp 31850): the box's leg filter must let it in (dstack's generic filter
-covers 29800-31879). A consumer workspace does NOT get dstack's `[patch.crates-io] cpal`
+covers 29800-31879). Since v0.6.313 the hub's device asks every dstack source
+for lost packets by itself (Dante hardware is never asked) and warns after 60 s without an answer
+(`dstack_resend=` in its record): look at the SOURCE's version and filter first. Only a service in
+`dleg.slice` may send on strih-snv's Dante leg (dstack#629): camera-box's drop-in puts the hub there. A consumer workspace does NOT get dstack's `[patch.crates-io] cpal`
 (v0.6.293); the hub has no cpal, so nothing to add.
 Read dstack's CHANGELOG between the two tags first: a `Port:` line names an API that moved
 (v0.6.22: `Config::latency_ns` gone, `budget_ns` replaces it) and a test that pinned the old value.
