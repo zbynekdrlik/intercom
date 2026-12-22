@@ -56,10 +56,10 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     assert_eq!(
         subs,
         vec![
-            (1, "PA 0DB L", "foh-abl-yamaha-accelerator"),
-            (2, "PA 0DB R", "foh-abl-yamaha-accelerator"),
-            (3, "CLICK BEAT 3", "band-asio-dante"),
-            (4, "GUIDE IEM", "band-asio-dante")
+            (1, "PA 0DB L", "foh-card-snv"),
+            (2, "PA 0DB R", "foh-card-snv"),
+            (3, "CLICK BEAT 3", "band-snv"),
+            (4, "GUIDE IEM", "band-snv")
         ]
     );
 

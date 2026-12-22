@@ -209,7 +209,7 @@ fn the_dante_device_down_makes_the_hub_bad() {
     let st = status(&s);
     // intercom#69 agreement: one link per far-end Dante device; with the device down (no live RX
     // channels) the devices of the declared [[dlink.subscribe]].
-    for dev in ["foh-abl-yamaha-accelerator", "band-asio-dante"] {
+    for dev in ["foh-card-snv", "band-snv"] {
         let dante = link(&st, &format!("foh_dante/{dev}"));
         assert_eq!(
             (dante.kind.as_str(), dante.direction, dante.to.as_str()),
@@ -241,12 +241,8 @@ fn the_dante_device_down_makes_the_hub_bad() {
     // the Map).
     want.extend([
         ("cutters", "alsa", Direction::Both),
-        (
-            "foh_dante/foh-abl-yamaha-accelerator",
-            "dante",
-            Direction::Up,
-        ),
-        ("foh_dante/band-asio-dante", "dante", Direction::Up),
+        ("foh_dante/foh-card-snv", "dante", Direction::Up),
+        ("foh_dante/band-snv", "dante", Direction::Up),
     ]);
     assert_eq!(edges, want);
     // The card never seen on the box: the card leg is bad.
@@ -714,14 +710,8 @@ fn the_dante_leg_is_one_link_per_far_end_device_named_as_dante_shows_it() {
             "master-asio-dante",
             "connected",
         ),
-        rx_row(
-            3,
-            "CLICK 3doba",
-            "Click 3doba",
-            "band-asio-dante",
-            "connected",
-        ),
-        rx_row(4, "GUIDE", "Guide", "foh-abl-yamaha-accelerator", "error"),
+        rx_row(3, "CLICK 3doba", "Click 3doba", "band-snv", "connected"),
+        rx_row(4, "GUIDE", "Guide", "foh-card-snv", "error"),
     ]);
     let st = status(&s);
     let dante: Vec<(&str, &str)> = st
@@ -734,11 +724,8 @@ fn the_dante_leg_is_one_link_per_far_end_device_named_as_dante_shows_it() {
         dante,
         [
             ("foh_dante/master-asio-dante", "master-asio-dante"),
-            ("foh_dante/band-asio-dante", "band-asio-dante"),
-            (
-                "foh_dante/foh-abl-yamaha-accelerator",
-                "foh-abl-yamaha-accelerator"
-            ),
+            ("foh_dante/band-snv", "band-snv"),
+            ("foh_dante/foh-card-snv", "foh-card-snv"),
         ],
         "never the participant name"
     );
@@ -752,7 +739,7 @@ fn the_dante_leg_is_one_link_per_far_end_device_named_as_dante_shows_it() {
         "REPRO L, REPRO R -> device strih-snv-intercom on enp7s0.70"
     );
     assert!(master.latency_ms.is_some());
-    let guide = link(&st, "foh_dante/foh-abl-yamaha-accelerator");
+    let guide = link(&st, "foh_dante/foh-card-snv");
     assert_eq!(guide.health, Health::Warn);
     assert_eq!(guide.problems, ["rx 4 (GUIDE) from Guide: Tx fail"]);
 }
