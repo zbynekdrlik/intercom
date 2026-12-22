@@ -258,7 +258,7 @@ fn api_state_shows_each_legs_return_address() {
         by("cam1"),
         serde_json::json!({"addr": "10.77.9.61:6980", "source": "configured"})
     );
-    assert!(by("lv1").is_null(), "no leg, no field");
+    assert!(by("dsg_dante").is_null(), "no leg, no field");
     assert!(by("cutters").is_null());
 }
 

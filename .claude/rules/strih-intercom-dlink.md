@@ -56,8 +56,8 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   `STREAM master R` (96 kHz) as `dsg_dante`. Since LV1 stopped sending VBAN `strih` to strih-pp
   (18.11.2026, the vestibule went silent) it took every lv1 point, the SNV cut-over pattern: the
   vestibule HDMI at unity (since intercom#85 dstack's dlisten plays it, not the hub), the cutters'
-  cans at -8 dB; lv1 stays declared and routed nowhere, so the
-  program never sounds twice. The PP TOML
+  cans at -8 dB; the dead lv1 leg left the TOML on 22.12.2026
+  (intercom#69), so the program never sounds twice. The PP TOML
   is hand-edited (the converter generates strih-snv only), so a dsg TX rename must follow in
   `intercom.strih-pp.toml` `[[dlink.subscribe]]`.
 - **A running flow of zeros is a SOURCE question, not ours:** 1.9.6 had status 9 and a granted
