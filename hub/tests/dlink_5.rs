@@ -1136,8 +1136,8 @@ fn strih_snv_s_device_loads_over_the_phase_1_state_file() {
         .expect("the 1.9.4 device state loads over 1.9.3's file");
     // The saved names hold for the old channels (dstack keeps a Controller rename), the config's
     // for the new: Dante Controller lists "Master"/"Click" on RX 1/2 until someone renames them.
-    // Routing is by number, so REPRO L/R still arrive there.
-    assert_eq!(state.rx, ["Master", "Click", "CLICK 3doba", "GUIDE"]);
+    // Routing is by number, so PA 0DB L/R still arrive there.
+    assert_eq!(state.rx, ["Master", "Click", "CLICK BEAT 3", "GUIDE"]);
     // The declared ones hold on the channels nobody subscribed in Dante Controller.
     assert!(state.subscriptions[0].is_some() && state.subscriptions[1].is_some());
 }
