@@ -47,7 +47,7 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     // intercom#5: the FOH Dante sources run at 96 kHz; a Dante flow needs both ends at one rate
     // (dstack 3.11.2026), so the device runs at 96 kHz and dlink halves it to the hub's 48 kHz.
     assert_eq!(dev.sample_rate, 96_000);
-    // The two Abletons' own Dante devices on the FOH PC (dasio 3.11.2026, permanent).
+    // The live subscriptions since dcontroller's FOH rename of 20.12.2026 (intercom#91).
     let subs: Vec<_> = dev
         .subscribe
         .iter()
@@ -56,10 +56,10 @@ fn deployed_strih_lx_matrix_loads_and_has_the_expected_shape() {
     assert_eq!(
         subs,
         vec![
-            (1, "Repro 0db L", "master-asio-dante"),
-            (2, "Repro 0db R", "master-asio-dante"),
-            (3, "Click 3doba", "band-asio-dante"),
-            (4, "Guide 2 iem", "band-asio-dante")
+            (1, "PA 0DB L", "foh-abl-yamaha-accelerator"),
+            (2, "PA 0DB R", "foh-abl-yamaha-accelerator"),
+            (3, "CLICK BEAT 3", "band-asio-dante"),
+            (4, "GUIDE IEM", "band-asio-dante")
         ]
     );
 

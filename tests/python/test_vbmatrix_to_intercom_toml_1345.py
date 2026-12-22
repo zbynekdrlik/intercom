@@ -243,15 +243,15 @@ def test_the_dlink_device_is_declared_and_carries_fohabl_s_points():
     assert d["name"] == "strih-snv-intercom"
     assert d["iface"] == "enp7s0.70"
     # fohabl-strih's four channels in order (dasio's 30.10 FOH analysis, intercom#5).
-    assert d["rx"] == ["REPRO L", "REPRO R", "CLICK 3doba", "GUIDE"]
-    # The two Abletons' own Dante devices on the FOH PC (dasio 3.11.2026; the owner: no return to
-    # VB-Matrix): the master since 01:47, the band since 02:29. The Yamaha card's TX is silent.
-    master, band = "master-asio-dante", "band-asio-dante"
+    assert d["rx"] == ["PA 0DB L", "PA 0DB R", "CLICK BEAT 3", "GUIDE"]
+    # The live subscriptions since dcontroller's FOH rename of 20.12.2026 (intercom#91): the program
+    # comes from the Yamaha card, click and guide from the band Ableton's own Dante device.
+    yamaha, band = "foh-abl-yamaha-accelerator", "band-asio-dante"
     assert d["subscribe"] == [
-        {"rx": "REPRO L", "tx_channel": "Repro 0db L", "tx_device": master},
-        {"rx": "REPRO R", "tx_channel": "Repro 0db R", "tx_device": master},
-        {"rx": "CLICK 3doba", "tx_channel": "Click 3doba", "tx_device": band},
-        {"rx": "GUIDE", "tx_channel": "Guide 2 iem", "tx_device": band},
+        {"rx": "PA 0DB L", "tx_channel": "PA 0DB L", "tx_device": yamaha},
+        {"rx": "PA 0DB R", "tx_channel": "PA 0DB R", "tx_device": yamaha},
+        {"rx": "CLICK BEAT 3", "tx_channel": "CLICK BEAT 3", "tx_device": band},
+        {"rx": "GUIDE", "tx_channel": "GUIDE IEM", "tx_device": band},
     ]
     # Agreed with camera-box 2.11.2026: OBS's strih-obs keeps Dante's defaults on the same address.
     assert (d["arc_port"], d["cmc_port"], d["flows_port"], d["process_id"]) == (4441, 8801, 4456, 1)
