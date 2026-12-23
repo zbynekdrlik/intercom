@@ -249,8 +249,9 @@ def test_a_page_hidden_just_before_its_loss_and_never_back_is_phone_side():
 
 
 def test_a_page_long_in_the_background_or_ended_by_the_hub_stays_unknown():
-    # It worked hidden for 39 minutes: hiding did not end it. An error of the hub is never the phone's.
-    for why, hidden_ms in (("ICE disconnected", 2340000), ("rtc error", 45000), ("write error", 45000)):
+    # It worked hidden for 39 minutes: hiding did not end it. Hidden 5 s with a 10 s grace: the
+    # connection was gone before the page was hidden. An error of the hub is never the phone's.
+    for why, hidden_ms in (("ICE disconnected", 2340000), ("ICE disconnected", 5000), ("rtc error", 45000), ("write error", 45000)):
         text = hidden_end(why, hidden_ms)
         assert f"no page report, page hidden {hidden_ms / 1000:.1f} s before its end; hub: {why}" in text
         assert "phone 0, network 0, hub 0, left 0, unknown 1" in text
