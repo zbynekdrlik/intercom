@@ -74,9 +74,10 @@ fn the_hub_says_when_to_encode_and_its_end_stops_it() {
     watch(&rig, &mut conn);
     conn.write_all(&[Wish::Idle(L).byte()]).unwrap();
     until("idle", || !rig.server.watched(L));
-    assert!(!rig.server.take_key(L));
-    conn.write_all(&[Wish::Watch(L).byte(), Wish::Key(L).byte()])
-        .unwrap();
+    assert!(rig.server.take_key(L), "who starts to watch needs one");
+    watch(&rig, &mut conn);
+    until("again", || rig.server.take_key(L));
+    conn.write_all(&[Wish::Key(L).byte()]).unwrap();
     until("a key picture is wanted", || rig.server.take_key(L));
     assert!(!rig.server.take_key(L), "one wish, one key picture");
     assert!(rig.server.watched(L));
