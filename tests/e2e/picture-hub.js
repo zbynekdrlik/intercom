@@ -9,21 +9,22 @@ const { spawn } = require("child_process");
 const { hubAt, BASE } = require("./webrtc-hub");
 
 const CLIP_BIN = process.env.INTERCOM_PICTURE_CLIP || path.resolve(__dirname, "../../target/release/intercom-picture-clip");
+const VIDEO = '\n[video]\nsocket = "@RUN_DIR@/picture.sock"\n';
 const hub = hubAt({
   httpPort: BASE + 4,
   vbanPort: BASE + 5,
   udpPort: BASE + 6,
   name: "picture",
-  extraToml: '\n[video]\nsocket = "@RUN_DIR@/picture.sock"\n',
+  extraToml: VIDEO,
 });
 const file = (name) => path.join(__dirname, "fixtures", name);
 
-/** Start the picture; `stop()` resolves once its process is gone. */
-function startPicture() {
+/** Start the picture for the hub in `runDir`; `stop()` resolves once its process is gone. */
+function startPicture(runDir = hub.RUN_DIR) {
   if (!fs.existsSync(CLIP_BIN)) {
     throw new Error(`no ${CLIP_BIN} (cargo build --release -p intercom-picture, or set INTERCOM_PICTURE_CLIP)`);
   }
-  const args = [path.join(hub.RUN_DIR, "picture.sock"), file("picture-large.h264"), file("picture-small.h264")];
+  const args = [path.join(runDir, "picture.sock"), file("picture-large.h264"), file("picture-small.h264")];
   const child = spawn(CLIP_BIN, args, { stdio: "inherit" });
   const gone = new Promise((resolve) => child.once("exit", resolve));
   return {
@@ -34,4 +35,4 @@ function startPicture() {
   };
 }
 
-module.exports = { ...hub, startPicture };
+module.exports = { ...hub, startPicture, VIDEO };

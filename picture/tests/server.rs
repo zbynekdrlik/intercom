@@ -89,6 +89,10 @@ fn a_hub_starts_with_a_key_picture() {
     let rig = rig();
     let mut conn = hub(&rig);
     watch(&rig, &mut conn);
+    assert!(
+        rig.server.take_key(L),
+        "an encoder that runs already is asked for one"
+    );
     rig.server.picture(picture(1, false, 10));
     let status = Status {
         width: 1920,

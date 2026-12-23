@@ -115,6 +115,14 @@ test("relay-only phones reach the hub through its own TURN relay: tone both ways
   expect(await selectedPair(a)).toEqual(["relay", "relay"]);
   expect(await selectedPair(b)).toEqual(["relay", "relay"]);
 
+  // Over the relay the picture is the small stream: it shares the venue's uplink (intercom#103).
+  for (const p of [a, b]) {
+    const video = p.locator('[data-role="picture"]');
+    await expect(video).toHaveAttribute("data-live", "true", { timeout: 15000 });
+    expect(await video.evaluate((el) => [el.videoWidth, el.videoHeight])).toEqual([320, 180]);
+  }
+  expect((await hubState()).webrtc.phones.map((p) => p.picture)).toEqual(["small", "small"]);
+
   // The cutter's tone reaches both phones through the relay.
   const stopTone = startTone({ port: env.hub.VBAN_PORT, stream: "prog", channels: 1, hz: 997 });
   try {

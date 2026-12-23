@@ -157,3 +157,23 @@ test("on an iPhone a tap opens the video player of the phone with the picture (i
   await expect.poll(() => video(page).evaluate((el) => el.paused)).toBe(false);
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
+
+test("a paused picture is never shown as live, and plays again by itself or by a touch", async ({ page }) => {
+  const seen = watchConsole(page);
+  await page.goto("/");
+  await expectPicture(page);
+  await video(page).evaluate((el) => el.pause());
+  await expect.poll(() => video(page).evaluate((el) => el.paused), { timeout: 5000 }).toBe(false);
+
+  // An iPhone on low battery plays no video before a touch.
+  await video(page).evaluate((el) => {
+    el.play = () => Promise.reject(new DOMException("a touch is needed", "NotAllowedError"));
+    el.pause();
+  });
+  await expect(video(page)).toHaveAttribute("data-live", "false", { timeout: 5000 });
+  await expect(placeholder(page)).toBeVisible();
+  await video(page).evaluate((el) => delete el.play);
+  await page.locator('[data-role="meter-in"]').click();
+  await expectPicture(page);
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+});

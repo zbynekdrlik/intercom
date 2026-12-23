@@ -194,7 +194,7 @@ pub struct RtpClock {
 }
 
 impl RtpClock {
-    pub fn at(&mut self, grid_ns: i64, now: Instant) -> u64 {
+    pub fn at(&mut self, _stream: Stream, grid_ns: i64, now: Instant) -> u64 {
         if let Some((grid, seen)) = self.last {
             let step = grid_ns.saturating_sub(grid);
             let ns = if (1..=1_000_000_000).contains(&step) {
@@ -319,7 +319,7 @@ impl Leg {
                 now.last = Some(at);
                 drop(now);
                 self.shared.pictures.fetch_add(1, Ordering::Relaxed);
-                let rtp_time = self.clock.at(picture.grid_ns, at);
+                let rtp_time = self.clock.at(picture.stream, picture.grid_ns, at);
                 let picture = Arc::new(PhonePicture { picture, rtp_time });
                 // The gap shows in the picture's number, and each phone then waits for a key one.
                 if self.to_phones.try_send(picture).is_err() {
@@ -355,20 +355,56 @@ mod tests {
     fn the_phones_clock_follows_the_grid_and_goes_on_over_a_break() {
         let t = Instant::now();
         let mut c = RtpClock::default();
-        assert_eq!(c.at(5_000_000_000, t), 0);
+        assert_eq!(c.at(Stream::Large, 5_000_000_000, t), 0);
         // the arrival's jitter does not show
-        assert_eq!(c.at(5_100_000_000, t + Duration::from_millis(170)), 9_000);
+        assert_eq!(
+            c.at(Stream::Large, 5_100_000_000, t + Duration::from_millis(170)),
+            9_000
+        );
         // a new writer whose clock is behind: the time that passed counts
         let t = t + Duration::from_millis(170);
-        assert_eq!(c.at(1_000, t + Duration::from_millis(500)), 54_000);
+        assert_eq!(
+            c.at(Stream::Large, 1_000, t + Duration::from_millis(500)),
+            54_000
+        );
         let t = t + Duration::from_millis(500);
         // two seconds without a picture
         assert_eq!(
-            c.at(9_000_000_000, t + Duration::from_secs(2)),
+            c.at(Stream::Large, 9_000_000_000, t + Duration::from_secs(2)),
             54_000 + 180_000
         );
         // it never stands still, so no two pictures share a time
-        let before = c.at(9_000_000_001, t + Duration::from_secs(2));
+        let before = c.at(Stream::Large, 9_000_000_001, t + Duration::from_secs(2));
         assert!(before > 54_000 + 180_000);
+    }
+
+    #[test]
+    fn the_two_streams_of_one_picture_share_its_time() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut c = RtpClock::default();
+        let start = c.at(Stream::Large, 0, t);
+        for n in 0..300u64 {
+            let grid = |n: u64| n as i64 * 33_333_333;
+            let at = t + ms(33 * n);
+            let large = c.at(Stream::Large, grid(n + 1), at) - start;
+            assert_eq!(large, (n + 1) * 33_333_333 * 90_000 / 1_000_000_000);
+            // the small one comes a little later, now and then after the large one's next picture
+            let of = if n % 7 == 0 { n } else { n + 1 };
+            let small = c.at(Stream::Small, grid(of), at + ms(4)) - start;
+            assert_eq!(small, of * 33_333_333 * 90_000 / 1_000_000_000);
+        }
+    }
+
+    #[test]
+    fn a_clock_set_back_a_little_never_sets_a_streams_time_back() {
+        let t = Instant::now();
+        let ms = Duration::from_millis;
+        let mut c = RtpClock::default();
+        c.at(Stream::Large, 1_000_000_000, t);
+        let before = c.at(Stream::Large, 1_100_000_000, t + ms(100));
+        let after = c.at(Stream::Large, 900_000_000, t + ms(200));
+        assert_eq!(after - before, 9_000);
+        assert_eq!(c.at(Stream::Small, 900_000_000, t + ms(204)), after);
     }
 }

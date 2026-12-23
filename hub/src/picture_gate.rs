@@ -360,7 +360,7 @@ mod tests {
             changes.iter().all(|c| *c == Change::Probe(Large)),
             "{changes:?}"
         );
-        // 5, 10, 20, 40 s and each probing's three
+        // after 5, 10 and 20 s, and each probing takes five
         assert_eq!(changes.len(), 3);
         assert!(r.sent[Small.index()] - before > 1790);
     }
@@ -402,6 +402,30 @@ mod tests {
         r.gate.set_best(r.now, Small);
         assert_eq!(r.gate.stream(), Some(Small));
         assert_eq!(r.play(s(120)), []);
+    }
+
+    /// A step up was already planned on the Wi-Fi, or the line was just being probed for it.
+    #[test]
+    fn a_phone_that_leaves_the_lan_never_climbs_to_the_large_picture() {
+        for on_wifi in [s(1), s(7)] {
+            let mut r = rig(Large);
+            r.line(2_000_000);
+            r.play(on_wifi);
+            assert_eq!(r.gate.name(), "small");
+            r.gate.set_best(r.now, Small);
+            r.line(50_000_000);
+            let large = r.sent[Large.index()];
+            assert_eq!(r.play(s(120)), []);
+            assert_eq!(r.sent[Large.index()], large);
+            // and its small picture still comes back after a bad moment
+            r.line(300_000);
+            r.play(s(4));
+            assert_eq!(r.gate.name(), "off");
+            r.line(50_000_000);
+            r.play(s(12));
+            assert_eq!(r.gate.name(), "small");
+            assert_eq!(r.sent[Large.index()], large);
+        }
     }
 
     #[test]
