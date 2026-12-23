@@ -14,9 +14,9 @@ use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
 use intercom_tray::{
-    choose_launch, fetch_version, icon_rgba, is_executable, lock_path, now_ms, record_use,
-    record_use_now, status_from, ControlUrl, HubStatus, ICON_SIZE, POLL_TIMEOUT, USAGE_COPY_URL,
-    USAGE_EXIT, USAGE_OPEN,
+    choose_launch, fetch_newcomers, fetch_version, icon_rgba, is_executable, lock_path, now_ms,
+    record_use, record_use_now, status_from, ControlUrl, HubStatus, Newcomer, ICON_SIZE,
+    POLL_TIMEOUT, USAGE_COPY_URL, USAGE_EXIT, USAGE_OPEN,
 };
 
 /// How often the hub is read.
@@ -94,13 +94,24 @@ pub fn run(control: ControlUrl, open_at_start: bool) -> Result<(), String> {
         .map_err(|e| format!("the tray icon: {e}"))?;
 
     let latest = Arc::new(Mutex::new(HubStatus::Unknown));
+    // The phones that wait for the cutter's yes (intercom#115).
+    let newcomers = Arc::new(Mutex::new(Vec::<Newcomer>::new()));
     {
         let (latest, addr) = (Arc::clone(&latest), control.addr);
+        let newcomers = Arc::clone(&newcomers);
         std::thread::Builder::new()
             .name("hub-status".into())
             .spawn(move || loop {
                 let s = status_from(fetch_version(addr, POLL_TIMEOUT));
+                let up = s.is_up();
                 *latest.lock().unwrap_or_else(|p| p.into_inner()) = s;
+                // A failed read keeps the open question; the status line shows a hub that is down.
+                if up {
+                    match fetch_newcomers(addr, POLL_TIMEOUT) {
+                        Ok(n) => *newcomers.lock().unwrap_or_else(|p| p.into_inner()) = n,
+                        Err(e) => tracing::debug!(error = %e, "the waiting phones were not read"),
+                    }
+                }
                 std::thread::sleep(POLL);
             })
             .map_err(|e| format!("the status thread: {e}"))?;
@@ -112,7 +123,9 @@ pub fn run(control: ControlUrl, open_at_start: bool) -> Result<(), String> {
     if open_at_start {
         mix.open(open_in_browser);
     }
+    let question = crate::linux_question::Question::new(control.addr);
     glib::timeout_add_local(TICK, move || {
+        question.show(&newcomers.lock().unwrap_or_else(|p| p.into_inner()));
         let now = latest.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if now != shown {
             match &now {

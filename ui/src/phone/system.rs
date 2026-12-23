@@ -204,9 +204,19 @@ impl Phone {
             self.set_media_session(true);
             return;
         }
+        if matches!(state, Conn::Waiting | Conn::Refused) {
+            // Not a lost connection: the cutter decides, so no red layer and no alarm.
+            if let Some(t) = self.y.borrow_mut().lost_layer_timer.take() {
+                t.clear();
+            }
+            self.ui.lost_layer.set(false);
+        }
         self.set_media_session(false);
         self.release_wake_lock(); // held only while connected: a dead page never keeps it awake
-        if was == Conn::Connected && self.y.borrow().lost_layer_timer.is_none() {
+        if was == Conn::Connected
+            && state != Conn::Waiting
+            && self.y.borrow().lost_layer_timer.is_none()
+        {
             let me = self.clone();
             let timer = set_timeout_with_handle(
                 move || {

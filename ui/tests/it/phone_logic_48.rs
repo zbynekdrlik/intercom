@@ -336,3 +336,27 @@ fn the_timing_constants_are_the_old_pages() {
         ("interkom.display", "interkom.micDevice")
     );
 }
+
+// intercom#115: the hub's answer to "may this phone join".
+#[test]
+fn the_access_answer_and_its_bar_texts() {
+    use intercom_ui::phone_logic::{parse_access, Access, Conn};
+    for (state, want) in [
+        ("approved", Access::Approved),
+        ("waiting", Access::Waiting),
+        ("denied", Access::Denied),
+        ("name", Access::Name),
+        ("new", Access::New),
+    ] {
+        let body = format!("{{\"state\":\"{state}\"}}");
+        assert_eq!(parse_access(&body), Some(want));
+    }
+    for bad in ["", "{}", "<html>", "{\"state\":\"x\"}", "{\"state\":1}"] {
+        assert_eq!(parse_access(bad), None, "{bad}");
+    }
+    assert_eq!(Conn::Waiting.text(), "Čaká na schválenie strihačom");
+    assert_eq!(
+        (Conn::Waiting.as_str(), Conn::Refused.as_str()),
+        ("waiting", "refused")
+    );
+}

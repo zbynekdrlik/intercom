@@ -69,7 +69,7 @@ module.exports = defineConfig({
     // adapter = "webrtc". Each spec starts, kills and restarts that hub itself (webrtc-hub.js).
     {
       name: "webrtc",
-      testMatch: /(webrtc|webrtc-turn|phone)\.spec\.js$/,
+      testMatch: /(webrtc|webrtc-turn|phone|access)\.spec\.js$/,
       use: { ...phone(), baseURL: webrtcHub.BASE_URL },
     },
     // The cutter's level page on the notebook (intercom#34): a desktop Chromium on the real hub.

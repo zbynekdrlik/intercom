@@ -12,6 +12,11 @@ fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let dist = manifest.join("../ui/dist");
     println!("cargo:rerun-if-changed=build.rs");
+    // The hub's clock is never read as earlier than its own build (phone_access::now_s).
+    let built = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("a build clock after 1970");
+    println!("cargo:rustc-env=HUB_BUILT_S={}", built.as_secs());
     println!("cargo:rerun-if-changed=build_ui.rs");
     // A directory: cargo rescans every file in it, so a new `trunk build` re-embeds.
     println!("cargo:rerun-if-changed={}", dist.display());

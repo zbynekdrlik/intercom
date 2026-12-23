@@ -63,6 +63,7 @@ HUB = {
 # minter `/api/ice` uses). `udp_bind` is the hub's default fixed port. No `host_ips`: the hub offers the
 # box's LAN addresses and leaves out the Dante leg, which it knows from `[dlink] iface`. `max_phones`
 # stays the hub's default (16).
+PHONES_LEARN_UNTIL = "2026-12-28"
 WEBRTC = {
     "udp_bind": "0.0.0.0:6992",
     "turn": "cloudflare",
@@ -456,6 +457,12 @@ def render(model):
     out.append("[webrtc]")
     out.append(f'udp_bind = "{WEBRTC["udp_bind"]}"')
     out.append(f'turn = "{WEBRTC["turn"]}"')
+    out.append("")
+
+    out.append("# intercom#115 (owner 23.12.2026): the cutter approves a new cameraman. Until this day (UTC) every")
+    out.append("# phone that connects is approved by itself: the event of 27.12.2026 puts the crew on the list.")
+    out.append("[phone_access]")
+    out.append(f'learn_until = "{PHONES_LEARN_UNTIL}"')
     out.append("")
 
     # The Interkom picture (issue 1345 M3c) — the NDI low-bandwidth → JPEG → /interkom.mjpeg pipe.

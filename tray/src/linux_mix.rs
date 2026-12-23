@@ -227,7 +227,7 @@ impl MixWindow {
 }
 
 /// The monitors' work areas, the primary first (empty without a display).
-fn monitors() -> Vec<Rect> {
+pub fn monitors() -> Vec<Rect> {
     let Some(display) = gtk::gdk::Display::default() else {
         return Vec::new();
     };

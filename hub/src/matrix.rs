@@ -17,6 +17,7 @@ use serde::Deserialize;
 use crate::alsa_card::AlsaCardSpec;
 use crate::alsa_spec::check_alsa;
 use crate::dlink_leg::DlinkConfig;
+use crate::phone_access::PhoneAccessConfig;
 use crate::webrtc_signal::WebrtcConfig;
 
 /// Adapters a participant is reached through. `Vban` is live since M1; `None` marks a participant
@@ -302,6 +303,8 @@ struct MatrixToml {
     #[serde(default)]
     webrtc: Option<WebrtcConfig>,
     #[serde(default)]
+    phone_access: Option<PhoneAccessConfig>,
+    #[serde(default)]
     video: Option<VideoConfig>,
     #[serde(default)]
     dlink: Option<DlinkConfig>,
@@ -320,6 +323,8 @@ pub struct Matrix {
     pub hub: HubConfig,
     /// The in-hub WebRTC phone leg's config (intercom#42), present only with a `webrtc` participant.
     pub webrtc: Option<WebrtcConfig>,
+    /// The cutter approves the phones (intercom#115); absent = every phone joins.
+    pub phone_access: Option<PhoneAccessConfig>,
     pub video: Option<VideoConfig>,
     /// The hub's own Dante device (intercom#5), absent on a box without one (stream-snv,
     /// stream-pp).
@@ -555,6 +560,12 @@ impl Matrix {
             }
         }
 
+        if let Some(access) = &raw.phone_access {
+            access.learn_until_s().map_err(|e| anyhow!(e))?;
+            if raw.webrtc.is_none() || raw.levels.is_empty() {
+                bail!("[phone_access] needs the [webrtc] phones and a [[level]]: the cutter answers on the level listener (intercom#115)");
+            }
+        }
         // The webrtc phones leg needs its table, and the table needs the leg (intercom#42).
         match (webrtc_count, &raw.webrtc) {
             (1, None) => bail!("a 'webrtc' participant needs a [webrtc] table (intercom#42)"),
@@ -740,6 +751,7 @@ impl Matrix {
         Ok(Matrix {
             hub: raw.hub,
             webrtc: raw.webrtc,
+            phone_access: raw.phone_access,
             video: raw.video,
             dlink: raw.dlink,
             participants: raw.participants,

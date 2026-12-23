@@ -182,6 +182,19 @@ pub fn place(saved: Option<Rect>, monitors: &[Rect]) -> Rect {
     r
 }
 
+/// The question window's distance from the work area's edges, pixels.
+pub const QUESTION_MARGIN: i32 = 12;
+
+/// The top left corner of a window of `size` in the bottom right of the first monitor's work area
+/// (above the taskbar), never above or left of it.
+pub fn bottom_right(size: (i32, i32), monitors: &[Rect]) -> Option<(i32, i32)> {
+    let m = monitors.first()?;
+    Some((
+        (m.x + m.width - size.0 - QUESTION_MARGIN).max(m.x),
+        (m.y + m.height - size.1 - QUESTION_MARGIN).max(m.y),
+    ))
+}
+
 /// What the tray's Open does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenAction {

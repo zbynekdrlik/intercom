@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use intercom_hub::dante_guard::DanteGuard;
+use intercom_hub::phone_access::PhoneAccess;
 use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::vban_io::JitterBuffer;
 use intercom_hub::webrtc_http::{phone_router, PhoneApi};
-use intercom_hub::webrtc_leg::{start_webrtc, WebrtcLegConfig, WebrtcShared};
+use intercom_hub::webrtc_leg::{start_webrtc, WebrtcHandle, WebrtcLegConfig, WebrtcShared};
 use intercom_hub::webrtc_room::{spawn_phones_room, PhonesRoom, RoomIo, RoomSlots};
 use intercom_hub::webrtc_signal::RateLimiter;
 use str0m::change::SdpAnswer;
@@ -50,6 +51,7 @@ pub struct Hub {
     pub base: String,
     pub jitter: Arc<Mutex<Vec<JitterBuffer>>>,
     pub shared: Arc<WebrtcShared>,
+    pub leg: WebrtcHandle,
 }
 
 /// The leg as `main.rs` starts it, minus the block loop: a thread pushes a bus tone into the ring
@@ -60,6 +62,15 @@ pub async fn start_hub(max_phones: usize) -> Hub {
 
 /// [`start_hub`] with the routes' own rate limiter (`None` = the production default).
 pub async fn start_hub_rated(max_phones: usize, rate: Option<RateLimiter>) -> Hub {
+    start_hub_with(max_phones, rate, None).await
+}
+
+/// [`start_hub_rated`] that lets in only the phones of `access` (intercom#115).
+pub async fn start_hub_with(
+    max_phones: usize,
+    rate: Option<RateLimiter>,
+    access: Option<PhoneAccess>,
+) -> Hub {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     let shared = Arc::new(WebrtcShared::new(
@@ -108,11 +119,13 @@ pub async fn start_hub_rated(max_phones: usize, rate: Option<RateLimiter>) -> Hu
     });
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
+    let leg = handle.clone();
     tokio::spawn(async move {
         let api = match rate {
             Some(r) => PhoneApi::with_rate(Some(handle), r),
             None => PhoneApi::new(Some(handle)),
-        };
+        }
+        .with_access(access);
         // With the peer address, as the hub's own accept loop hands it to the routes.
         axum::serve(
             listener,
@@ -125,6 +138,7 @@ pub async fn start_hub_rated(max_phones: usize, rate: Option<RateLimiter>) -> Hu
         base: format!("http://{addr}"),
         jitter,
         shared,
+        leg,
     }
 }
 
@@ -133,6 +147,17 @@ pub struct ClientRun {
     pub received: Vec<i16>,
     /// Of `received`, the samples that arrived inside the gap (an uplink-only gap).
     pub received_in_gap: usize,
+}
+
+/// The offer of a phone that never connects.
+pub fn bare_offer() -> String {
+    let mut rtc: Rtc = RtcConfig::new()
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(Instant::now());
+    let mut api = rtc.sdp_api();
+    api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+    api.apply().unwrap().0.to_sdp_string()
 }
 
 /// A str0m phone: offer (sendrecv audio), POST it, apply the answer, then send a tone and collect

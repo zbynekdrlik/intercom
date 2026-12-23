@@ -7,7 +7,8 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use intercom_tray::{
-    post_usage, record_use_now, usage_body, USAGE_COPY_URL, USAGE_EXIT, USAGE_OPEN, USAGE_TIMEOUT,
+    post_usage, record_use_now, usage_body, USAGE_COPY_URL, USAGE_EXIT, USAGE_NO, USAGE_OPEN,
+    USAGE_TIMEOUT, USAGE_YES,
 };
 
 /// One connection answered with `status`; the request it read comes back on the channel.
@@ -56,7 +57,7 @@ fn the_body_is_the_hubs_wire() {
             "control": "copy-url", "kind": "click"}]})
     );
     // The hub's control alphabet: a-z 0-9 _ : < > -.
-    for c in [USAGE_OPEN, USAGE_COPY_URL, USAGE_EXIT] {
+    for c in [USAGE_OPEN, USAGE_COPY_URL, USAGE_EXIT, USAGE_YES, USAGE_NO] {
         assert!(
             c.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
             "{c}"

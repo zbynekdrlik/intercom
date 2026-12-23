@@ -44,6 +44,7 @@ mod mix_thread_1401;
 mod mjpeg_pacer_36;
 mod ndi_video_1345;
 mod no_cpu_pinning_5;
+mod phone_access_115;
 mod phone_away_36;
 mod phone_codec_1345;
 mod phone_ingress_buffer_1345;

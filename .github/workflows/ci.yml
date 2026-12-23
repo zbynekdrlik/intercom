@@ -247,7 +247,7 @@ jobs:
       # New code: >= 80 % of the library's lines. The GTK shell (linux.rs, linux_mix.rs, main.rs)
       # needs a desktop and stays thin; everything it decides is in the library and tested.
       - name: Coverage (the library)
-        run: cargo llvm-cov --locked --ignore-filename-regex 'src/(linux|linux_mix|main)\.rs' --fail-under-lines 80
+        run: cargo llvm-cov --locked --ignore-filename-regex 'src/(linux|linux_mix|linux_question|main)\.rs' --fail-under-lines 80
 
       - name: Build deployable binary (intercom-tray)
         run: |

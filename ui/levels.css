@@ -248,3 +248,30 @@ h1 { font-size: 1.4rem; margin: 0; }
 .meter-value { font-variant-numeric: tabular-nums; color: var(--muted); }
 
 .hint { color: var(--muted); margin-top: 18px; }
+
+/* The phones the cutter approves (intercom#115); a waiting one stands out. */
+.phones { margin-top: 16px; max-width: 640px; }
+.phones h2 { font-size: 1.05rem; margin: 0 0 8px; }
+.phones ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.phones li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.phones li.is-waiting { border-color: var(--warn); }
+.phone-name { font-weight: 600; overflow-wrap: anywhere; }
+.phone-day { flex: 1; color: var(--muted); font-size: 0.85rem; }
+.phones button {
+  padding: 6px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}

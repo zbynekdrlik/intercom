@@ -4,7 +4,9 @@
 //! - `GET /api/phone` -> `{"transport": "webrtc"}`, always: the only transport since Janus was
 //!   removed in 1.9.43 (the page no longer asks; kept for a page from before 1.9.43 still open on a
 //!   phone, and for the box checks). A hub without the webrtc leg answers an offer 503;
-//! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (415 not JSON, 429 rate
+//! - `POST /api/phone/access {display}`: may this phone join (`crate::phone_access_http`);
+//! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (403 not approved by the
+//!   cutter (intercom#115), 415 not JSON, 429 rate
 //!   limited, 413 too large, 400 bad body / offer, 503 no slot or no webrtc leg);
 //! - `POST /api/phone/<id>/display {display}` -> 204 (415, 404 unknown id);
 //! - `POST /api/phone/<id>/page {visible, seq}` -> 204 (intercom#36: the page was hidden or is back),
@@ -33,6 +35,8 @@ use axum::{
     Extension, Router,
 };
 
+use crate::phone_access::{now_s, DeviceKey, PhoneAccess};
+use crate::phone_access_http::{joined, key_and_secure, with_key, write};
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{
     client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body,
@@ -53,6 +57,8 @@ pub struct OfferGuard {
 pub struct PhoneApi {
     pub leg: Option<WebrtcHandle>,
     pub guard: Arc<Mutex<OfferGuard>>,
+    /// The phones the cutter approved (intercom#115); `None` = every phone joins.
+    pub access: Option<PhoneAccess>,
 }
 
 impl PhoneApi {
@@ -71,7 +77,13 @@ impl PhoneApi {
                 rate,
                 log: RefusalLog::default(),
             })),
+            access: None,
         }
+    }
+
+    /// Only phones on this list join.
+    pub fn with_access(self, access: Option<PhoneAccess>) -> Self {
+        PhoneApi { access, ..self }
     }
 }
 
@@ -79,6 +91,7 @@ impl PhoneApi {
 pub fn phone_router(api: PhoneApi) -> Router {
     Router::new()
         .route("/api/phone", get(transport))
+        .route("/api/phone/access", post(access))
         .route("/api/phone/offer", post(offer))
         .route("/api/phone/:id/display", post(display))
         .route("/api/phone/:id/page", post(page))
@@ -93,7 +106,7 @@ pub fn transport_json() -> serde_json::Value {
     serde_json::json!({ "transport": TRANSPORT_WEBRTC })
 }
 
-fn refused(e: SignalError) -> Response {
+pub(crate) fn refused(e: SignalError) -> Response {
     let status = StatusCode::from_u16(e.status()).unwrap_or(StatusCode::BAD_REQUEST);
     (
         status,
@@ -135,6 +148,33 @@ fn count_refusal(api: &PhoneApi, leg: &WebrtcHandle, e: &SignalError, client: &s
     }
 }
 
+/// Who asks: the key of the rate limits.
+fn client_of(headers: &HeaderMap, peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
+    let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    client_key(
+        text("cf-connecting-ip"),
+        text("x-forwarded-for"),
+        peer.map(|Extension(ConnectInfo(a))| a.ip()),
+    )
+}
+
+async fn access(
+    State(api): State<PhoneApi>,
+    headers: HeaderMap,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    body: Bytes,
+) -> Response {
+    if !is_json_content_type(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        return refused(SignalError::UnsupportedMediaType);
+    }
+    let client = client_of(&headers, peer);
+    crate::phone_access_http::ask(api.access, &headers, client, &body).await
+}
+
 async fn offer(
     State(api): State<PhoneApi>,
     headers: HeaderMap,
@@ -145,14 +185,15 @@ async fn offer(
         return refused(SignalError::Unavailable);
     };
     let header_str = |name: header::HeaderName| headers.get(name).and_then(|v| v.to_str().ok());
-    let client = client_key(
-        headers
-            .get("cf-connecting-ip")
-            .and_then(|v| v.to_str().ok()),
-        headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()),
-        peer.map(|Extension(ConnectInfo(a))| a.ip()),
-    );
-    let checked = if is_json_content_type(header_str(header::CONTENT_TYPE)) {
+    let client = client_of(&headers, peer);
+    let (key, secure) = key_and_secure(&headers);
+    let approved = api
+        .access
+        .as_ref()
+        .is_none_or(|a| a.may_join(key.as_ref(), &client, now_s()));
+    let checked = if !approved {
+        Err(SignalError::NotApproved)
+    } else if is_json_content_type(header_str(header::CONTENT_TYPE)) {
         parse_offer_body(&body)
     } else {
         Err(SignalError::UnsupportedMediaType)
@@ -166,8 +207,10 @@ async fn offer(
         .unwrap_or_else(|p| p.into_inner())
         .rate
         .peek(&client, Instant::now());
+    let mut display = String::new();
     let result = match checked {
         Ok(req) => {
+            display.clone_from(&req.display);
             let guard = api.guard.clone();
             let key = client.clone();
             let charge = move || {
@@ -182,11 +225,24 @@ async fn offer(
         Err(e) => Err(e),
     };
     match result {
-        Ok(a) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "id": a.id.to_string(), "sdp": a.sdp })),
-        )
-            .into_response(),
+        Ok(a) => {
+            let answer = (
+                [(header::CACHE_CONTROL, "no-store")],
+                Json(serde_json::json!({ "id": a.id.to_string(), "sdp": a.sdp })),
+            )
+                .into_response();
+            let Some(access) = api.access else {
+                return answer;
+            };
+            // Without a key only in the learning days (a page from before intercom#115).
+            let Some(key) = key.or_else(|| DeviceKey::random().ok()) else {
+                return answer;
+            };
+            if !joined(&access, &leg, &key, display, client, a.id).await {
+                return refused(SignalError::NotApproved);
+            }
+            with_key(answer, &key, secure)
+        }
         Err(e) => {
             count_refusal(&api, &leg, &e, &client);
             refused(e)
@@ -217,8 +273,16 @@ async fn display(
         Ok(n) => n,
         Err(e) => return refused(e),
     };
-    match leg.set_display(id, name).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match leg.set_display(id, name.clone()).await {
+        Ok(()) => {
+            // The cutter's list shows the name the phone has now.
+            if let Some(access) = api.access {
+                if let Some(save) = access.rename(id, &name, now_s()) {
+                    write(access, save).await;
+                }
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => refused(e),
     }
 }
