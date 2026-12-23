@@ -24,6 +24,8 @@ each phone's call. No NDI, no MJPEG, no second path: going back = an older hub r
 
 ## Tests
 
+- A machine may have more cards: strih-snv has an Intel one that encodes H.264 too and comes first. Only
+  the NVIDIA one is taken; dev1 has one card, so its tests do not show this.
 - The card: `picture/tests/card.rs` needs an NVIDIA card and its Vulkan driver, CI has neither:
   `cargo test -p intercom-picture --features card --test card` on dev1 before a release that changes
   `picture/`. An account without the driver's Vulkan files needs `VK_DRIVER_FILES` + `LD_LIBRARY_PATH`.

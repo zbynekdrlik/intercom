@@ -109,10 +109,13 @@ jobs:
       - name: Clippy (intercom members)
         run: cargo clippy -p intercom-vban -p intercom-rig -p intercom-picture -p intercom-hub --all-targets --locked -- -D warnings
 
-      # The graphics driver is loaded at run time, so the code for the card builds here. Its tests
-      # need an NVIDIA card and run on dev1 (.claude/rules/phone-picture.md).
+      # The graphics driver is loaded at run time, so the code for the card builds here.
+      # picture/tests/card.rs needs an NVIDIA card and runs on dev1 (.claude/rules/phone-picture.md).
       - name: Clippy (intercom-picture with the graphics card)
         run: cargo clippy -p intercom-picture --features card --all-targets --locked -- -D warnings
+
+      - name: Test (which graphics card intercom-picture takes)
+        run: cargo test -p intercom-picture --features card --bin intercom-picture --locked
 
       - name: Clippy (the cambox service and the shared audio crate)
         run: cargo clippy -p intercom-audio -p intercom-cambox --all-targets --locked -- -D warnings
