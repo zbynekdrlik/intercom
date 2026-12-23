@@ -487,6 +487,32 @@ test("a page hidden long enough to lose its session reports it on the reconnect:
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
+test("a page tells the hub at once when it is hidden and when it is back", async ({ page }) => {
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera P");
+  const told = [];
+  page.on("requestfinished", async (r) => {
+    const m = /\/api\/phone\/([0-9a-f]{32})\/page$/.exec(r.url());
+    if (m) told.push([m[1], r.postData(), (await r.response()).status()]);
+  });
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  const id = (await hubState()).webrtc.phones.find((p) => p.display === "Kamera P").id;
+  for (const state of ["hidden", "visible"]) {
+    await page.evaluate((value) => {
+      Object.defineProperty(document, "visibilityState", { value, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, state);
+    await expect.poll(() => told.length).toBe(state === "hidden" ? 1 : 2);
+  }
+  expect(told.every(([full]) => full.startsWith(id))).toBe(true);
+  expect(told.map(([, body, status]) => [body, status])).toEqual([
+    ['{"visible":false}', 204],
+    ['{"visible":true}', 204],
+  ]);
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+});
+
 test("a page that went offline reports the network on the reconnect", async ({ page, context }) => {
   test.setTimeout(60000);
   const seen = watchConsole(page);
