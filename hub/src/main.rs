@@ -400,6 +400,14 @@ async fn main() -> Result<()> {
         "intercom-hub starting"
     );
 
+    // The phones the cutter approved (intercom#115); without the table every phone joins.
+    let phone_access = match &matrix.phone_access {
+        Some(cfg) => Some(intercom_hub::phone_access::PhoneAccess::beside(
+            &levels_file,
+            cfg.learn_until_s().map_err(anyhow::Error::msg)?,
+        )),
+        None => None,
+    };
     // The UI usage log (intercom#75): one store, fed by both listeners' pages and the tray.
     let usage = intercom_hub::ui_usage_store::start_beside(&levels_file);
     if !matrix.levels.is_empty() {
@@ -412,6 +420,7 @@ async fn main() -> Result<()> {
             usage
                 .clone()
                 .map(intercom_hub::ui_usage_http::UsageApi::control),
+            phone_access.clone().map(|a| (a, phone_leg.clone())),
             shutdown_signal(),
         )
         .await?;
@@ -456,7 +465,9 @@ async fn main() -> Result<()> {
     let served = drain_bounded(intercom_hub::http_serve::serve(
         listener,
         router(state)
-            .merge(phone_router(PhoneApi::new(phone_leg)))
+            .merge(phone_router(
+                PhoneApi::new(phone_leg).with_access(phone_access),
+            ))
             .merge(intercom_hub::config_api::config_router(config_api))
             .merge(intercom_hub::ui_usage_http::phone_ingest(usage))
             .merge(state_router(state_api)),

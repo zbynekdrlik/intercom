@@ -1523,6 +1523,7 @@ dependencies = [
  "rtc-turn",
  "serde",
  "serde_json",
+ "sha2",
  "str0m",
  "tempfile",
  "tokio",

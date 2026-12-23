@@ -503,6 +503,8 @@ pub enum SignalError {
     /// The body is not `application/json` (415): a page elsewhere cannot fire a CORS "simple"
     /// POST at the hub, it must preflight, and the hub answers no preflight.
     UnsupportedMediaType,
+    /// The cutter has not approved this phone (403, intercom#115).
+    NotApproved,
 }
 
 impl SignalError {
@@ -515,6 +517,7 @@ impl SignalError {
             SignalError::UnknownPhone => 404,
             SignalError::RateLimited => 429,
             SignalError::UnsupportedMediaType => 415,
+            SignalError::NotApproved => 403,
         }
     }
 }
@@ -534,6 +537,7 @@ impl fmt::Display for SignalError {
                 write!(f, "too many offers from this client, retry shortly")
             }
             SignalError::UnsupportedMediaType => write!(f, "the body must be application/json"),
+            SignalError::NotApproved => write!(f, "the cutter has not approved this phone"),
         }
     }
 }
@@ -602,12 +606,17 @@ pub fn parse_offer_body(body: &[u8]) -> Result<OfferRequest, SignalError> {
 
 /// Parse a `POST /api/phone/<id>/display` body.
 pub fn parse_display_body(body: &[u8]) -> Result<String, SignalError> {
+    parse_raw_display(body).map(|d| clean_display(&d))
+}
+
+/// The `display` of a body as the phone sent it (empty = it has no name yet).
+pub fn parse_raw_display(body: &[u8]) -> Result<String, SignalError> {
     if body.len() > MAX_SIGNAL_BODY_BYTES {
         return Err(SignalError::TooLarge);
     }
     let b: DisplayBody =
         serde_json::from_slice(body).map_err(|e| SignalError::BadRequest(e.to_string()))?;
-    Ok(clean_display(&b.display))
+    Ok(b.display)
 }
 
 /// A page's word on whether it is visible.

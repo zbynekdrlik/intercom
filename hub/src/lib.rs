@@ -34,6 +34,8 @@ pub mod local_audio;
 pub mod matrix;
 pub mod mix_thread;
 pub mod ndi_video;
+pub mod phone_access;
+pub mod phone_access_http;
 pub mod phone_away;
 pub mod phone_codec;
 pub mod phone_pacing;

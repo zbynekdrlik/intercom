@@ -16,6 +16,7 @@
 //! and the UI usage log (intercom#75): `POST /api/ui-usage` (the level page and the tray) and
 //! `GET /api/ui-usage/summary` ([`crate::ui_usage_http`]).
 //! `POST /api/page-trap` (intercom#111): the page's WASM module died; one log line keeps the trap.
+//! `/api/access` (intercom#115): the phones the cutter approves ([`crate::phone_access_http`]).
 //! A change takes effect on the next mix block (an atomic store) and is written to `levels_file`
 //! atomically off the async runtime.
 
@@ -182,9 +183,29 @@ pub fn control_router(state: ControlState) -> Router {
 /// [`control_router`] plus the usage log's ingest and summary (intercom#75,
 /// [`crate::ui_usage_http`]), under the same loopback guard.
 pub fn control_router_with_usage(state: ControlState, usage: Option<UsageApi>) -> Router {
+    control_router_with(state, usage, None)
+}
+
+/// The phones the cutter approves, and the leg their sessions run on (intercom#115).
+pub type CutterAccess = (
+    crate::phone_access::PhoneAccess,
+    Option<crate::webrtc_leg::WebrtcHandle>,
+);
+
+/// Everything the control listener can carry, under the same loopback guard.
+pub fn control_router_with(
+    state: ControlState,
+    usage: Option<UsageApi>,
+    access: Option<CutterAccess>,
+) -> Router {
+    let access_routes = access
+        .map_or_else(crate::phone_access_http::no_access_router, |(a, leg)| {
+            crate::phone_access_http::control_access_router(a, leg)
+        });
     let usage_routes = usage.map_or_else(Router::new, crate::ui_usage_http::control_usage_router);
     crate::ui_assets::ui_routes(crate::ui_assets::PAGE_LEVELS)
         .merge(usage_routes)
+        .merge(access_routes)
         .route("/favicon.svg", get(favicon))
         .route("/api/version", get(version))
         .route("/api/levels", get(get_levels))
@@ -244,6 +265,7 @@ async fn loopback_host_only(req: Request, next: Next) -> Response {
 /// (e.g. a port another process holds) is logged and the hub runs on without sliders: the sliders
 /// are a convenience, the audio is not (review finding, intercom#34). `Ok(Some(addr))` serving,
 /// `Ok(None)` not started.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_level_controls(
     matrix: &Matrix,
     dante_guard: &Arc<DanteGuard>,
@@ -251,6 +273,7 @@ pub async fn start_level_controls(
     levels_file: PathBuf,
     cameras: Cameras,
     usage: Option<UsageApi>,
+    access: Option<CutterAccess>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<Option<SocketAddr>> {
     let addr = crate::levels::check_control_bind(&matrix.hub.control_bind)?;
@@ -261,7 +284,7 @@ pub async fn start_level_controls(
         levels_file,
         cameras,
     };
-    match spawn_level_controls(addr, dante_guard, state, usage, shutdown).await {
+    match spawn_level_controls(addr, dante_guard, state, usage, access, shutdown).await {
         Ok(()) => Ok(Some(addr)),
         Err(e) => {
             tracing::error!(
@@ -281,6 +304,7 @@ async fn spawn_level_controls(
     dante_guard: &Arc<DanteGuard>,
     state: ControlState,
     usage: Option<UsageApi>,
+    access: Option<CutterAccess>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr)
@@ -294,7 +318,7 @@ async fn spawn_level_controls(
         usage_log = usage.is_some(),
         "level controls listening (loopback only)"
     );
-    let router = control_router_with_usage(state, usage);
+    let router = control_router_with(state, usage, access);
     let guard = dante_guard.clone();
     tokio::spawn(async move {
         if let Err(e) = crate::http_serve::serve(listener, router, guard, shutdown).await {
