@@ -473,10 +473,9 @@ impl Phone {
             t.clear();
         }
         self.set_conn(Conn::Connected, "");
-        // A session built while the page is in the background: the hub takes a new one as visible.
-        if !js::page_visible() {
-            self.tell_page();
-        }
+        // Always: the session may be built or healed in the background, and a gap may have eaten
+        // the page's last message.
+        self.tell_page();
     }
 
     /// Tell the hub whether the page is visible (intercom#36): a phone that locks its screen and
@@ -683,7 +682,7 @@ async fn post_offer(body: &str) -> Result<String, ()> {
 const PAGE_TELL_TRIES: u32 = 3;
 const PAGE_TELL_RETRY_MS: u64 = 2_000;
 
-/// `POST /api/phone/<id>/page`; `Err` when nothing answered.
+/// `POST /api/phone/<id>/page`; `Err` when the hub did not take it (no answer, or the tunnel's own).
 async fn send_page_visible(id: &str, visible: bool, seq: u32) -> Result<(), ()> {
     let url = format!(
         "/api/phone/{}/page",
@@ -696,7 +695,10 @@ async fn send_page_visible(id: &str, visible: bool, seq: u32) -> Result<(), ()> 
         ("body", JsValue::from_str(&body)),
         ("keepalive", JsValue::TRUE),
     ];
-    net::fetch_plain(&url, &init, None).await.map(|_| ())
+    match net::fetch_plain(&url, &init, None).await {
+        Ok(a) if a.ok => Ok(()),
+        _ => Err(()),
+    }
 }
 
 /// Tell the hub a phone left (its slot frees at once). Best effort, never awaited.

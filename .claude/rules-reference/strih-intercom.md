@@ -1483,7 +1483,7 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}`; `POST /api/phone/<id>/display`
   -> 204 / 404; `DELETE /api/phone/<id>` -> 204 ALWAYS (an id the hub already dropped too, so the
   page never logs a 404); `POST /api/phone/<id>/page {visible, seq}` -> 204 ALWAYS too (intercom#36,
-  1.9.75: told at each hide / show; `page_hidden_ms` on the session's end line). The id is 128 random bits (32 hex) from `/dev/urandom` and is the phone's
+  1.9.75: told at each connect, hide and show; `page_hidden_ms` on the session's end line). The id is 128 random bits (32 hex) from `/dev/urandom` and is the phone's
   only credential: `/api/state` shows its first 8 characters.
 - **The offer route is public** (cloudflared, no credential; review round 1 🔴1, 🟡3, 🟡4). It
   checks in the cheapest order: `Content-Type: application/json` or 415 (a page elsewhere then

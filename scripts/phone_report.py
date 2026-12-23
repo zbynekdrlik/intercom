@@ -293,7 +293,8 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         return "left", "page closed"
     if prev.hidden_ms is not None:
         hidden = f"page hidden {prev.hidden_ms / 1000:.1f} s before its end"
-        if prev.why == ICE_DISCONNECTED and prev.hidden_ms - prev.grace_ms <= HIDDEN_LOSS_S * 1000:
+        before_loss_ms = prev.hidden_ms - prev.grace_ms  # negative: hidden after the loss
+        if prev.why == ICE_DISCONNECTED and 0 <= before_loss_ms <= HIDDEN_LOSS_S * 1000:
             return "phone", hidden
         return "unknown", f"no page report, {hidden}"
     return "unknown", "no page report"
