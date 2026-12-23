@@ -471,6 +471,19 @@ impl Phone {
             t.clear();
         }
         self.set_conn(Conn::Connected, "");
+        // A session built while the page is in the background: the hub takes a new one as visible.
+        if !js::page_visible() {
+            self.tell_page(false);
+        }
+    }
+
+    /// The page's visibility for the hub, while a session is up.
+    fn tell_page(&self, visible: bool) {
+        if self.conn() == Conn::Connected {
+            if let Some(id) = self.phone_id() {
+                tell_page_visible(&id, visible);
+            }
+        }
     }
 
     // ---- The media watchdog (issue 36) -------------------------------------------------------
@@ -636,6 +649,27 @@ async fn post_offer(body: &str) -> Result<String, ()> {
         Ok(a) if a.ok => Ok(a.text),
         _ => Err(()),
     }
+}
+
+/// Tell the hub the page was hidden or is visible again (intercom#36): a phone that locks its
+/// screen and never comes back is then explained. Best effort, never awaited.
+fn tell_page_visible(id: &str, visible: bool) {
+    let url = format!(
+        "/api/phone/{}/page",
+        String::from(js_sys::encode_uri_component(id))
+    );
+    net::fire(
+        &url,
+        &[
+            ("method", JsValue::from_str("POST")),
+            ("headers", net::json_headers()),
+            (
+                "body",
+                JsValue::from_str(&format!("{{\"visible\":{visible}}}")),
+            ),
+            ("keepalive", JsValue::TRUE),
+        ],
+    );
 }
 
 /// Tell the hub a phone left (its slot frees at once). Best effort, never awaited.

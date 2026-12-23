@@ -223,3 +223,52 @@ async fn a_malformed_report_still_connects_and_logs_no_back_line() {
     assert_eq!(log_lines("Odd 36", "phone session started").len(), 1);
     assert!(log_lines("Odd 36", "webrtc: phone back").is_empty());
 }
+
+// A phone that locks its screen and never returns sends no reconnect, so its page says so while it
+// can (`POST /api/phone/<id>/page`) and the hub names it on the session's end line.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hidden_page_that_never_returns_is_named_on_its_end_line() {
+    hub_log();
+    let hub = start_hub(4).await;
+    let page = |id: String, body: serde_json::Value| {
+        let url = format!("{}/api/phone/{id}/page", hub.base);
+        async move {
+            ::reqwest::Client::new()
+                .post(url)
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }
+    };
+    let (gone, run) = phone(&hub, "Lock 36", None, None, Duration::from_secs(1)).await;
+    assert!(run.connected);
+    assert_eq!(page(gone, json!({"visible": false})).await, 204);
+    let (back, run) = phone(&hub, "Shown 36", None, None, Duration::from_secs(1)).await;
+    assert!(run.connected);
+    assert_eq!(page(back.clone(), json!({"visible": false})).await, 204);
+    assert_eq!(page(back.clone(), json!({"visible": true})).await, 204);
+    assert_eq!(page(back, json!({"visible": "x"})).await, 400);
+    // A session the hub already dropped: no error for the page's console.
+    assert_eq!(page("ab".repeat(16), json!({"visible": false})).await, 204);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(45);
+    while (log_lines("Lock 36", "phone session ended").is_empty()
+        || log_lines("Shown 36", "phone session ended").is_empty())
+        && std::time::Instant::now() < deadline
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let locked = log_lines("Lock 36", "phone session ended");
+    assert!(
+        locked.len() == 1 && locked[0].contains(" page_hidden_ms="),
+        "{locked:?}"
+    );
+    let shown = log_lines("Shown 36", "phone session ended");
+    assert!(
+        shown.len() == 1 && !shown[0].contains("page_hidden_ms"),
+        "{shown:?}"
+    );
+}

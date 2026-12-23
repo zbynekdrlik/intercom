@@ -232,3 +232,13 @@ def test_a_page_closed_and_opened_again_is_left_unless_it_says_reload():
     assert (closed.side, closed.length_s) == ("left", 120.0)
     reloaded = run("true")
     assert (reloaded.side, reloaded.healed) == ("phone", "page reloaded")
+
+
+def test_a_page_hidden_when_its_session_ended_and_never_back_is_phone_side():
+    j = [
+        line("09:00:00.000000", f"{START} phone=a1 display=X slot=0"),
+        line("09:10:00.000000", f'{END} phone=a1 display=X why="ICE disconnected" page_hidden_ms=45000 age_s=600'),
+    ]
+    text = pr.report(j, SINCE, UNTIL)
+    assert "did not come back  (page hidden 45.0 s before its end; hub: ICE disconnected)" in text
+    assert text.rstrip().endswith("every outage explained, none hub/network-side")

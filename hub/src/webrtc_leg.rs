@@ -418,6 +418,12 @@ enum Command {
         display: String,
         reply: oneshot::Sender<Result<(), SignalError>>,
     },
+    /// The page was hidden (screen locked, another app in front) or is visible again.
+    PageVisible {
+        id: PhoneId,
+        visible: bool,
+        reply: oneshot::Sender<Result<(), SignalError>>,
+    },
     Close {
         id: PhoneId,
         reply: oneshot::Sender<Result<(), SignalError>>,
@@ -435,6 +441,7 @@ impl std::fmt::Debug for Command {
             Command::Adopt { .. } => "Adopt",
             Command::Release { .. } => "Release",
             Command::Display { .. } => "Display",
+            Command::PageVisible { .. } => "PageVisible",
             Command::Close { .. } => "Close",
             Command::TurnCredentials(_) => "TurnCredentials",
             Command::TurnUnavailable(_) => "TurnUnavailable",
@@ -518,6 +525,13 @@ impl WebrtcHandle {
     /// A phone's new display name.
     pub async fn set_display(&self, id: PhoneId, display: String) -> Result<(), SignalError> {
         self.ask(|reply| Command::Display { id, display, reply })
+            .await
+    }
+
+    /// The phone's page was hidden or is visible again (intercom#36). An id the hub no longer has
+    /// is not an error: a page back from the lock screen may outlive its session.
+    pub async fn page_visible(&self, id: PhoneId, visible: bool) -> Result<(), SignalError> {
+        self.ask(|reply| Command::PageVisible { id, visible, reply })
             .await
     }
 
@@ -878,6 +892,9 @@ struct Phone {
     /// Why the phone was gone before this session (its page's report, intercom#36): logged
     /// once as `webrtc: phone back` when the session connects, then dropped.
     away: Option<AwayReport>,
+    /// Since when its page is hidden, as the page said (intercom#36): on its end line, so a phone
+    /// that locked its screen and never came back is explained.
+    hidden_since: Option<Instant>,
 }
 
 struct PendingReservation {
@@ -1188,6 +1205,14 @@ impl NetTask {
                 }
                 let _ = reply.send(r);
             }
+            Command::PageVisible { id, visible, reply } => {
+                if let Some(p) = self.phones.iter_mut().find(|p| p.id == id) {
+                    // A repeated "hidden" keeps the first one's time.
+                    p.hidden_since =
+                        (!visible).then(|| p.hidden_since.unwrap_or_else(Instant::now));
+                }
+                let _ = reply.send(Ok(()));
+            }
             Command::Close { id, reply } => {
                 if let Some(p) = self.phones.iter_mut().find(|p| p.id == id) {
                     p.ending.get_or_insert("left");
@@ -1361,6 +1386,7 @@ impl NetTask {
             via_relay: None,
             last_relay_rx: None,
             away,
+            hidden_since: None,
         });
         // Its offer's addresses get a TURN permission now, before its first check comes.
         self.update_turn_wanted(Instant::now());
@@ -1518,11 +1544,15 @@ impl NetTask {
                             .disconnected_since
                             .filter(|_| why == ICE_DISCONNECTED)
                             .map(|t| now.saturating_duration_since(t).as_millis() as u64);
+                        let page_hidden_ms = phone
+                            .hidden_since
+                            .map(|t| now.saturating_duration_since(t).as_millis() as u64);
                         tracing::info!(
                             phone = %phone.id.short(),
                             display = %phone.display,
                             why,
                             grace_ms,
+                            page_hidden_ms,
                             age_s = phone.created.elapsed().as_secs(),
                             rx_packets = phone.rx_packets,
                             tx_packets = phone.tx_packets,

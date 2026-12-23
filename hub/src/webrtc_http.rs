@@ -7,6 +7,8 @@
 //! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (415 not JSON, 429 rate
 //!   limited, 413 too large, 400 bad body / offer, 503 no slot or no webrtc leg);
 //! - `POST /api/phone/<id>/display {display}` -> 204 (415, 404 unknown id);
+//! - `POST /api/phone/<id>/page {visible}` -> 204 (intercom#36: the page was hidden or is back),
+//!   also for an id the hub already dropped; 415, 400;
 //! - `DELETE /api/phone/<id>` -> 204, also for an id the hub already dropped (the page never logs
 //!   a 404 for a phone that left by itself).
 //!
@@ -33,8 +35,9 @@ use axum::{
 
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{
-    client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body, PhoneId,
-    RateLimiter, RefusalLog, SignalError, MAX_SIGNAL_BODY_BYTES, TRANSPORT_WEBRTC,
+    client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body,
+    parse_page_body, PhoneId, RateLimiter, RefusalLog, SignalError, MAX_SIGNAL_BODY_BYTES,
+    TRANSPORT_WEBRTC,
 };
 
 /// The offer route's guards: the per-client rate limit and the refusal log.
@@ -78,6 +81,7 @@ pub fn phone_router(api: PhoneApi) -> Router {
         .route("/api/phone", get(transport))
         .route("/api/phone/offer", post(offer))
         .route("/api/phone/:id/display", post(display))
+        .route("/api/phone/:id/page", post(page))
         .route("/api/phone/:id", delete(leave))
         // One byte over the limit is enough for parse_* to answer 413 instead of axum's own.
         .layer(DefaultBodyLimit::max(MAX_SIGNAL_BODY_BYTES + 1))
@@ -214,6 +218,36 @@ async fn display(
         Err(e) => return refused(e),
     };
     match leg.set_display(id, name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => refused(e),
+    }
+}
+
+async fn page(
+    State(api): State<PhoneApi>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some(leg) = api.leg else {
+        return refused(SignalError::Unavailable);
+    };
+    if !is_json_content_type(
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok()),
+    ) {
+        return refused(SignalError::UnsupportedMediaType);
+    }
+    let visible = match parse_page_body(&body) {
+        Ok(v) => v,
+        Err(e) => return refused(e),
+    };
+    // Like the leave: an id the hub does not know gives the page nothing to act on.
+    let Some(id) = PhoneId::parse(&id) else {
+        return StatusCode::NO_CONTENT.into_response();
+    };
+    match leg.page_visible(id, visible).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => refused(e),
     }
