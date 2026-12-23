@@ -190,7 +190,7 @@ async fn offer(
     let approved = api
         .access
         .as_ref()
-        .is_none_or(|a| a.may_join(key.as_ref(), now_s()));
+        .is_none_or(|a| a.may_join(key.as_ref(), &client, now_s()));
     let checked = if !approved {
         Err(SignalError::NotApproved)
     } else if is_json_content_type(header_str(header::CONTENT_TYPE)) {
@@ -278,7 +278,7 @@ async fn display(
             // The cutter's list shows the name the phone has now.
             if let Some(access) = api.access {
                 if let Some(save) = access.rename(id, &name, now_s()) {
-                    tokio::spawn(write(access, save));
+                    write(access, save).await;
                 }
             }
             StatusCode::NO_CONTENT.into_response()

@@ -6,10 +6,11 @@ use std::path::Path;
 use intercom_hub::levels_http::{control_router_with, ControlState};
 use intercom_hub::matrix::Matrix;
 use intercom_hub::phone_access::{
-    now_s, Access, DeviceKey, Login, PhoneAccess, PhoneAccessConfig, TakenOff, APPROVAL_S,
-    MAX_LEARNED_PER_CLIENT, MAX_PHONES, MAX_REFUSED_PER_CLIENT, MAX_WAITING,
+    now_s, Access, DeviceKey, Joined, Login, PhoneAccess, PhoneAccessConfig, TakenOff, APPROVAL_S,
+    LEARNED_AFTER_S, MAX_LEARNED_PER_CLIENT, MAX_PHONES, MAX_REFUSED_PER_CLIENT, MAX_WAITING,
     MAX_WAITING_PER_CLIENT, MAX_WAITING_REMOTE, REFUSED_S, WAITING_S,
 };
+use intercom_hub::phone_access_http::joined;
 use intercom_hub::webrtc_http::{phone_router, PhoneApi};
 use intercom_hub::webrtc_signal::PhoneId;
 use serde_json::{json, Value};
@@ -36,17 +37,18 @@ fn decide(a: &PhoneAccess, id: &str, yes: bool, now: i64) -> bool {
 
 /// A login of a phone on the list, written.
 fn login(a: &PhoneAccess, k: &DeviceKey, name: &str, s: PhoneId, now: i64) {
-    let Ok(Login::Known(save)) = a.login(k, name, s, now) else {
+    let Ok(Login::Known(done)) = a.login(k, name, "c", s, now) else {
         panic!("{name} is not on the list");
     };
-    save.into_iter().for_each(|s| a.write(s));
+    done.save.into_iter().for_each(|s| a.write(s));
 }
 
 /// A phone that connected in the learning days, written.
 fn learn(a: &PhoneAccess, k: &DeviceKey, client: &str, s: PhoneId, now: i64) -> bool {
-    assert!(matches!(a.login(k, "Jozef", s, now), Ok(Login::ToLearn)));
-    let save = a.learn(k, "Jozef", client, s, now);
-    save.map(|s| a.write(s)).is_some()
+    let login = a.login(k, "Jozef", client, s, now);
+    let learned = a.learn(k, "Jozef", client, s, now);
+    assert_eq!(matches!(login, Ok(Login::ToLearn)), learned.is_ok());
+    learned.map(|j| a.write(j.save.unwrap())).is_ok()
 }
 
 /// `name` asks from its own address and the cutter says yes.
@@ -62,7 +64,7 @@ fn a_newcomer_waits_and_joins_only_after_the_cutter_s_yes() {
     let dir = tempfile::tempdir().unwrap();
     let a = list(dir.path(), None);
     let k = key();
-    assert!(!a.may_join(Some(&k), T0) && !a.may_join(None, T0));
+    assert!(!a.may_join(Some(&k), "c", T0) && !a.may_join(None, "c", T0));
     assert_eq!(
         a.ask(&k, "", "c", T0),
         Access::Name,
@@ -74,13 +76,13 @@ fn a_newcomer_waits_and_joins_only_after_the_cutter_s_yes() {
     let waiting = a.view(T0 + 2).waiting;
     assert_eq!(waiting.len(), 1, "one question per phone");
     assert_eq!(waiting[0].name, "Jozef 2");
-    assert!(!a.may_join(Some(&k), T0 + 2));
+    assert!(!a.may_join(Some(&k), "c", T0 + 2));
     assert!(decide(&a, &waiting[0].id, true, T0 + 3));
     assert!(!decide(&a, &waiting[0].id, true, T0 + 3), "answered once");
     assert_eq!(a.ask(&k, "", "c", T0 + 4), Access::Approved);
-    assert!(a.may_join(Some(&k), T0 + 4) && !a.may_join(Some(&key()), T0 + 4));
+    assert!(a.may_join(Some(&k), "c", T0 + 4) && !a.may_join(Some(&key()), "c", T0 + 4));
     // A restart of the hub keeps it, and the file holds no key.
-    assert!(list(dir.path(), None).may_join(Some(&k), T0 + 5));
+    assert!(list(dir.path(), None).may_join(Some(&k), "c", T0 + 5));
     let file = std::fs::read_to_string(dir.path().join("phones.json")).unwrap();
     let cookie = k.set_cookie(false);
     let secret = cookie.split(['=', ';']).nth(1).unwrap();
@@ -95,10 +97,10 @@ fn the_approval_ends_after_a_year_without_a_login_and_each_login_starts_it_again
     approve(&a, &k, "Jozef", T0);
     let at = T0 + 300 * DAY;
     login(&a, &k, "Jozef", session(), at);
-    assert!(a.may_join(Some(&k), T0 + APPROVAL_S + DAY));
+    assert!(a.may_join(Some(&k), "c", T0 + APPROVAL_S + DAY));
     let a = list(dir.path(), None);
-    assert!(a.may_join(Some(&k), at + APPROVAL_S));
-    assert!(!a.may_join(Some(&k), at + APPROVAL_S + 1));
+    assert!(a.may_join(Some(&k), "c", at + APPROVAL_S));
+    assert!(!a.may_join(Some(&k), "c", at + APPROVAL_S + 1));
     assert_eq!(
         a.ask(&k, "Jozef", "c", at + APPROVAL_S + 1),
         Access::Waiting
@@ -162,7 +164,7 @@ fn a_no_can_be_taken_back() {
     assert!(decide(&a, &id, false, T0));
     assert_eq!(a.view(T0).refused[0].name, "Jozef");
     assert!(decide(&a, &id, true, T0 + 5));
-    assert!(a.view(T0 + 5).refused.is_empty() && a.may_join(Some(&k), T0 + 5));
+    assert!(a.view(T0 + 5).refused.is_empty() && a.may_join(Some(&k), "c", T0 + 5));
 }
 
 #[test]
@@ -170,7 +172,7 @@ fn a_phone_taken_off_asks_again_also_in_the_learning_days() {
     let dir = tempfile::tempdir().unwrap();
     let a = list(dir.path(), Some(T0 + DAY));
     let (k, tab1, tab2) = (key(), session(), session());
-    assert!(a.may_join(None, T0));
+    assert!(a.may_join(None, "c", T0));
     assert_eq!(a.ask(&k, "", "c", T0), Access::Approved);
     assert!(learn(&a, &k, "c", tab1, T0));
     login(&a, &k, "Jozef", tab2, T0);
@@ -180,9 +182,17 @@ fn a_phone_taken_off_asks_again_also_in_the_learning_days() {
     assert_eq!(sessions, [tab1, tab2], "every session ends");
     assert!(a.remove(&id, T0).is_none());
     // Taken off while its next offer was being answered: the caller ends that session.
-    assert_eq!(a.login(&k, "Jozef", session(), T0).unwrap_err(), TakenOff);
+    assert_eq!(
+        a.login(&k, "Jozef", "c", session(), T0).unwrap_err(),
+        TakenOff
+    );
+    // Taken off between its answer and its connection (a second tab): the same.
+    assert_eq!(
+        a.learn(&k, "Jozef", "c", session(), T0).unwrap_err(),
+        TakenOff
+    );
     let a = list(dir.path(), Some(T0 + DAY));
-    assert!(!a.may_join(Some(&k), T0));
+    assert!(!a.may_join(Some(&k), "c", T0));
     assert_eq!(a.ask(&k, "Jozef", "c", T0), Access::Waiting);
 }
 
@@ -192,13 +202,19 @@ fn the_learning_days_end_and_keep_the_phones_they_saw() {
     let a = list(dir.path(), Some(T0 + DAY));
     let (seen, new) = (key(), key());
     assert!(learn(&a, &seen, "c", session(), T0));
-    assert!(a.may_join(Some(&new), T0 + DAY - 1));
-    assert!(!a.may_join(Some(&new), T0 + DAY));
-    assert!(a.learn(&new, "X", "c", session(), T0 + DAY).is_none());
-    assert!(a.may_join(Some(&seen), T0 + DAY));
-    // A login after them ends them for good: a clock set back opens nothing.
-    login(&a, &seen, "Jozef", session(), T0 + DAY);
-    assert!(!list(dir.path(), Some(T0 + DAY)).may_join(Some(&new), T0));
+    assert!(a.may_join(Some(&new), "c", T0 + DAY - 1));
+    assert!(!a.may_join(Some(&new), "c", T0 + DAY));
+    assert!(a.learn(&new, "X", "c", session(), T0 + DAY).is_err());
+    assert!(a.may_join(Some(&seen), "c", T0 + DAY));
+    // Final only after an hour: a clock that jumped ahead and was corrected ends nothing.
+    assert!(a.end_learning(T0 + 60 * DAY).is_none());
+    assert!(a.end_learning(T0 + 1).is_none() && a.may_join(Some(&new), "c", T0 + 1));
+    assert!(a.end_learning(T0 + DAY).is_none());
+    a.write(a.end_learning(T0 + DAY + LEARNED_AFTER_S).unwrap());
+    assert!(a.end_learning(T0 + DAY + LEARNED_AFTER_S).is_none(), "once");
+    // A clock set back opens nothing; a new date in the config does.
+    assert!(!list(dir.path(), Some(T0 + DAY)).may_join(Some(&new), "c", T0));
+    assert!(list(dir.path(), Some(T0 + 9 * DAY)).may_join(Some(&new), "c", T0 + 8 * DAY));
 }
 
 #[test]
@@ -209,6 +225,9 @@ fn one_address_cannot_fill_the_list_in_the_learning_days() {
         assert!(learn(&a, &key(), "one", session(), T0));
     }
     assert!(!learn(&a, &key(), "one", session(), T0));
+    // The next one there is a question for the cutter, not a phone he cannot see.
+    assert_eq!(a.ask(&key(), "X", "one", T0), Access::Waiting);
+    assert!(!a.may_join(None, "one", T0));
     assert!(learn(&a, &key(), "two", session(), T0));
 }
 
@@ -220,12 +239,12 @@ fn a_yes_on_a_full_list_takes_the_longest_unused_place() {
     for i in 0..MAX_PHONES {
         let k = if i == 0 { first.clone() } else { key() };
         let t = T0 + i as i64;
-        assert!(a.learn(&k, "X", &format!("c{i}"), session(), t).is_some());
+        assert!(a.learn(&k, "X", &format!("c{i}"), session(), t).is_ok());
     }
     let t = T0 + DAY;
-    assert!(a.may_join(Some(&first), t));
+    assert!(a.may_join(Some(&first), "c", t));
     approve(&a, &last, "Nový", t);
-    assert!(a.may_join(Some(&last), t) && !a.may_join(Some(&first), t));
+    assert!(a.may_join(Some(&last), "c", t) && !a.may_join(Some(&first), "c", t));
     assert_eq!(a.view(t).phones.len(), MAX_PHONES);
 }
 
@@ -237,12 +256,53 @@ fn a_wrong_clock_erases_no_approval() {
     approve(&a, &k, "Jozef", T0);
     // Years ahead: not valid then, but nothing is forgotten, also not by a write.
     let ahead = T0 + 3 * APPROVAL_S;
-    assert!(a.view(ahead).phones.is_empty() && !a.may_join(Some(&k), ahead));
+    assert!(a.view(ahead).phones.is_empty() && !a.may_join(Some(&k), "c", ahead));
     approve(&a, &key(), "Iný", ahead);
-    assert!(a.may_join(Some(&k), T0 + 1));
-    // Back in 1970: the login does not make the phone old.
-    login(&a, &k, "Jozef", session(), 60);
-    assert!(list(dir.path(), None).may_join(Some(&k), T0 + APPROVAL_S));
+    assert!(a.may_join(Some(&k), "c", T0 + 1));
+    // Months back: the login does not make the phone old.
+    login(&a, &k, "Jozef", session(), T0 - 300 * DAY);
+    assert!(list(dir.path(), None).may_join(Some(&k), "c", T0 + APPROVAL_S));
+}
+
+#[test]
+fn a_login_stamped_years_ahead_comes_back_with_the_next_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = list(dir.path(), None);
+    let k = key();
+    approve(&a, &k, "Jozef", T0 + 10 * APPROVAL_S);
+    login(&a, &k, "Jozef", session(), T0);
+    assert_eq!(a.view(T0).phones[0].last_login_s, T0);
+    assert!(!a.may_join(Some(&k), "c", T0 + APPROVAL_S + 1));
+}
+
+#[test]
+fn a_second_back_forgets_neither_a_question_nor_a_no() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = list(dir.path(), None);
+    let (asked, refused) = (key(), key());
+    a.ask(&refused, "Cudzí", "10.0.0.1", T0);
+    let id = a.view(T0).waiting[0].id.clone();
+    assert!(decide(&a, &id, false, T0));
+    a.ask(&asked, "Jozef", "10.0.0.2", T0);
+    let v = a.view(T0 - 1);
+    assert_eq!((v.waiting.len(), v.refused.len()), (1, 1));
+}
+
+#[test]
+fn the_oldest_of_too_many_sessions_is_handed_back_to_be_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = list(dir.path(), None);
+    let (k, first) = (key(), session());
+    approve(&a, &k, "Jozef", T0);
+    login(&a, &k, "Jozef", first, T0);
+    let mut ended = Vec::new();
+    for _ in 0..8 {
+        let Ok(Login::Known(Joined { end, .. })) = a.login(&k, "Jozef", "c", session(), T0) else {
+            panic!("on the list");
+        };
+        ended.extend(end);
+    }
+    assert_eq!(ended, [first]);
 }
 
 #[test]
@@ -272,7 +332,7 @@ fn an_older_change_never_replaces_a_newer_file() {
     let (_, off) = a.remove(&id, T0).unwrap();
     a.write(off);
     a.write(yes);
-    assert!(!list(dir.path(), None).may_join(Some(&k), T0));
+    assert!(!list(dir.path(), None).may_join(Some(&k), "c", T0));
 }
 
 #[test]
@@ -291,7 +351,7 @@ fn a_list_that_cannot_be_read_or_set_aside_is_not_written_over() {
     let a = list(dir.path(), None);
     let k = key();
     approve(&a, &k, "Jozef", T0);
-    assert!(a.may_join(Some(&k), T0), "the change holds in memory");
+    assert!(a.may_join(Some(&k), "c", T0), "the change holds in memory");
     let kept = std::fs::read_to_string(dir.path().join("phones.json")).unwrap();
     assert_eq!(kept, "{oops");
 }
@@ -511,10 +571,14 @@ async fn an_unapproved_offer_is_refused_and_a_learned_phone_can_be_taken_off() {
 
     let dir = tempfile::tempdir().unwrap();
     let learns = list(dir.path(), Some(now_s() + DAY));
-    let hub = start_hub_with(2, None, Some(learns.clone())).await;
+    let hub = start_hub_with(4, None, Some(learns.clone())).await;
     // An answered or refused offer alone puts nobody on the list.
     let (status, _) = post(&format!("{}/api/phone/offer", hub.base), offer).await;
     assert_eq!(status, 400);
+    // Nor an answered one whose phone never connects.
+    let bare = json!({"sdp": bare_offer(), "display": "Nikto"});
+    let (status, _) = post(&format!("{}/api/phone/offer", hub.base), bare).await;
+    assert_eq!(status, 200);
     let (base, stop) = (hub.base.clone(), Arc::new(AtomicBool::new(false)));
     let end = stop.clone();
     let phone = tokio::task::spawn_blocking(move || {
@@ -528,12 +592,50 @@ async fn an_unapproved_offer_is_refused_and_a_learned_phone_can_be_taken_off() {
     assert_eq!((v.phones.len(), v.phones[0].name.as_str()), (1, "Jozef"));
     let (sessions, _save) = learns.remove(&v.phones[0].id, now_s()).unwrap();
     assert_eq!(sessions.len(), 1);
-    assert!(hub.shared.is_connected(&sessions[0]));
+    assert!(hub.shared.connected_name(&sessions[0]).is_some());
     hub.leg.close(sessions[0]).await.unwrap();
     wait_for("its session ended", 5, || {
-        !hub.shared.is_connected(&sessions[0])
+        !hub.shared.connected_name(&sessions[0]).is_some()
     })
     .await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    phone.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_phone_taken_off_while_it_joins_is_disconnected() {
+    use crate::webrtc_phone::*;
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::Duration;
+
+    let hub = start_hub(2).await;
+    let (base, stop) = (hub.base.clone(), Arc::new(AtomicBool::new(false)));
+    let id_out = Arc::new(std::sync::Mutex::new(None));
+    let opts = ClientOpts {
+        base,
+        display: "Jozef".into(),
+        run_for: Duration::from_secs(30),
+        stop: stop.clone(),
+        id_out: id_out.clone(),
+        ..Default::default()
+    };
+    let phone = tokio::task::spawn_blocking(move || run_client_with(opts));
+    let phones = || hub.shared.snapshot().phones;
+    wait_for("connected", 20, || phones().iter().any(|p| p.connected)).await;
+    let session = PhoneId::parse(id_out.lock().unwrap().as_ref().unwrap()).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let access = list(dir.path(), None);
+    let stays = joined(
+        &access,
+        &hub.leg,
+        &key(),
+        "Jozef".into(),
+        "c".into(),
+        session,
+    )
+    .await;
+    assert!(!stays, "the offer route answers 403");
+    wait_for("its session ended", 5, || phones().is_empty()).await;
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     phone.await.unwrap();
 }

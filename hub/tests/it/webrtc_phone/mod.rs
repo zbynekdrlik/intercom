@@ -149,6 +149,17 @@ pub struct ClientRun {
     pub received_in_gap: usize,
 }
 
+/// The offer of a phone that never connects.
+pub fn bare_offer() -> String {
+    let mut rtc: Rtc = RtcConfig::new()
+        .clear_codecs()
+        .enable_opus(true, false)
+        .build(Instant::now());
+    let mut api = rtc.sdp_api();
+    api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+    api.apply().unwrap().0.to_sdp_string()
+}
+
 /// A str0m phone: offer (sendrecv audio), POST it, apply the answer, then send a tone and collect
 /// what comes back for `run_for`.
 pub fn run_client(

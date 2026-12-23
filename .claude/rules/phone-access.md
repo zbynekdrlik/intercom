@@ -14,7 +14,7 @@ paths:
 - `[phone_access] learn_until` (UTC day): before it every phone whose WebRTC connection came up is put on the list (20 per address); a
   phone the cutter took off or refused is not. No table = every phone joins (strih-pp until it gets
   its own date).
-- The box's clock can be wrong at start: judge an age, never delete for it, and never move a login back.
+- The box's clock can be wrong at start: judge an age, never delete for it. `now_s` never reads before the hub's build, and the learning days end for good only after the clock said so for an hour.
 - The list is `phones.json` beside `levels_file`. Deleting it makes the whole crew ask again.
 - `[phone_access]` needs a `[[level]]`: the cutter's routes are on the loopback listener.
 - The question window never takes the focus, and its buttons wait 1 s: the next question appears

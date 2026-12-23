@@ -50,7 +50,15 @@ pub const MAX_LEARNED_PER_CLIENT: usize = 20;
 pub const MAX_REFUSED_PER_CLIENT: usize = 5;
 /// The most phones on the list; past it a yes takes the place of the longest unused one.
 pub const MAX_PHONES: usize = 500;
-/// The live sessions remembered per phone (tabs, a reconnect beside the old session).
+/// Phones that wait for room, in all and per address: strangers do not inflate the number.
+const MAX_QUEUED: usize = 20;
+const MAX_QUEUED_PER_CLIENT: usize = 5;
+/// How far back a clock may step without forgetting a question.
+const CLOCK_SLACK_S: i64 = 5;
+/// The clock must say this long that the learning days are over before that is final.
+pub const LEARNED_AFTER_S: i64 = 3600;
+/// The sessions remembered per phone (tabs, a reconnect beside the old one); the oldest over it
+/// is ended.
 const MAX_SESSIONS: usize = 8;
 /// A login of a listed phone is written to the disk at most this often.
 const LOGIN_WRITE_S: i64 = 3600;
@@ -206,6 +214,9 @@ struct Stored {
     /// Key hashes the cutter took off or refused: never approved by the learning days again.
     #[serde(default)]
     removed: Vec<String>,
+    /// The `learn_until` that is over: a clock set back does not open it again.
+    #[serde(default)]
+    learned_until_s: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -228,9 +239,11 @@ struct Inner {
     /// Counts the changes: an older [`Save`] never replaces a newer file.
     version: u64,
     waiting: Vec<Question>,
-    /// Phones that ask while there is no room: hash and when.
-    queued: Vec<(String, i64)>,
+    /// Phones that ask while there is no room.
+    queued: Vec<Question>,
     refused: Vec<Refusal>,
+    /// Since when the clock says that the learning days are over.
+    over_since: Option<i64>,
     /// When the internet's questions were opened.
     remote_asked: Vec<i64>,
     /// Phones learned per address since the start.
@@ -242,12 +255,14 @@ struct Inner {
 impl Inner {
     /// Forget what is only in memory and over (never an approval).
     fn tidy(&mut self, now: i64) {
-        let fresh = |t: i64| (0..=WAITING_S).contains(&(now - t));
+        // Two requests around a second can come in the other order.
+        let fresh = |t: i64| (-CLOCK_SLACK_S..=WAITING_S).contains(&(now - t));
         self.waiting.retain(|q| fresh(q.asked_s));
-        self.queued.retain(|(_, t)| (0..=10).contains(&(now - t)));
+        self.queued
+            .retain(|q| (-CLOCK_SLACK_S..=10).contains(&(now - q.asked_s)));
         self.remote_asked.retain(|t| fresh(*t));
         self.refused
-            .retain(|r| (1..=REFUSED_S).contains(&(r.until_s - now)));
+            .retain(|r| (1..=REFUSED_S + CLOCK_SLACK_S).contains(&(r.until_s - now)));
     }
 
     fn approved(&self, hash: &str, now: i64) -> bool {
@@ -282,11 +297,11 @@ impl Inner {
         }
     }
 
-    fn note_session(&mut self, hash: &str, session: PhoneId) {
+    /// Remember `session`; the one pushed out, for the caller to end.
+    fn note_session(&mut self, hash: &str, session: PhoneId) -> Option<PhoneId> {
         let s = self.sessions.entry(hash.to_string()).or_default();
         s.push(session);
-        let over = s.len().saturating_sub(MAX_SESSIONS);
-        s.drain(..over);
+        (s.len() > MAX_SESSIONS).then(|| s.remove(0))
     }
 
     fn save(&mut self) -> Save {
@@ -385,13 +400,39 @@ impl PhoneAccess {
         g
     }
 
-    /// The learning days, for a phone the cutter did not turn away. A login after them on the
-    /// list ends them for good: a clock set back must not open the intercom again.
-    fn learning(&self, inner: &Inner, hash: &str, now: i64) -> bool {
-        let newest = inner.stored.phones.iter().map(|p| p.last_login_s).max();
+    /// The learning days, for a phone the cutter did not turn away and while there is room: a
+    /// phone that could not be listed is a question for the cutter like any other.
+    fn learning(&self, inner: &Inner, hash: &str, client: &str, now: i64) -> bool {
+        let over = inner.stored.learned_until_s;
         self.learn_until_s
-            .is_some_and(|until| now.max(newest.unwrap_or(now)) < until)
+            .is_some_and(|until| now < until && over.is_none_or(|o| o < until))
             && !inner.stored.removed.iter().any(|h| h == hash)
+            && inner.learned.get(client).copied().unwrap_or_default() < MAX_LEARNED_PER_CLIENT
+            && inner.stored.phones.len() < MAX_PHONES
+    }
+
+    /// Make the end of the learning days final once the clock has said so for
+    /// [`LEARNED_AFTER_S`] (a clock that jumped ahead and was corrected ends nothing). Called
+    /// with the tray's poll.
+    pub fn end_learning(&self, now: i64) -> Option<Save> {
+        let until = self.learn_until_s?;
+        let mut g = self.lock(now);
+        if now < until {
+            g.over_since = None;
+            return None;
+        }
+        let since = *g.over_since.get_or_insert(now);
+        if now - since < LEARNED_AFTER_S || g.stored.learned_until_s >= Some(until) {
+            return None;
+        }
+        g.stored.learned_until_s = Some(until);
+        tracing::info!("phone access: the learning days are over");
+        Some(g.save())
+    }
+
+    fn version(&self) -> u64 {
+        let g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        g.version
     }
 
     /// Write a changed list (it syncs the disk: never on an async worker). A failure keeps the
@@ -402,7 +443,8 @@ impl PhoneAccess {
             None => Err(std::io::Error::other(
                 "the unreadable old list is in the way",
             )),
-            Some(v) if v >= save.version => return,
+            // Older than the file, or a newer change is already on its way here.
+            Some(v) if v >= save.version || self.version() > save.version => return,
             Some(_) => serde_json::to_string_pretty(&save.stored)
                 .map_err(std::io::Error::other)
                 .and_then(|text| write_atomic(&self.file, &text)),
@@ -419,7 +461,7 @@ impl PhoneAccess {
     pub fn ask(&self, key: &DeviceKey, name: &str, client: &str, now: i64) -> Access {
         let hash = key.hash();
         let mut g = self.lock(now);
-        if g.approved(&hash, now) || self.learning(&g, &hash, now) {
+        if g.approved(&hash, now) || self.learning(&g, &hash, client, now) {
             return Access::Approved;
         }
         let refused = |r: &&Refusal| r.question.client == client;
@@ -443,30 +485,32 @@ impl PhoneAccess {
             && mine < MAX_WAITING_PER_CLIENT
             && (!remote
                 || (remotes < MAX_WAITING_REMOTE && g.remote_asked.len() < MAX_REMOTE_QUESTIONS));
-        g.queued.retain(|(h, _)| *h != hash);
+        g.queued.retain(|q| q.hash != hash);
+        let queued = g.queued.iter().filter(|q| q.client == client).count();
+        let question = Question {
+            hash: hash.clone(),
+            name: name.to_string(),
+            client: client.to_string(),
+            asked_s: now,
+        };
         if room {
             tracing::info!(phone = %id_of(&hash), name, client, "phone access: the cutter is asked");
             if remote {
                 g.remote_asked.push(now);
             }
-            g.waiting.push(Question {
-                hash,
-                name: name.to_string(),
-                client: client.to_string(),
-                asked_s: now,
-            });
-        } else if g.queued.len() < MAX_PHONES {
-            g.queued.push((hash, now));
+            g.waiting.push(question);
+        } else if g.queued.len() < MAX_QUEUED && queued < MAX_QUEUED_PER_CLIENT {
+            g.queued.push(question);
         }
         Access::Waiting
     }
 
-    /// Whether an offer with this key is taken.
-    pub fn may_join(&self, key: Option<&DeviceKey>, now: i64) -> bool {
+    /// Whether an offer with this key from `client` is taken.
+    pub fn may_join(&self, key: Option<&DeviceKey>, client: &str, now: i64) -> bool {
         // A browser without a key yet is a new phone: only the learning days take it.
         let hash = key.map(DeviceKey::hash).unwrap_or_default();
         let g = self.lock(now);
-        g.approved(&hash, now) || self.learning(&g, &hash, now)
+        g.approved(&hash, now) || self.learning(&g, &hash, client, now)
     }
 
     /// A phone's offer was answered: its year starts again. `Err` = the cutter took it off
@@ -476,34 +520,38 @@ impl PhoneAccess {
         &self,
         key: &DeviceKey,
         name: &str,
+        client: &str,
         session: PhoneId,
         now: i64,
     ) -> Result<Login, TakenOff> {
         let hash = key.hash();
         let mut g = self.lock(now);
         if !g.approved(&hash, now) {
-            return if self.learning(&g, &hash, now) {
+            return if self.learning(&g, &hash, client, now) {
                 Ok(Login::ToLearn)
             } else {
                 Err(TakenOff)
             };
         }
-        g.note_session(&hash, session);
+        let end = g.note_session(&hash, session);
         let changed = g
             .stored
             .phones
             .iter_mut()
             .filter(|p| p.key_sha256 == hash)
             .any(|p| {
-                let due = now - p.last_login_s >= LOGIN_WRITE_S;
-                p.last_login_s = p.last_login_s.max(now);
+                let due = (now - p.last_login_s).abs() >= LOGIN_WRITE_S;
+                // Never back, unless it lies so far ahead that the clock was wrong then.
+                let ahead = p.last_login_s - now > APPROVAL_S;
+                p.last_login_s = if ahead { now } else { p.last_login_s.max(now) };
                 p.rename(name) || due
             });
-        Ok(Login::Known(changed.then(|| g.save())))
+        let save = changed.then(|| g.save());
+        Ok(Login::Known(Joined { save, end }))
     }
 
-    /// The learning days: a connected phone goes on the list. `None` = not any more (taken off,
-    /// the days are over), or its address or the list is full.
+    /// The learning days: a connected phone goes on the list. `Err` = not any more (the cutter
+    /// took it off, the days are over, no room): the caller ends `session`.
     pub fn learn(
         &self,
         key: &DeviceKey,
@@ -511,26 +559,23 @@ impl PhoneAccess {
         client: &str,
         session: PhoneId,
         now: i64,
-    ) -> Option<Save> {
+    ) -> Result<Joined, TakenOff> {
         let hash = key.hash();
         let mut g = self.lock(now);
         if g.approved(&hash, now) {
-            g.note_session(&hash, session);
-            return None;
+            let end = g.note_session(&hash, session);
+            return Ok(Joined { save: None, end });
         }
-        let learned = g.learned.get(client).copied().unwrap_or_default();
-        if !self.learning(&g, &hash, now)
-            || learned >= MAX_LEARNED_PER_CLIENT
-            || g.stored.phones.len() >= MAX_PHONES
-        {
-            tracing::warn!(phone = %id_of(&hash), name, client, learned, "phone access: a phone not learned");
-            return None;
+        if !self.learning(&g, &hash, client, now) {
+            tracing::warn!(phone = %id_of(&hash), name, client, "phone access: a phone not learned");
+            return Err(TakenOff);
         }
         tracing::info!(phone = %id_of(&hash), name, client, "phone access: a phone learned");
-        g.learned.insert(client.to_string(), learned + 1);
+        *g.learned.entry(client.to_string()).or_default() += 1;
         g.approve(hash.clone(), name.to_string(), now);
-        g.note_session(&hash, session);
-        Some(g.save())
+        let end = g.note_session(&hash, session);
+        let save = Some(g.save());
+        Ok(Joined { save, end })
     }
 
     /// The phone of `session` has a new name.
@@ -615,22 +660,33 @@ impl PhoneAccess {
     }
 }
 
+/// What is left to do after a phone on the list joined.
+#[derive(Debug)]
+pub struct Joined {
+    /// The change to write, when there is one.
+    pub save: Option<Save>,
+    /// An old session of the same phone to end.
+    pub end: Option<PhoneId>,
+}
+
 /// [`PhoneAccess::login`] of a phone that may stay.
 #[derive(Debug)]
 pub enum Login {
-    /// On the list; the change to write, when there is one.
-    Known(Option<Save>),
+    /// On the list.
+    Known(Joined),
     /// A learning day: [`PhoneAccess::learn`] it once it is connected.
     ToLearn,
 }
 
-/// The cutter took the phone off while it was joining.
+/// The phone may not stay: the cutter took it off while it was joining, or the learning days ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct TakenOff;
 
-/// Now, unix seconds.
+/// Now, unix seconds; never before this hub was built (a box that starts without a clock).
 pub fn now_s() -> i64 {
+    let built: i64 = env!("HUB_BUILT_S").parse().unwrap_or_default();
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
+        .max(built)
 }

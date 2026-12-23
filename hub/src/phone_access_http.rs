@@ -24,7 +24,7 @@ use axum::{
 use serde::Deserialize;
 
 use crate::phone_access::{
-    now_s, Access, AccessView, DeviceKey, Login, PhoneAccess, Save, TakenOff,
+    now_s, Access, AccessView, DeviceKey, Joined, Login, PhoneAccess, Save, TakenOff,
 };
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{clean_display, parse_raw_display, PhoneId};
@@ -69,35 +69,52 @@ pub async fn joined(
     client: String,
     session: PhoneId,
 ) -> bool {
-    match access.login(key, &name, session, now_s()) {
-        Ok(Login::Known(save)) => {
-            if let Some(save) = save {
-                tokio::spawn(write(access.clone(), save));
-            }
+    match access.login(key, &name, &client, session, now_s()) {
+        Ok(Login::Known(done)) => {
+            tokio::spawn(settle(access.clone(), leg.clone(), done));
             true
         }
         Ok(Login::ToLearn) => {
             let (access, leg, key) = (access.clone(), leg.clone(), key.clone());
             tokio::spawn(async move {
                 let until = tokio::time::Instant::now() + LEARN_WAIT;
-                while !leg.shared.is_connected(&session) {
+                // The name of now: it can be typed while the phone connects.
+                let name = loop {
+                    if let Some(name) = leg.shared.connected_name(&session) {
+                        break name;
+                    }
                     if tokio::time::Instant::now() >= until {
-                        return;
+                        return end(&leg, session).await;
                     }
                     tokio::time::sleep(LEARN_POLL).await;
-                }
-                if let Some(save) = access.learn(&key, &name, &client, session, now_s()) {
-                    write(access, save).await;
+                };
+                match access.learn(&key, &name, &client, session, now_s()) {
+                    Ok(done) => settle(access, leg, done).await,
+                    Err(TakenOff) => end(&leg, session).await,
                 }
             });
             true
         }
         Err(TakenOff) => {
-            if let Err(e) = leg.close(session).await {
-                tracing::warn!(error = %e, "phone access: the session of a phone taken off");
-            }
+            end(leg, session).await;
             false
         }
+    }
+}
+
+/// End `session`; a phone without an approval must not stay connected.
+async fn end(leg: &WebrtcHandle, session: PhoneId) {
+    if let Err(e) = leg.close(session).await {
+        tracing::warn!(error = %e, "phone access: a session was not ended");
+    }
+}
+
+async fn settle(access: PhoneAccess, leg: WebrtcHandle, done: Joined) {
+    if let Some(session) = done.end {
+        end(&leg, session).await;
+    }
+    if let Some(save) = done.save {
+        write(access, save).await;
     }
 }
 
@@ -126,7 +143,7 @@ pub async fn ask(
     let Some(key) = key else {
         return match DeviceKey::random() {
             Ok(k) => {
-                let state = if access.may_join(None, now_s()) {
+                let state = if access.may_join(None, &client, now_s()) {
                     Access::Approved
                 } else {
                     Access::New
@@ -181,6 +198,9 @@ async fn list(State(c): State<Control>) -> Response {
 
 /// Only the open questions: what the tray reads every 2 s.
 async fn waiting(State(c): State<Control>) -> Response {
+    if let Some(save) = c.access.end_learning(now_s()) {
+        write(c.access.clone(), save).await;
+    }
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(c.access.view(now_s()).waiting),
@@ -212,9 +232,7 @@ async fn remove(State(c): State<Control>, Path(id): Path<String>) -> StatusCode 
     };
     if let Some(leg) = &c.leg {
         for session in sessions {
-            if let Err(e) = leg.close(session).await {
-                tracing::warn!(error = %e, "phone access: the session of a phone taken off");
-            }
+            end(leg, session).await;
         }
     }
     write(c.access, save).await;
