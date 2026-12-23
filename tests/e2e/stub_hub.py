@@ -170,6 +170,12 @@ def make_handler(version):
             except OSError:
                 self.close_connection = True  # the page left or replaced the picture
 
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            if self.path == "/api/phone/access":  # intercom#115: this stub lets every phone in
+                return self._send(200, "application/json", b'{"state": "approved"}')
+            return self._send(404, "text/plain", b"not found")
+
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/__health":

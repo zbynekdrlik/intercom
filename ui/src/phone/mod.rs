@@ -54,9 +54,10 @@ use crate::js;
 use crate::net;
 use crate::phone_away::{Away, Trigger};
 use crate::phone_logic::{
-    countdown_text, media_check, offer_body_with_away, parse_offer_answer, reconnect_delay_ms,
-    relay_forced, usable_ice_servers, Conn, MediaCheck, MediaSeen, ANSWER_TIMEOUT_MS,
-    CONNECT_TIMEOUT_MS, ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS,
+    countdown_text, display_body, media_check, offer_body_with_away, parse_access,
+    parse_offer_answer, reconnect_delay_ms, relay_forced, usable_ice_servers, Access, Conn,
+    MediaCheck, MediaSeen, ACCESS_POLL_MS, ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS,
+    ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS, NAME_FIRST, REFUSED_HINT,
 };
 
 /// One session's PeerConnection and the handlers it holds (removed at teardown, so a closed
@@ -225,11 +226,49 @@ impl Phone {
         // The TURN servers first (issue 1453), bounded; any failure starts anyway.
         let me = self.clone();
         spawn_local(async move {
-            let ice = fetch_ice_servers().await;
-            if my == me.gen() {
-                me.start_native(my, ice).await;
+            // The cutter's approval beside it (intercom#115), so a phone on his list loses no time.
+            let (ice, access) = futures::future::join(fetch_ice_servers(), ask_access()).await;
+            if my != me.gen() {
+                return;
+            }
+            match access {
+                // No answer: the offer meets the same hub and says what is wrong.
+                None | Some(Access::Approved) => me.start_native(my, ice).await,
+                Some(other) => me.wait_for_the_cutter(my, other).await,
             }
         });
+    }
+
+    /// Show what the phone waits for and ask until the cutter answered: after his yes the session
+    /// starts by itself, after his no the page stops asking until it is opened again.
+    async fn wait_for_the_cutter(self: &Rc<Self>, my: u32, mut access: Access) {
+        let watchdog = self.s.borrow_mut().watchdog_timer.take();
+        if let Some(t) = watchdog {
+            t.clear();
+        }
+        if access == Access::Name && !self.ui.name_sheet_open.get_untracked() {
+            self.open_name_sheet();
+        }
+        loop {
+            match access {
+                Access::Approved => return self.start_session(),
+                Access::Denied => {
+                    self.s.borrow_mut().session_live = false;
+                    return self.set_conn(Conn::Refused, REFUSED_HINT);
+                }
+                Access::Waiting => self.set_conn(Conn::Waiting, ""),
+                Access::Name => self.set_conn(Conn::Waiting, NAME_FIRST),
+            }
+            js::sleep(ACCESS_POLL_MS).await;
+            if my != self.gen() {
+                return;
+            }
+            let answer = ask_access().await;
+            if my != self.gen() {
+                return;
+            }
+            access = answer.unwrap_or(access);
+        }
     }
 
     /// The native session: the hub itself is the WebRTC endpoint (intercom#42).
@@ -649,6 +688,35 @@ async fn fetch_ice_servers() -> Option<JsValue> {
     let servers = usable_ice_servers(&body)?;
     let json = serde_json::to_string(&servers).ok()?;
     js_sys::JSON::parse(&json).ok()
+}
+
+/// Whether the hub lets this phone join, bounded by ICE_FETCH_TIMEOUT_MS; `None` = no answer.
+async fn ask_access() -> Option<Access> {
+    let ctl = AbortController::new().ok();
+    let timer = ctl.as_ref().and_then(|c| {
+        let c = c.clone();
+        set_timeout_with_handle(
+            move || c.abort(),
+            Duration::from_millis(ICE_FETCH_TIMEOUT_MS),
+        )
+        .ok()
+    });
+    let body = display_body(&js::load(crate::phone_logic::NAME_KEY));
+    let answer = net::fetch_plain(
+        "/api/phone/access",
+        &[
+            ("method", JsValue::from_str("POST")),
+            ("cache", JsValue::from_str("no-store")),
+            ("headers", net::json_headers()),
+            ("body", JsValue::from_str(&body)),
+        ],
+        ctl.as_ref(),
+    )
+    .await;
+    if let Some(t) = timer {
+        t.clear();
+    }
+    parse_access(&answer.ok().filter(|a| a.ok)?.text)
 }
 
 /// POST the offer, bounded by ANSWER_TIMEOUT_MS; `Ok(body)` only for a 2xx.

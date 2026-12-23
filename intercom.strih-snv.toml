@@ -14,6 +14,11 @@ machine = "strih-snv"
 udp_bind = "0.0.0.0:6992"
 turn = "cloudflare"
 
+# intercom#115 (owner 23.12.2026): the cutter approves a new cameraman. Until this day (UTC) every
+# phone that connects is approved by itself: the event of 27.12.2026 puts the crew on the list.
+[phone_access]
+learn_until = "2026-12-28"
+
 [video]
 ndi_source_name = "STRIH-SNV (interkom)"
 fps = 10

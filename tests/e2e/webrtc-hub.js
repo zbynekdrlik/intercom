@@ -17,10 +17,10 @@ const TEMPLATE = path.resolve(__dirname, "webrtc.toml");
 
 /**
  * A hub on its own ports and scratch dir. `webrtcExtra` is appended to the `[webrtc]` table,
- * `args` (a list, or a function of the run dir) replace the default TURN arguments (no key file =
+ * `hubExtra` to `[hub]`, `extraToml` to the file (`@RUN_DIR@` = the scratch dir), `args` (a list, or a function of the run dir) replace the default TURN arguments (no key file =
  * TURN off).
  */
-function hubAt({ httpPort, vbanPort, udpPort, name, webrtcExtra = "", args = null }) {
+function hubAt({ httpPort, vbanPort, udpPort, name, webrtcExtra = "", args = null, hubExtra = "", extraToml = "" }) {
   const runDir = path.join(os.tmpdir(), `intercom-${name}-e2e-${httpPort}`);
   const baseUrl = `http://127.0.0.1:${httpPort}`;
 
@@ -34,7 +34,8 @@ function hubAt({ httpPort, vbanPort, udpPort, name, webrtcExtra = "", args = nul
       .replaceAll("@VBAN_PORT@", String(vbanPort))
       .replaceAll("@UDP_PORT@", String(udpPort));
     if (webrtcExtra) text = text.replace("[webrtc]\n", `[webrtc]\n${webrtcExtra}\n`);
-    fs.writeFileSync(config, text);
+    if (hubExtra) text = text.replace("[hub]\n", `[hub]\n${hubExtra.replaceAll("@RUN_DIR@", runDir)}\n`);
+    fs.writeFileSync(config, text + extraToml);
     return config;
   }
 

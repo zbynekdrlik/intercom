@@ -20,6 +20,7 @@ use std::time::Duration;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use crate::access::{PhoneList, PhonesPanel};
 use crate::logic::{
     camera_of, js_num, level_path, meter_view, mic_is_live, mic_state_text, mute_path, mute_text,
     parse_levels, parse_pip, parse_put_answer, pip_body, pip_label, pip_state_text, put_body,
@@ -645,7 +646,12 @@ pub fn PipToggle(mixer: Mixer) -> impl IntoView {
 pub fn LevelsPage(version: String) -> impl IntoView {
     let mixer = Mixer::new();
     mixer.start();
-    view! { <LevelsBoard mixer=mixer version=version /> }
+    let phones = PhoneList::new();
+    phones.start();
+    view! {
+        <LevelsBoard mixer=mixer version=version />
+        <PhonesPanel list=phones />
+    }
 }
 
 /// The page's markup over a [`Mixer`] (the tests drive one without a hub).

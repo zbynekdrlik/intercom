@@ -55,6 +55,13 @@ pub async fn post_json(url: &str, body: &str) -> Result<Answer, ()> {
     send_json("POST", url, body).await
 }
 
+/// `DELETE` without a body.
+pub async fn delete(url: &str) -> Result<Answer, ()> {
+    let init = RequestInit::new();
+    init.set_method("DELETE");
+    send(url, &init).await
+}
+
 async fn send_json(method: &str, url: &str, body: &str) -> Result<Answer, ()> {
     let init = RequestInit::new();
     init.set_method(method);

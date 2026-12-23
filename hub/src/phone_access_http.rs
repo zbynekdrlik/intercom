@@ -6,7 +6,7 @@
 //! hub without `[phone_access]` answers `approved`.
 //!
 //! Loopback control listener (its Host / Origin guard included): `GET /api/access` ->
-//! [`crate::phone_access::AccessView`], `POST /api/access/{id} {"approve": <bool>}` and
+//! [`crate::phone_access::AccessView`], `GET /api/access/waiting` -> its `waiting`, `POST /api/access/{id} {"approve": <bool>}` and
 //! `DELETE /api/access/{id}` -> 204, or 404 for a phone that is not there any more. Taking a phone
 //! off ends its session. A hub without the table answers `GET` with `null` (the level page and the
 //! tray ask every hub).
@@ -110,16 +110,17 @@ struct Control {
 
 /// The one route of a hub that lets every phone in.
 pub fn no_access_router<S: Clone + Send + Sync + 'static>() -> Router<S> {
-    Router::new().route(
-        "/api/access",
-        get(|| async { Json(serde_json::Value::Null) }),
-    )
+    let none = |v: serde_json::Value| get(move || async move { Json(v) });
+    Router::new()
+        .route("/api/access", none(serde_json::Value::Null))
+        .route("/api/access/waiting", none(serde_json::json!([])))
 }
 
 /// The cutter's routes for the control listener.
 pub fn control_access_router<S>(access: PhoneAccess, leg: Option<WebrtcHandle>) -> Router<S> {
     Router::new()
         .route("/api/access", get(list))
+        .route("/api/access/waiting", get(waiting))
         .route("/api/access/:id", post(decide).delete(remove))
         .with_state(Control { access, leg })
 }
@@ -128,6 +129,15 @@ async fn list(State(c): State<Control>) -> Response {
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json::<AccessView>(c.access.view(now_s())),
+    )
+        .into_response()
+}
+
+/// Only the open questions: what the tray reads every 2 s.
+async fn waiting(State(c): State<Control>) -> Response {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(c.access.view(now_s()).waiting),
     )
         .into_response()
 }

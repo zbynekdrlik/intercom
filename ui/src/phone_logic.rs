@@ -72,6 +72,10 @@ pub enum Conn {
     Connecting,
     Connected,
     Reconnecting,
+    /// The hub asks the cutter whether this phone may join (intercom#115).
+    Waiting,
+    /// The cutter said no.
+    Refused,
 }
 
 impl Conn {
@@ -80,6 +84,8 @@ impl Conn {
             Conn::Connecting => "connecting",
             Conn::Connected => "connected",
             Conn::Reconnecting => "reconnecting",
+            Conn::Waiting => "waiting",
+            Conn::Refused => "refused",
         }
     }
 
@@ -89,7 +95,38 @@ impl Conn {
             Conn::Connecting => "Pripájam…",
             Conn::Connected => "Pripojené",
             Conn::Reconnecting => "Odpojené – skúšam znova",
+            Conn::Waiting => "Čaká na schválenie strihačom",
+            Conn::Refused => "Strihač ťa nepustil",
         }
+    }
+}
+
+/// The hub's answer to "may this phone join" (`POST /api/phone/access`, intercom#115).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Approved,
+    Waiting,
+    Denied,
+    /// The cutter is asked only about a phone with a name.
+    Name,
+}
+
+/// How often a waiting page asks again.
+pub const ACCESS_POLL_MS: u64 = 2_000;
+/// The bar's detail while the phone has no name to show the cutter.
+pub const NAME_FIRST: &str = "najprv napíš svoje meno";
+/// The bar's detail after a no.
+pub const REFUSED_HINT: &str = "o 10 minút otvor stránku znova";
+
+/// The answer's `state`; `None` for anything else.
+pub fn parse_access(body: &str) -> Option<Access> {
+    let v: serde_json::Value = serde_json::from_str(body).ok()?;
+    match v.get("state")?.as_str()? {
+        "approved" => Some(Access::Approved),
+        "waiting" => Some(Access::Waiting),
+        "denied" => Some(Access::Denied),
+        "name" => Some(Access::Name),
+        _ => None,
     }
 }
 

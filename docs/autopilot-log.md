@@ -15,3 +15,4 @@ One line per ticket: issue, commits, tests, decisions, PR.
 - #36 (a phone locked for good) — the page tells the hub when it is hidden, `page_hidden_ms` on the end line, `phone_report.py` counts it as phone side; without it every such end stayed `unknown` whatever event was read.
 - #36 + #111, independent review after the release — the hidden rule only for a loss within 60 s of hiding, the page message with a counter and retries (also in an ICE gap), `POST /api/page-trap` keeps the trap in the hub log.
 - #108 (dcontroller renames foh-card-snv / band-snv at SNV, 22.12.2026) — converter `DLINK` + `intercom.strih-snv.toml` + the tests that pin the names; counts only when the hub has no saved Dante state.
+- #115 (the cutter approves a new cameraman) — `phone_access` in the hub (cookie key, `phones.json`), the question window in the tray, the list on the level page; strih-snv learns the crew until 28.12.2026.

@@ -247,6 +247,88 @@ pub fn record_use_now(addr: SocketAddr, control: &str, ts_ms: i64) {
     }
 }
 
+/// One newcomer waiting for the cutter (intercom#115).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Newcomer {
+    pub id: String,
+    pub name: String,
+}
+
+/// One request to the control listener (HTTP/1.0, a loopback Host): the status and the body.
+fn request(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    body: &str,
+    timeout: Duration,
+) -> Result<(String, String), String> {
+    let fail = |e: std::io::Error| format!("{addr}: {e}");
+    let mut s = TcpStream::connect_timeout(&addr, timeout).map_err(fail)?;
+    s.set_read_timeout(Some(timeout)).map_err(fail)?;
+    s.set_write_timeout(Some(timeout)).map_err(fail)?;
+    let req = format!(
+        "{method} {path} HTTP/1.0\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    s.write_all(req.as_bytes()).map_err(fail)?;
+    let mut raw = Vec::new();
+    s.take(MAX_ANSWER).read_to_end(&mut raw).map_err(fail)?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| "no HTTP answer".to_string())?;
+    let code = head.split_whitespace().nth(1).unwrap_or("?");
+    Ok((code.to_string(), body.to_string()))
+}
+
+/// The newcomers that wait (`GET /api/access/waiting`), the oldest first; none on a hub that lets
+/// every phone in.
+pub fn fetch_newcomers(addr: SocketAddr, timeout: Duration) -> Result<Vec<Newcomer>, String> {
+    let (code, body) = request(addr, "GET", "/api/access/waiting", "", timeout)?;
+    if code != "200" {
+        return Err(format!("HTTP {code}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(body.trim()).map_err(|e| format!("not JSON: {e}"))?;
+    let text = |w: &serde_json::Value, k: &str| w.get(k)?.as_str().map(str::to_string);
+    Ok(v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            Some(Newcomer {
+                id: text(w, "id")?,
+                name: text(w, "name")?,
+            })
+        })
+        .collect())
+}
+
+/// Send the cutter's answer; a newcomer who is not waiting any more (404) is answered too.
+pub fn post_answer(addr: SocketAddr, id: &str, yes: bool, timeout: Duration) -> Result<(), String> {
+    let body = format!("{{\"approve\":{yes}}}");
+    let (code, _) = request(addr, "POST", &format!("/api/access/{id}"), &body, timeout)?;
+    match code.as_str() {
+        "204" | "404" => Ok(()),
+        c => Err(format!("HTTP {c}")),
+    }
+}
+
+/// Which newcomer the question window shows: the one it already shows while they wait (a question
+/// must not change under the cutter's mouse), else the oldest; never one just answered, which the
+/// hub may still list for one read.
+pub fn question_for<'a>(
+    waiting: &'a [Newcomer],
+    shown: Option<&str>,
+    answered: &[String],
+) -> Option<&'a Newcomer> {
+    let open = |n: &&Newcomer| !answered.contains(&n.id);
+    waiting
+        .iter()
+        .filter(open)
+        .find(|n| Some(n.id.as_str()) == shown)
+        .or_else(|| waiting.iter().find(open))
+}
+
 /// The version from a raw HTTP answer: status 200 and a JSON body `{"version": "..."}`.
 pub fn parse_version_answer(raw: &[u8]) -> Result<String, String> {
     let text = String::from_utf8_lossy(raw);

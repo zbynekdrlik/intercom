@@ -77,6 +77,9 @@ button { font: inherit; color: inherit; }
 }
 .conn[data-state="connected"] { background: var(--good-bg); color: var(--good); }
 .conn[data-state="reconnecting"] { background: var(--bad-bg); color: var(--bad); }
+.conn[data-state="waiting"] { background: transparent; color: var(--warn); }
+.conn[data-state="refused"] { background: var(--bad-bg); color: var(--bad); }
+.conn[data-state="waiting"] .conn-dot,
 .conn[data-state="connecting"] .conn-dot,
 .conn[data-state="reconnecting"] .conn-dot { animation: pulse 1s ease-in-out infinite; }
 

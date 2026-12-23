@@ -280,6 +280,10 @@ async fn the_cutter_s_answers_reach_the_phone() {
     assert_eq!((state, same), (json!("waiting"), cookie.clone()));
     let v = view().await;
     assert_eq!(v["waiting"][0]["name"], "Jozef <b>");
+    let r = reqwest::get(format!("{cutter}/api/access/waiting"))
+        .await
+        .unwrap();
+    assert_eq!(r.json::<Value>().await.unwrap(), v["waiting"]);
     let url = format!(
         "{cutter}/api/access/{}",
         v["waiting"][0]["id"].as_str().unwrap()

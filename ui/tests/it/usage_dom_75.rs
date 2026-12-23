@@ -5,6 +5,7 @@
 //! `data-role` fails here. The recording itself against the real hub is
 //! `tests/e2e/ui-usage.spec.js`.
 
+use intercom_ui::access::{AccessBody, Phone, PhoneList, PhonesPanel, Waiting};
 use intercom_ui::levels::{LevelsBoard, Mixer, StripHandle};
 use intercom_ui::logic::{CameraMic, Level, Pip};
 use intercom_ui::phone::{Act, PhoneRefs, PhoneUi, PhoneView};
@@ -126,6 +127,45 @@ async fn every_control_of_the_level_page_has_a_name() {
         control_of(&one(&root, "[data-name=cam3] [data-role=label]")),
         None
     );
+}
+
+#[wasm_bindgen_test]
+async fn every_control_of_the_cutter_s_phone_list_has_a_name() {
+    let root = container();
+    let list = PhoneList::new();
+    let _mounted =
+        leptos::mount::mount_to(root.clone(), move || view! { <PhonesPanel list=list /> });
+    settle().await;
+    assert_eq!(
+        root.query_selector("button").unwrap(),
+        None,
+        "hidden without a list"
+    );
+    list.body.set(Some(AccessBody {
+        waiting: vec![Waiting {
+            id: "a1".into(),
+            name: "Jozef".into(),
+        }],
+        phones: vec![Phone {
+            id: "b2".into(),
+            name: "Peter".into(),
+            last_login_s: 1_798_020_000,
+        }],
+    }));
+    settle().await;
+    assert_eq!(names(&root), ["phone-yes", "phone-no", "phone-remove"]);
+    let approved = one(&root, "[data-role=phone-approved]")
+        .text_content()
+        .unwrap();
+    assert!(
+        approved.contains("Peter") && approved.contains("naposledy 23. 12. 2026"),
+        "{approved}"
+    );
+    // One click only asks.
+    let remove: HtmlElement = one(&root, "[data-role=phone-remove]").unchecked_into();
+    remove.click();
+    settle().await;
+    assert_eq!(remove.text_content().unwrap(), "Naozaj odobrať?");
 }
 
 #[wasm_bindgen_test]
