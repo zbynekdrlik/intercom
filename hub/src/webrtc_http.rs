@@ -36,7 +36,7 @@ use axum::{
 };
 
 use crate::phone_access::{now_s, DeviceKey, PhoneAccess};
-use crate::phone_access_http::{key_and_secure, off_workers, with_key};
+use crate::phone_access_http::{joined, key_and_secure, with_key, write};
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{
     client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body,
@@ -238,8 +238,9 @@ async fn offer(
             let Some(key) = key.or_else(|| DeviceKey::random().ok()) else {
                 return answer;
             };
-            let phone = key.clone();
-            off_workers(move || access.login(&phone, &display, a.id, now_s())).await;
+            if !joined(&access, &leg, &key, display, client, a.id).await {
+                return refused(SignalError::NotApproved);
+            }
             with_key(answer, &key, secure)
         }
         Err(e) => {
@@ -272,8 +273,16 @@ async fn display(
         Ok(n) => n,
         Err(e) => return refused(e),
     };
-    match leg.set_display(id, name).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+    match leg.set_display(id, name.clone()).await {
+        Ok(()) => {
+            // The cutter's list shows the name the phone has now.
+            if let Some(access) = api.access {
+                if let Some(save) = access.rename(id, &name, now_s()) {
+                    tokio::spawn(write(access, save));
+                }
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(e) => refused(e),
     }
 }

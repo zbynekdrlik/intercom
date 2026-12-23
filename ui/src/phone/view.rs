@@ -409,7 +409,7 @@ pub fn PhoneView(ui: PhoneUi, refs: PhoneRefs, act: Act) -> impl IntoView {
             </div>
         </div>
 
-        // The name, asked once and remembered on this phone. The connection never waits for it.
+        // The name, asked once and remembered on this phone. Only a phone the cutter must approve waits for it.
         <div class="sheet" data-role="name-sheet" hidden=move || !ui.name_sheet_open.get()>
             <form
                 class="sheet-card"

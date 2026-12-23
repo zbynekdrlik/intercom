@@ -109,14 +109,23 @@ pub enum Access {
     Denied,
     /// The cutter is asked only about a phone with a name.
     Name,
+    /// The hub just gave this browser its key; the next question carries it.
+    New,
 }
+
+/// The bar's detail when the browser never sends the key back.
+pub const NO_COOKIES: &str = "prehliadač blokuje cookies, povoľ ich";
+/// After this many answers in a row to a phone without a key.
+pub const NO_COOKIES_AFTER: u32 = 3;
+/// The bar's detail while the hub does not answer a waiting phone.
+pub const HUB_SILENT: &str = "hub neodpovedá, skúšam znova";
 
 /// How often a waiting page asks again.
 pub const ACCESS_POLL_MS: u64 = 2_000;
 /// The bar's detail while the phone has no name to show the cutter.
 pub const NAME_FIRST: &str = "najprv napíš svoje meno";
 /// The bar's detail after a no.
-pub const REFUSED_HINT: &str = "o 10 minút otvor stránku znova";
+pub const REFUSED_HINT: &str = "ak je to omyl, ozvi sa mu a otvor stránku znova";
 
 /// The answer's `state`; `None` for anything else.
 pub fn parse_access(body: &str) -> Option<Access> {
@@ -126,6 +135,7 @@ pub fn parse_access(body: &str) -> Option<Access> {
         "waiting" => Some(Access::Waiting),
         "denied" => Some(Access::Denied),
         "name" => Some(Access::Name),
+        "new" => Some(Access::New),
         _ => None,
     }
 }

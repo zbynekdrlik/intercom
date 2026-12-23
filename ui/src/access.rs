@@ -34,6 +34,10 @@ pub struct Phone {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct AccessBody {
     pub waiting: Vec<Waiting>,
+    /// How many more ask while there is no room.
+    pub more: usize,
+    /// Refused in the last minutes: a yes takes the no back.
+    pub refused: Vec<Waiting>,
     pub phones: Vec<Phone>,
 }
 
@@ -118,6 +122,8 @@ fn day(unix_s: i64) -> String {
 #[component]
 pub fn PhonesPanel(list: PhoneList) -> impl IntoView {
     let waiting = move || list.body.get().map(|b| b.waiting).unwrap_or_default();
+    let refused = move || list.body.get().map(|b| b.refused).unwrap_or_default();
+    let more = move || list.body.with(|b| b.as_ref().map_or(0, |b| b.more));
     let phones = move || list.body.get().map(|b| b.phones).unwrap_or_default();
     view! {
         <Show when=move || list.body.with(Option::is_some)>
@@ -144,6 +150,27 @@ pub fn PhonesPanel(list: PhoneList) -> impl IntoView {
                                         on:click=move |_| list.answer(no.clone(), false)
                                     >
                                         "Nepustiť"
+                                    </button>
+                                </li>
+                            }
+                        }
+                    </For>
+                    <Show when=move || { more() > 0 }>
+                        <li data-role="phones-more">{move || format!("Ďalší čakajú: {}", more())}</li>
+                    </Show>
+                    <For each=refused key=|w| (w.id.clone(), w.name.clone()) let:w>
+                        {
+                            let yes = w.id.clone();
+                            view! {
+                                <li data-role="phone-refused">
+                                    <span class="phone-name">{w.name}</span>
+                                    <span class="phone-day">"nepustený"</span>
+                                    <button
+                                        type="button"
+                                        data-role="phone-yes-after-no"
+                                        on:click=move |_| list.answer(yes.clone(), true)
+                                    >
+                                        "Predsa pustiť"
                                     </button>
                                 </li>
                             }

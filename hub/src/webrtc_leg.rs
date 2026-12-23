@@ -270,6 +270,13 @@ impl WebrtcShared {
             .store(ms_to_us(intervals.max_ms()), Ordering::Relaxed);
     }
 
+    /// Whether the phone `id` has ICE and DTLS up (as of the last publish).
+    pub fn is_connected(&self, id: &PhoneId) -> bool {
+        let short = id.short();
+        let phones = self.phones.lock().unwrap_or_else(|p| p.into_inner());
+        phones.iter().any(|p| p.connected && p.id == short)
+    }
+
     /// Publish the phones (the network task; `/api/status` tests seed it the same way).
     pub fn publish_phones(&self, phones: Vec<PhoneFacet>) {
         *self.phones.lock().unwrap_or_else(|e| e.into_inner()) = phones;

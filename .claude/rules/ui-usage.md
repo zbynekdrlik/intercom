@@ -39,7 +39,7 @@ summary. Pattern: songplayer issue 256. Design: issue 75 comments 7624798507 + 7
   checks) or the `intercom_no_usage` localStorage key. The usage E2E opts back in with an init
   script making `navigator.webdriver` read `false` (`asAPerson`); every other spec records nothing.
 - **The tray** (`tray/src/lib.rs` `post_usage` / `record_use`, `linux.rs`): each menu item posts
-  page `tray`, control `open` / `copy-url` / `exit` to the control listener from a short-lived
+  page `tray`, control `open` / `copy-url` / `exit` (the question window: `access-yes` / `access-no`) to the control listener from a short-lived
   thread (Exit inline, `USAGE_TIMEOUT` 300 ms). The window's page records itself.
 - **Routes (`hub/src/ui_usage_http.rs`).** `POST /api/ui-usage` on BOTH listeners: `:8790` takes
   only page `phone`, `:8791` only `levels` / `tray` (and keeps its loopback Host / Origin guard).

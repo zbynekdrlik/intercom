@@ -11,7 +11,9 @@ use std::rc::Rc;
 use gtk::prelude::*;
 
 use intercom_tray::mix_window::bottom_right;
-use intercom_tray::{post_answer, question_for, Newcomer, POLL_TIMEOUT};
+use intercom_tray::{
+    post_answer, question_for, record_use, Newcomer, POLL_TIMEOUT, USAGE_NO, USAGE_YES,
+};
 
 use crate::linux_mix::monitors;
 
@@ -82,13 +84,14 @@ impl Question {
         });
 
         let state = Rc::new(RefCell::new(State::default()));
-        for (button, answer) in [(&yes, true), (&no, false)] {
+        for (button, answer, control) in [(&yes, true, USAGE_YES), (&no, false, USAGE_NO)] {
             let (state, window) = (Rc::clone(&state), window.clone());
             button.connect_clicked(move |_| {
                 let Some(id) = state.borrow_mut().shown.take() else {
                     return;
                 };
                 window.hide();
+                record_use(addr, control);
                 state.borrow_mut().answered.push(id.clone());
                 send(addr, id, answer, &state);
             });

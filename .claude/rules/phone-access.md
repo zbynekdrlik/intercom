@@ -11,13 +11,15 @@ paths:
 - The browser's key is an `HttpOnly` cookie, not `localStorage`: Safari deletes script-written storage
   after 7 days without a visit. An installed iPhone web app and Safari have separate cookies, so one
   phone can be two entries.
-- `[phone_access] learn_until` (UTC day): before it every phone that connects is put on the list; a
+- `[phone_access] learn_until` (UTC day): before it every phone whose WebRTC connection came up is put on the list (20 per address); a
   phone the cutter took off or refused is not. No table = every phone joins (strih-pp until it gets
   its own date).
+- The box's clock can be wrong at start: judge an age, never delete for it, and never move a login back.
 - The list is `phones.json` beside `levels_file`. Deleting it makes the whole crew ask again.
 - `[phone_access]` needs a `[[level]]`: the cutter's routes are on the loopback listener.
 - The question window never takes the focus, and its buttons wait 1 s: the next question appears
   under the mouse that answered the last one.
 - Check the window under `xvfb-run` + openbox with an xterm as the focused window: `/api/phone/access`
   asked twice with one made-up cookie (`interkom_device=` + 64 hex) makes a question.
+- The picture, `/api/state` and `/api/ice` stay open to everybody, as before; the approval is for the sound.
 - One approval for both venues is not built: the cookie belongs to one host name (open line on #115).

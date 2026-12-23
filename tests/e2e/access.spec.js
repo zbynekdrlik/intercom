@@ -75,6 +75,8 @@ async function phonesOnHub() {
   return (await r.json()).webrtc.phones.map((p) => p.display);
 }
 
+test.setTimeout(90000);
+
 test("a new cameraman joins after the cutter's yes and stays approved", async ({ page, browser }) => {
   const seen = watchConsole(page);
   const cutter = await openCutter(browser);
@@ -107,6 +109,22 @@ test("a new cameraman joins after the cutter's yes and stays approved", async ({
   await page.goto(`${hubCtl.BASE_URL}/`);
   await expect(bar(page)).toHaveAttribute("data-state", "connected", { timeout: 15000 });
 
+  // More than a year without a login: he is a newcomer again.
+  await page.goto("about:blank");
+  await hub.stop();
+  const file = path.join(hubCtl.RUN_DIR, "phones.json");
+  const list = JSON.parse(fs.readFileSync(file, "utf8"));
+  const lastLogin = list.phones[0].last_login_s;
+  list.phones[0].last_login_s = lastLogin - 366 * 86400;
+  fs.writeFileSync(file, JSON.stringify(list));
+  hub = await hubCtl.startHub();
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expect(bar(page)).toHaveAttribute("data-state", "waiting", { timeout: 15000 });
+  const year = await openCutter(browser);
+  await year.page.locator('[data-role="phone-yes"]').click();
+  await expect(bar(page)).toHaveAttribute("data-state", "connected", { timeout: 15000 });
+  await year.close();
+
   // Taken off the list: the running session ends and he has to ask again.
   const again = await openCutter(browser);
   const off = again.page.locator('[data-role="phone-remove"]');
@@ -134,6 +152,10 @@ test("the cutter's no keeps a phone out", async ({ page, browser }) => {
   await expect(bar(page)).toHaveAttribute("data-state", "refused");
   await expect(cutter.page.locator('[data-role="phone-waiting"]')).toHaveCount(0);
   expect(await phonesOnHub()).toEqual([]);
+  // A no by mistake is taken back.
+  await cutter.page.locator('[data-role="phone-yes-after-no"]').click();
+  await page.reload();
+  await expect(bar(page)).toHaveAttribute("data-state", "connected", { timeout: 15000 });
   expect(seen, "the phone's console stays clean").toEqual([]);
   expect(cutter.seen, "the cutter's console stays clean").toEqual([]);
   await cutter.close();

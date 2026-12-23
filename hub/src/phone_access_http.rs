@@ -1,8 +1,8 @@
 //! The routes of the phones' approval (intercom#115, [`crate::phone_access`]).
 //!
 //! Phone listener: `POST /api/phone/access {display}` -> `{"state": "approved" | "waiting" |
-//! "denied" | "name"}` and the browser's key cookie. A request without the cookie only gets one (it
-//! waits, the cutter is not asked), so a client that keeps no cookies never fills his screen. A
+//! "denied" | "name" | "new"}` and the browser's key cookie. A request without the cookie only gets
+//! one (`new`, the cutter is not asked), so a client that keeps no cookies never fills his screen. A
 //! hub without `[phone_access]` answers `approved`.
 //!
 //! Loopback control listener (its Host / Origin guard included): `GET /api/access` ->
@@ -10,6 +10,8 @@
 //! `DELETE /api/access/{id}` -> 204, or 404 for a phone that is not there any more. Taking a phone
 //! off ends its session. A hub without the table answers `GET` with `null` (the level page and the
 //! tray ask every hub).
+
+use std::time::Duration;
 
 use axum::{
     body::Bytes,
@@ -21,9 +23,11 @@ use axum::{
 };
 use serde::Deserialize;
 
-use crate::phone_access::{now_s, Access, AccessView, DeviceKey, PhoneAccess};
+use crate::phone_access::{
+    now_s, Access, AccessView, DeviceKey, Login, PhoneAccess, Save, TakenOff,
+};
 use crate::webrtc_leg::WebrtcHandle;
-use crate::webrtc_signal::{clean_display, parse_raw_display};
+use crate::webrtc_signal::{clean_display, parse_raw_display, PhoneId};
 
 /// The request's key and whether the page is on https (cloudflared, or the box's nginx).
 pub fn key_and_secure(headers: &HeaderMap) -> (Option<DeviceKey>, bool) {
@@ -43,13 +47,56 @@ pub fn with_key(mut answer: Response, key: &DeviceKey, secure: bool) -> Response
     answer
 }
 
-/// Run a list change (it may write the file) off the async workers.
-pub async fn off_workers<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<T> {
-    match tokio::task::spawn_blocking(f).await {
-        Ok(v) => Some(v),
-        Err(e) => {
-            tracing::error!(error = %e, "phone access: the list task failed");
-            None
+/// Write a changed list on a blocking thread (it syncs the disk).
+pub async fn write(access: PhoneAccess, save: Save) {
+    if let Err(e) = tokio::task::spawn_blocking(move || access.write(save)).await {
+        tracing::error!(error = %e, "phone access: the write task failed");
+    }
+}
+
+/// How long a phone met in the learning days has to connect, and how often that is looked at.
+const LEARN_WAIT: Duration = Duration::from_secs(30);
+const LEARN_POLL: Duration = Duration::from_millis(500);
+
+/// An offer with `key` was answered as `session`: renew its approval, or learn the phone once it
+/// is connected (an answered offer alone proves nothing). Never waits for the disk. `false` = the
+/// cutter took it off meanwhile and the session is ended.
+pub async fn joined(
+    access: &PhoneAccess,
+    leg: &WebrtcHandle,
+    key: &DeviceKey,
+    name: String,
+    client: String,
+    session: PhoneId,
+) -> bool {
+    match access.login(key, &name, session, now_s()) {
+        Ok(Login::Known(save)) => {
+            if let Some(save) = save {
+                tokio::spawn(write(access.clone(), save));
+            }
+            true
+        }
+        Ok(Login::ToLearn) => {
+            let (access, leg, key) = (access.clone(), leg.clone(), key.clone());
+            tokio::spawn(async move {
+                let until = tokio::time::Instant::now() + LEARN_WAIT;
+                while !leg.shared.is_connected(&session) {
+                    if tokio::time::Instant::now() >= until {
+                        return;
+                    }
+                    tokio::time::sleep(LEARN_POLL).await;
+                }
+                if let Some(save) = access.learn(&key, &name, &client, session, now_s()) {
+                    write(access, save).await;
+                }
+            });
+            true
+        }
+        Err(TakenOff) => {
+            if let Err(e) = leg.close(session).await {
+                tracing::warn!(error = %e, "phone access: the session of a phone taken off");
+            }
+            false
         }
     }
 }
@@ -79,11 +126,10 @@ pub async fn ask(
     let Some(key) = key else {
         return match DeviceKey::random() {
             Ok(k) => {
-                let learning = access.may_join(None, now_s());
-                let state = if learning {
+                let state = if access.may_join(None, now_s()) {
                     Access::Approved
                 } else {
-                    Access::Waiting
+                    Access::New
                 };
                 with_key(say(state), &k, secure)
             }
@@ -148,30 +194,29 @@ struct Decision {
     approve: bool,
 }
 
-fn done(found: Option<bool>) -> Response {
-    match found {
-        Some(true) => StatusCode::NO_CONTENT,
-        Some(false) => StatusCode::NOT_FOUND,
-        None => StatusCode::INTERNAL_SERVER_ERROR,
-    }
-    .into_response()
-}
-
 async fn decide(
     State(c): State<Control>,
     Path(id): Path<String>,
     Json(d): Json<Decision>,
-) -> Response {
-    done(off_workers(move || c.access.decide(&id, d.approve, now_s())).await)
+) -> StatusCode {
+    let Some(save) = c.access.decide(&id, d.approve, now_s()) else {
+        return StatusCode::NOT_FOUND;
+    };
+    write(c.access, save).await;
+    StatusCode::NO_CONTENT
 }
 
-async fn remove(State(c): State<Control>, Path(id): Path<String>) -> Response {
-    let access = c.access.clone();
-    let removed = off_workers(move || access.remove(&id, now_s())).await;
-    if let (Some(Some(Some(session))), Some(leg)) = (&removed, &c.leg) {
-        if let Err(e) = leg.close(*session).await {
-            tracing::warn!(error = %e, "phone access: the session of a phone taken off");
+async fn remove(State(c): State<Control>, Path(id): Path<String>) -> StatusCode {
+    let Some((sessions, save)) = c.access.remove(&id, now_s()) else {
+        return StatusCode::NOT_FOUND;
+    };
+    if let Some(leg) = &c.leg {
+        for session in sessions {
+            if let Err(e) = leg.close(session).await {
+                tracing::warn!(error = %e, "phone access: the session of a phone taken off");
+            }
         }
     }
-    done(removed.map(|r| r.is_some()))
+    write(c.access, save).await;
+    StatusCode::NO_CONTENT
 }

@@ -346,6 +346,7 @@ fn the_access_answer_and_its_bar_texts() {
         ("waiting", Access::Waiting),
         ("denied", Access::Denied),
         ("name", Access::Name),
+        ("new", Access::New),
     ] {
         let body = format!("{{\"state\":\"{state}\"}}");
         assert_eq!(parse_access(&body), Some(want));

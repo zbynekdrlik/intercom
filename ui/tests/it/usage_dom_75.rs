@@ -146,6 +146,11 @@ async fn every_control_of_the_cutter_s_phone_list_has_a_name() {
             id: "a1".into(),
             name: "Jozef".into(),
         }],
+        more: 2,
+        refused: vec![Waiting {
+            id: "c3".into(),
+            name: "Karol".into(),
+        }],
         phones: vec![Phone {
             id: "b2".into(),
             name: "Peter".into(),
@@ -153,7 +158,17 @@ async fn every_control_of_the_cutter_s_phone_list_has_a_name() {
         }],
     }));
     settle().await;
-    assert_eq!(names(&root), ["phone-yes", "phone-no", "phone-remove"]);
+    assert_eq!(
+        names(&root),
+        [
+            "phone-yes",
+            "phone-no",
+            "phone-yes-after-no",
+            "phone-remove"
+        ]
+    );
+    let more = one(&root, "[data-role=phones-more]").text_content();
+    assert_eq!(more.as_deref(), Some("Ďalší čakajú: 2"));
     let approved = one(&root, "[data-role=phone-approved]")
         .text_content()
         .unwrap();

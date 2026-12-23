@@ -169,6 +169,8 @@ pub fn fetch_version(addr: SocketAddr, timeout: Duration) -> Result<String, Stri
 pub const USAGE_OPEN: &str = "open";
 pub const USAGE_COPY_URL: &str = "copy-url";
 pub const USAGE_EXIT: &str = "exit";
+pub const USAGE_YES: &str = "access-yes";
+pub const USAGE_NO: &str = "access-no";
 
 /// The timeout of each step of one usage post (connect, write, each read). Exit waits for its post
 /// inline: about 1 s at worst against a hub that accepts and then hangs, nothing when none

@@ -8,9 +8,12 @@
 //! The rules live here, without HTTP: [`PhoneAccess::ask`] (the page, every 2 s while it waits),
 //! [`PhoneAccess::may_join`] / [`PhoneAccess::login`] (the offer route), [`PhoneAccess::decide`] /
 //! [`PhoneAccess::remove`] / [`PhoneAccess::view`] (the cutter: the tray's window and the level
-//! page). Every call takes the time, so the tests need no clock. The list is `phones.json` beside
-//! `levels_file`, written atomically under the lock: call the changing methods off the async
-//! workers. A hub without a `[phone_access]` table has no `PhoneAccess` and lets every phone in.
+//! page). Every call takes the time, so the tests need no clock.
+//!
+//! The clock can be wrong (a box that starts before NTP): nothing is deleted for its age, an age is
+//! only judged, and a stored login never moves back. The list is `phones.json` beside
+//! `levels_file`. A change happens in memory under a short lock and returns a [`Save`]; writing
+//! that syncs the disk, so it goes to a blocking thread, and a join never waits for it. A hub without a `[phone_access]` table has no `PhoneAccess` and lets every phone in.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -21,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::levels::write_atomic;
 use crate::ui_usage::{civil_from_days, days_from_civil};
-use crate::webrtc_signal::PhoneId;
+use crate::webrtc_signal::{PhoneId, DEFAULT_DISPLAY};
 
 /// The cookie holding a browser's key.
 pub const COOKIE: &str = "interkom_device";
@@ -37,10 +40,18 @@ pub const REFUSED_S: i64 = 600;
 /// Questions open at once, in all and from one client address.
 pub const MAX_WAITING: usize = 5;
 pub const MAX_WAITING_PER_CLIENT: usize = 2;
+/// Of those, open to phones from the internet: the rest stay free for the venue's own network.
+pub const MAX_WAITING_REMOTE: usize = 3;
+/// New questions from the internet per [`WAITING_S`], in all.
+pub const MAX_REMOTE_QUESTIONS: usize = 20;
+/// Phones one address may put on the list in the learning days.
+pub const MAX_LEARNED_PER_CLIENT: usize = 20;
 /// Refusals of one client address after which its new phones cannot ask either.
-pub const MAX_REFUSED_PER_CLIENT: usize = 3;
-/// The most phones on the list.
+pub const MAX_REFUSED_PER_CLIENT: usize = 5;
+/// The most phones on the list; past it a yes takes the place of the longest unused one.
 pub const MAX_PHONES: usize = 500;
+/// The live sessions remembered per phone (tabs, a reconnect beside the old session).
+const MAX_SESSIONS: usize = 8;
 /// A login of a listed phone is written to the disk at most this often.
 const LOGIN_WRITE_S: i64 = 3600;
 
@@ -135,6 +146,15 @@ fn id_of(hash: &str) -> String {
     hash[..16].to_string()
 }
 
+/// Whether `client` (the offer route's rate-limit key) is on the venue's own network.
+fn is_local(client: &str) -> bool {
+    match client.parse::<std::net::IpAddr>() {
+        Ok(std::net::IpAddr::V4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Ok(std::net::IpAddr::V6(ip)) => ip.is_loopback(),
+        Err(_) => false,
+    }
+}
+
 /// What the page is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -147,6 +167,8 @@ pub enum Access {
     Denied,
     /// Nobody is asked about a phone without a name.
     Name,
+    /// The browser sent no key: it just got one, and the cutter is asked when it sends it back.
+    New,
 }
 
 /// A phone on the list, as `phones.json` keeps it.
@@ -159,6 +181,25 @@ pub struct Phone {
     pub last_login_s: i64,
 }
 
+impl Phone {
+    /// Within its year (a login after `now` = the clock went back, not an old phone).
+    fn valid(&self, now: i64) -> bool {
+        now - self.last_login_s <= APPROVAL_S
+    }
+}
+
+impl Phone {
+    /// Take a new name; a phone that lost its own (Safari clears `localStorage`) keeps the one
+    /// the cutter knows. `true` = it changed.
+    fn rename(&mut self, name: &str) -> bool {
+        if name.is_empty() || name == DEFAULT_DISPLAY || name == self.name {
+            return false;
+        }
+        self.name = name.to_string();
+        true
+    }
+}
+
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Stored {
     phones: Vec<Phone>,
@@ -167,7 +208,7 @@ struct Stored {
     removed: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Question {
     hash: String,
     name: String,
@@ -177,35 +218,54 @@ struct Question {
 
 #[derive(Debug)]
 struct Refusal {
-    hash: String,
-    client: String,
+    question: Question,
     until_s: i64,
 }
 
 #[derive(Debug, Default)]
 struct Inner {
     stored: Stored,
+    /// Counts the changes: an older [`Save`] never replaces a newer file.
+    version: u64,
     waiting: Vec<Question>,
+    /// Phones that ask while there is no room: hash and when.
+    queued: Vec<(String, i64)>,
     refused: Vec<Refusal>,
-    /// The last session of each phone (by key hash): taking a phone off ends it.
-    sessions: HashMap<String, PhoneId>,
+    /// When the internet's questions were opened.
+    remote_asked: Vec<i64>,
+    /// Phones learned per address since the start.
+    learned: HashMap<String, usize>,
+    /// The sessions of each phone (by key hash): taking a phone off ends them.
+    sessions: HashMap<String, Vec<PhoneId>>,
 }
 
 impl Inner {
-    fn expire(&mut self, now: i64) {
-        self.waiting.retain(|q| now - q.asked_s <= WAITING_S);
-        self.refused.retain(|r| now < r.until_s);
-        self.stored
-            .phones
-            .retain(|p| now - p.last_login_s <= APPROVAL_S);
+    /// Forget what is only in memory and over (never an approval).
+    fn tidy(&mut self, now: i64) {
+        let fresh = |t: i64| (0..=WAITING_S).contains(&(now - t));
+        self.waiting.retain(|q| fresh(q.asked_s));
+        self.queued.retain(|(_, t)| (0..=10).contains(&(now - t)));
+        self.remote_asked.retain(|t| fresh(*t));
+        self.refused
+            .retain(|r| (1..=REFUSED_S).contains(&(r.until_s - now)));
     }
 
-    fn approved(&self, hash: &str) -> bool {
-        self.stored.phones.iter().any(|p| p.key_sha256 == hash)
+    fn approved(&self, hash: &str, now: i64) -> bool {
+        self.stored
+            .phones
+            .iter()
+            .any(|p| p.key_sha256 == hash && p.valid(now))
     }
 
     fn approve(&mut self, hash: String, name: String, now: i64) {
         self.stored.removed.retain(|h| *h != hash);
+        self.stored.phones.retain(|p| p.key_sha256 != hash);
+        while self.stored.phones.len() >= MAX_PHONES {
+            let oldest = (0..self.stored.phones.len())
+                .min_by_key(|&i| self.stored.phones[i].last_login_s)
+                .unwrap_or_default();
+            self.stored.phones.remove(oldest);
+        }
         self.stored.phones.push(Phone {
             key_sha256: hash,
             name,
@@ -221,6 +281,29 @@ impl Inner {
             self.stored.removed.drain(..over);
         }
     }
+
+    fn note_session(&mut self, hash: &str, session: PhoneId) {
+        let s = self.sessions.entry(hash.to_string()).or_default();
+        s.push(session);
+        let over = s.len().saturating_sub(MAX_SESSIONS);
+        s.drain(..over);
+    }
+
+    fn save(&mut self) -> Save {
+        self.version += 1;
+        Save {
+            version: self.version,
+            stored: self.stored.clone(),
+        }
+    }
+}
+
+/// A changed list on its way to the disk ([`PhoneAccess::write`]).
+#[derive(Debug)]
+#[must_use = "the change is only in memory until it is written"]
+pub struct Save {
+    version: u64,
+    stored: Stored,
 }
 
 /// One line of the cutter's list.
@@ -243,6 +326,10 @@ pub struct PhoneView {
 pub struct AccessView {
     /// The oldest question first.
     pub waiting: Vec<WaitingView>,
+    /// How many more ask while there is no room.
+    pub more: usize,
+    /// Refused within [`REFUSED_S`]: a yes still takes the no back.
+    pub refused: Vec<WaitingView>,
     /// The latest login first.
     pub phones: Vec<PhoneView>,
 }
@@ -253,6 +340,8 @@ pub struct PhoneAccess {
     file: PathBuf,
     learn_until_s: Option<i64>,
     inner: Arc<Mutex<Inner>>,
+    /// The version on the disk; `None` = never write (the old file could not be set aside).
+    written: Arc<Mutex<Option<u64>>>,
 }
 
 impl PhoneAccess {
@@ -261,22 +350,20 @@ impl PhoneAccess {
         Self::load(levels_file.with_file_name("phones.json"), learn_until_s)
     }
 
-    /// The list in `file`; none yet = empty. A file that does not parse is set aside (`.broken`)
-    /// and the list starts empty: the phones ask again, the hub runs.
+    /// The list in `file`; none yet = empty. A file that cannot be read is set aside (`.broken`)
+    /// and the list starts empty: the phones ask again, the hub runs. When even that fails the
+    /// file is never written over.
     pub fn load(file: PathBuf, learn_until_s: Option<i64>) -> Self {
-        let stored = match std::fs::read_to_string(&file) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                let aside = file.with_extension("json.broken");
-                let kept = std::fs::rename(&file, &aside);
+        let read = std::fs::read_to_string(&file)
+            .and_then(|text| serde_json::from_str(&text).map_err(std::io::Error::other));
+        let (stored, written) = match read {
+            Ok(stored) => (stored, Some(0)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Stored::default(), Some(0)),
+            Err(e) => {
+                let kept = std::fs::rename(&file, file.with_extension("json.broken"));
                 tracing::error!(file = %file.display(), error = %e, set_aside = kept.is_ok(),
                     "phone access: the list cannot be read, every phone asks the cutter again");
-                Stored::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Stored::default(),
-            Err(e) => {
-                tracing::error!(file = %file.display(), error = %e,
-                    "phone access: the list cannot be opened, every phone asks the cutter again");
-                Stored::default()
+                (Stored::default(), kept.is_ok().then_some(0))
             }
         };
         tracing::info!(file = %file.display(), phones = stored.phones.len(), ?learn_until_s,
@@ -288,28 +375,42 @@ impl PhoneAccess {
                 stored,
                 ..Inner::default()
             })),
+            written: Arc::new(Mutex::new(written)),
         }
     }
 
     fn lock(&self, now: i64) -> MutexGuard<'_, Inner> {
         let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        g.expire(now);
+        g.tidy(now);
         g
     }
 
+    /// The learning days, for a phone the cutter did not turn away. A login after them on the
+    /// list ends them for good: a clock set back must not open the intercom again.
     fn learning(&self, inner: &Inner, hash: &str, now: i64) -> bool {
-        self.learn_until_s.is_some_and(|until| now < until)
+        let newest = inner.stored.phones.iter().map(|p| p.last_login_s).max();
+        self.learn_until_s
+            .is_some_and(|until| now.max(newest.unwrap_or(now)) < until)
             && !inner.stored.removed.iter().any(|h| h == hash)
     }
 
-    /// Write the list. A failure keeps the change in memory and is logged.
-    fn save(&self, inner: &Inner) {
-        let written = serde_json::to_string_pretty(&inner.stored)
-            .map_err(std::io::Error::other)
-            .and_then(|text| write_atomic(&self.file, &text));
-        if let Err(e) = written {
-            tracing::error!(file = %self.file.display(), error = %e,
-                "phone access: the list was not written, a restart forgets the last change");
+    /// Write a changed list (it syncs the disk: never on an async worker). A failure keeps the
+    /// change in memory and is logged.
+    pub fn write(&self, save: Save) {
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        let done = match *written {
+            None => Err(std::io::Error::other(
+                "the unreadable old list is in the way",
+            )),
+            Some(v) if v >= save.version => return,
+            Some(_) => serde_json::to_string_pretty(&save.stored)
+                .map_err(std::io::Error::other)
+                .and_then(|text| write_atomic(&self.file, &text)),
+        };
+        match done {
+            Ok(()) => *written = Some(save.version),
+            Err(e) => tracing::error!(file = %self.file.display(), error = %e,
+                "phone access: the list was not written, a restart forgets the last change"),
         }
     }
 
@@ -318,11 +419,13 @@ impl PhoneAccess {
     pub fn ask(&self, key: &DeviceKey, name: &str, client: &str, now: i64) -> Access {
         let hash = key.hash();
         let mut g = self.lock(now);
-        if g.approved(&hash) || self.learning(&g, &hash, now) {
+        if g.approved(&hash, now) || self.learning(&g, &hash, now) {
             return Access::Approved;
         }
-        let from_client = g.refused.iter().filter(|r| r.client == client).count();
-        if from_client >= MAX_REFUSED_PER_CLIENT || g.refused.iter().any(|r| r.hash == hash) {
+        let refused = |r: &&Refusal| r.question.client == client;
+        if g.refused.iter().any(|r| r.question.hash == hash)
+            || g.refused.iter().filter(refused).count() >= MAX_REFUSED_PER_CLIENT
+        {
             return Access::Denied;
         }
         if name.is_empty() {
@@ -333,15 +436,27 @@ impl PhoneAccess {
             q.name = name.to_string();
             return Access::Waiting;
         }
+        let remote = !is_local(client);
         let mine = g.waiting.iter().filter(|q| q.client == client).count();
-        if g.waiting.len() < MAX_WAITING && mine < MAX_WAITING_PER_CLIENT {
+        let remotes = g.waiting.iter().filter(|q| !is_local(&q.client)).count();
+        let room = g.waiting.len() < MAX_WAITING
+            && mine < MAX_WAITING_PER_CLIENT
+            && (!remote
+                || (remotes < MAX_WAITING_REMOTE && g.remote_asked.len() < MAX_REMOTE_QUESTIONS));
+        g.queued.retain(|(h, _)| *h != hash);
+        if room {
             tracing::info!(phone = %id_of(&hash), name, client, "phone access: the cutter is asked");
+            if remote {
+                g.remote_asked.push(now);
+            }
             g.waiting.push(Question {
                 hash,
                 name: name.to_string(),
                 client: client.to_string(),
                 asked_s: now,
             });
+        } else if g.queued.len() < MAX_PHONES {
+            g.queued.push((hash, now));
         }
         Access::Waiting
     }
@@ -351,67 +466,113 @@ impl PhoneAccess {
         // A browser without a key yet is a new phone: only the learning days take it.
         let hash = key.map(DeviceKey::hash).unwrap_or_default();
         let g = self.lock(now);
-        g.approved(&hash) || self.learning(&g, &hash, now)
+        g.approved(&hash, now) || self.learning(&g, &hash, now)
     }
 
-    /// A phone's offer was answered: its year starts again. In the learning days this puts a new
-    /// phone on the list.
-    pub fn login(&self, key: &DeviceKey, name: &str, session: PhoneId, now: i64) {
+    /// A phone's offer was answered: its year starts again. `Err` = the cutter took it off
+    /// meanwhile, so the caller ends `session`. A phone met in the learning days is let in here
+    /// and put on the list by [`Self::learn`] once it is connected.
+    pub fn login(
+        &self,
+        key: &DeviceKey,
+        name: &str,
+        session: PhoneId,
+        now: i64,
+    ) -> Result<Login, TakenOff> {
         let hash = key.hash();
         let mut g = self.lock(now);
-        let mut write = false;
-        if let Some(p) = g.stored.phones.iter_mut().find(|p| p.key_sha256 == hash) {
-            write = now - p.last_login_s >= LOGIN_WRITE_S || p.name != name;
-            p.last_login_s = now;
-            p.name = name.to_string();
-        } else if self.learning(&g, &hash, now) && g.stored.phones.len() < MAX_PHONES {
-            tracing::info!(phone = %id_of(&hash), name, "phone access: a phone learned");
-            g.approve(hash.clone(), name.to_string(), now);
-            write = true;
+        if !g.approved(&hash, now) {
+            return if self.learning(&g, &hash, now) {
+                Ok(Login::ToLearn)
+            } else {
+                Err(TakenOff)
+            };
         }
-        g.sessions.insert(hash, session);
-        if g.sessions.len() > 2 * MAX_PHONES {
-            let Inner {
-                sessions, stored, ..
-            } = &mut *g;
-            sessions.retain(|h, _| stored.phones.iter().any(|p| p.key_sha256 == *h));
-        }
-        if write {
-            self.save(&g);
-        }
+        g.note_session(&hash, session);
+        let changed = g
+            .stored
+            .phones
+            .iter_mut()
+            .filter(|p| p.key_sha256 == hash)
+            .any(|p| {
+                let due = now - p.last_login_s >= LOGIN_WRITE_S;
+                p.last_login_s = p.last_login_s.max(now);
+                p.rename(name) || due
+            });
+        Ok(Login::Known(changed.then(|| g.save())))
     }
 
-    /// The cutter's answer; `false` when nobody with that id waits any more.
-    pub fn decide(&self, id: &str, yes: bool, now: i64) -> bool {
+    /// The learning days: a connected phone goes on the list. `None` = not any more (taken off,
+    /// the days are over), or its address or the list is full.
+    pub fn learn(
+        &self,
+        key: &DeviceKey,
+        name: &str,
+        client: &str,
+        session: PhoneId,
+        now: i64,
+    ) -> Option<Save> {
+        let hash = key.hash();
         let mut g = self.lock(now);
-        let Some(i) = g.waiting.iter().position(|q| id_of(&q.hash) == id) else {
-            return false;
-        };
-        if yes && g.stored.phones.len() >= MAX_PHONES {
-            tracing::error!(
-                MAX_PHONES,
-                "phone access: the list is full, take a phone off first"
-            );
-            return false;
+        if g.approved(&hash, now) {
+            g.note_session(&hash, session);
+            return None;
         }
-        let q = g.waiting.remove(i);
+        let learned = g.learned.get(client).copied().unwrap_or_default();
+        if !self.learning(&g, &hash, now)
+            || learned >= MAX_LEARNED_PER_CLIENT
+            || g.stored.phones.len() >= MAX_PHONES
+        {
+            tracing::warn!(phone = %id_of(&hash), name, client, learned, "phone access: a phone not learned");
+            return None;
+        }
+        tracing::info!(phone = %id_of(&hash), name, client, "phone access: a phone learned");
+        g.learned.insert(client.to_string(), learned + 1);
+        g.approve(hash.clone(), name.to_string(), now);
+        g.note_session(&hash, session);
+        Some(g.save())
+    }
+
+    /// The phone of `session` has a new name.
+    pub fn rename(&self, session: PhoneId, name: &str, now: i64) -> Option<Save> {
+        let mut g = self.lock(now);
+        let hash = g
+            .sessions
+            .iter()
+            .find(|(_, s)| s.contains(&session))
+            .map(|(h, _)| h.clone())?;
+        let p = g.stored.phones.iter_mut().find(|p| p.key_sha256 == hash)?;
+        p.rename(name).then(|| g.save())
+    }
+
+    /// The cutter's answer, also to a phone he refused a moment ago; `None` when nobody with that
+    /// id is there any more.
+    pub fn decide(&self, id: &str, yes: bool, now: i64) -> Option<Save> {
+        let mut g = self.lock(now);
+        let q = if let Some(i) = g.waiting.iter().position(|q| id_of(&q.hash) == id) {
+            g.waiting.remove(i)
+        } else {
+            let i = g
+                .refused
+                .iter()
+                .position(|r| yes && id_of(&r.question.hash) == id)?;
+            g.refused.remove(i).question
+        };
         tracing::info!(phone = id, name = %q.name, yes, "phone access: the cutter answered");
         if yes {
             g.approve(q.hash, q.name, now);
         } else {
             g.keep_out(q.hash.clone());
             g.refused.push(Refusal {
-                hash: q.hash,
-                client: q.client,
+                question: q,
                 until_s: now + REFUSED_S,
             });
         }
-        self.save(&g);
-        true
+        Some(g.save())
     }
 
-    /// Take a phone off the list: `None` = not on it, `Some(session)` = its last session, to end.
-    pub fn remove(&self, id: &str, now: i64) -> Option<Option<PhoneId>> {
+    /// Take a phone off the list: its sessions, for the caller to end; `None` = not on it.
+    pub fn remove(&self, id: &str, now: i64) -> Option<(Vec<PhoneId>, Save)> {
         let mut g = self.lock(now);
         let i = g
             .stored
@@ -420,19 +581,23 @@ impl PhoneAccess {
             .position(|p| id_of(&p.key_sha256) == id)?;
         let p = g.stored.phones.remove(i);
         tracing::info!(phone = id, name = %p.name, "phone access: the cutter took a phone off");
-        let session = g.sessions.remove(&p.key_sha256);
+        let sessions = g.sessions.remove(&p.key_sha256).unwrap_or_default();
         g.keep_out(p.key_sha256);
-        self.save(&g);
-        Some(session)
+        Some((sessions, g.save()))
     }
 
     /// What the cutter sees.
     pub fn view(&self, now: i64) -> AccessView {
         let g = self.lock(now);
+        let line = |q: &Question| WaitingView {
+            id: id_of(&q.hash),
+            name: q.name.clone(),
+        };
         let mut phones: Vec<PhoneView> = g
             .stored
             .phones
             .iter()
+            .filter(|p| p.valid(now))
             .map(|p| PhoneView {
                 id: id_of(&p.key_sha256),
                 name: p.name.clone(),
@@ -442,18 +607,26 @@ impl PhoneAccess {
             .collect();
         phones.sort_by_key(|p| std::cmp::Reverse(p.last_login_s));
         AccessView {
-            waiting: g
-                .waiting
-                .iter()
-                .map(|q| WaitingView {
-                    id: id_of(&q.hash),
-                    name: q.name.clone(),
-                })
-                .collect(),
+            waiting: g.waiting.iter().map(line).collect(),
+            more: g.queued.len(),
+            refused: g.refused.iter().map(|r| line(&r.question)).collect(),
             phones,
         }
     }
 }
+
+/// [`PhoneAccess::login`] of a phone that may stay.
+#[derive(Debug)]
+pub enum Login {
+    /// On the list; the change to write, when there is one.
+    Known(Option<Save>),
+    /// A learning day: [`PhoneAccess::learn`] it once it is connected.
+    ToLearn,
+}
+
+/// The cutter took the phone off while it was joining.
+#[derive(Debug, PartialEq, Eq)]
+pub struct TakenOff;
 
 /// Now, unix seconds.
 pub fn now_s() -> i64 {
