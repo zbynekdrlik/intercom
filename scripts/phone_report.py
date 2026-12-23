@@ -12,8 +12,9 @@ Europe/Bratislava local; the report prints local times.
 
 It reads the `webrtc:` lines of `hub/src/webrtc_leg.rs` (keyed by `phone` = the session's short id
 and `display`): `phone session started` (+ `reconnect_of` since 1.9.48), `ICE disconnected, keeping
-the session for the grace`, `ICE recovered`, `phone session ended` (`why`), `phone renamed`,
-`phone back` (the page's own report of why it was gone, 1.9.48) and `phone leg listening` (a hub
+the session for the grace`, `ICE recovered`, `phone session ended` (`why`; `page_hidden_ms` since
+1.9.75: how long its page had been hidden), `phone renamed`, `phone back` (the page's own report of
+why it was gone, 1.9.48) and `phone leg listening` (a hub
 start: every open session ended at the old hub's last line). Sessions are chained per PHONE: a
 reconnect follows the id it names; a fresh join (a reload, a restarted hub) follows the session of
 the same name that ended last. Per phone it prints the connected time, every outage (start,
@@ -101,6 +102,7 @@ class Session:
     reconnect_of: str | None = None
     end: datetime | None = None
     why: str | None = None
+    hidden_ms: int | None = None  # its page was hidden this long when the session ended
     back: dict[str, str] | None = None
     healed: list[tuple[datetime, float]] = field(default_factory=list)
     linked: bool = False  # a later session of the same phone continues this one
@@ -215,6 +217,7 @@ def sessions_from(events: list[Event]) -> list[Session]:
         elif e.kind == "ended" and ph in open_by_phone:
             s = open_by_phone.pop(ph)
             s.end, s.why = e.at, f.get("why", "?")
+            s.hidden_ms = int(f["page_hidden_ms"]) if "page_hidden_ms" in f else None
             if "display" in f:
                 s.display = f["display"]
             done.append(s)
@@ -279,6 +282,8 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         return SIDE_OF_CAUSE.get(cause, "unknown"), ", ".join(bits)
     if prev.why == "left":
         return "left", "page closed"
+    if prev.hidden_ms is not None:
+        return "phone", f"page hidden {prev.hidden_ms / 1000:.1f} s before its end"
     return "unknown", "no page report"
 
 

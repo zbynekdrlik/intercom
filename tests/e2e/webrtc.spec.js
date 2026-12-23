@@ -491,9 +491,9 @@ test("a page tells the hub at once when it is hidden and when it is back", async
   const seen = watchConsole(page);
   await preparePage(page, "Kamera P");
   const told = [];
-  page.on("requestfinished", async (r) => {
+  page.on("response", (r) => {
     const m = /\/api\/phone\/([0-9a-f]{32})\/page$/.exec(r.url());
-    if (m) told.push([m[1], r.postData(), (await r.response()).status()]);
+    if (m) told.push([m[1], r.request().postData(), r.status()]);
   });
   await page.goto(`${hubCtl.BASE_URL}/`);
   await expectConnected(page);
