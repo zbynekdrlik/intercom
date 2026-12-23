@@ -592,8 +592,12 @@ for (const [how, code] of [
 
 test("a page that traps on every load stops reloading after three (every engine)", async ({ page }) => {
   let loads = 0;
-  page.on("domcontentloaded", () => loads++);
-  await page.addInitScript(`addEventListener("load", () => setTimeout(() => { ${TRAP} }, 0))`);
+  // Not addInitScript: WebKit mutes an error thrown there ("Script error.", no error object). An
+  // evaluate that meets the reload is dropped; the next load's own one follows.
+  page.on("load", () => {
+    loads++;
+    page.evaluate(`setTimeout(() => { ${TRAP} }, 0); void 0`).catch(() => {});
+  });
   await page.goto("/");
   await expect.poll(() => loads).toBe(4);
   await page.waitForTimeout(1500);
