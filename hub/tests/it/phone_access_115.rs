@@ -37,7 +37,7 @@ fn decide(a: &PhoneAccess, id: &str, yes: bool, now: i64) -> bool {
 
 /// A login of a phone on the list, written.
 fn login(a: &PhoneAccess, k: &DeviceKey, name: &str, s: PhoneId, now: i64) {
-    let Ok(Login::Known(done)) = a.login(k, name, "c", s, now) else {
+    let Ok(Login::Known(done)) = a.login(k, name, "c", s, &|_| true, now) else {
         panic!("{name} is not on the list");
     };
     done.save.into_iter().for_each(|s| a.write(s));
@@ -45,8 +45,8 @@ fn login(a: &PhoneAccess, k: &DeviceKey, name: &str, s: PhoneId, now: i64) {
 
 /// A phone that connected in the learning days, written.
 fn learn(a: &PhoneAccess, k: &DeviceKey, client: &str, s: PhoneId, now: i64) -> bool {
-    let login = a.login(k, "Jozef", client, s, now);
-    let learned = a.learn(k, "Jozef", client, s, now);
+    let login = a.login(k, "Jozef", client, s, &|_| true, now);
+    let learned = a.learn(k, "Jozef", client, s, &|_| true, now);
     assert_eq!(matches!(login, Ok(Login::ToLearn)), learned.is_ok());
     learned.map(|j| a.write(j.save.unwrap())).is_ok()
 }
@@ -183,12 +183,14 @@ fn a_phone_taken_off_asks_again_also_in_the_learning_days() {
     assert!(a.remove(&id, T0).is_none());
     // Taken off while its next offer was being answered: the caller ends that session.
     assert_eq!(
-        a.login(&k, "Jozef", "c", session(), T0).unwrap_err(),
+        a.login(&k, "Jozef", "c", session(), &|_| true, T0)
+            .unwrap_err(),
         TakenOff
     );
     // Taken off between its answer and its connection (a second tab): the same.
     assert_eq!(
-        a.learn(&k, "Jozef", "c", session(), T0).unwrap_err(),
+        a.learn(&k, "Jozef", "c", session(), &|_| true, T0)
+            .unwrap_err(),
         TakenOff
     );
     let a = list(dir.path(), Some(T0 + DAY));
@@ -204,7 +206,9 @@ fn the_learning_days_end_and_keep_the_phones_they_saw() {
     assert!(learn(&a, &seen, "c", session(), T0));
     assert!(a.may_join(Some(&new), "c", T0 + DAY - 1));
     assert!(!a.may_join(Some(&new), "c", T0 + DAY));
-    assert!(a.learn(&new, "X", "c", session(), T0 + DAY).is_err());
+    assert!(a
+        .learn(&new, "X", "c", session(), &|_| true, T0 + DAY)
+        .is_err());
     assert!(a.may_join(Some(&seen), "c", T0 + DAY));
     // Final only after an hour: a clock that jumped ahead and was corrected ends nothing.
     assert!(a.end_learning(T0 + 60 * DAY).is_none());
@@ -239,7 +243,9 @@ fn a_yes_on_a_full_list_takes_the_longest_unused_place() {
     for i in 0..MAX_PHONES {
         let k = if i == 0 { first.clone() } else { key() };
         let t = T0 + i as i64;
-        assert!(a.learn(&k, "X", &format!("c{i}"), session(), t).is_ok());
+        assert!(a
+            .learn(&k, "X", &format!("c{i}"), session(), &|_| true, t)
+            .is_ok());
     }
     let t = T0 + DAY;
     assert!(a.may_join(Some(&first), "c", t));
@@ -297,12 +303,21 @@ fn the_oldest_of_too_many_sessions_is_handed_back_to_be_ended() {
     login(&a, &k, "Jozef", first, T0);
     let mut ended = Vec::new();
     for _ in 0..8 {
-        let Ok(Login::Known(Joined { end, .. })) = a.login(&k, "Jozef", "c", session(), T0) else {
+        let Ok(Login::Known(Joined { end, .. })) =
+            a.login(&k, "Jozef", "c", session(), &|_| true, T0)
+        else {
             panic!("on the list");
         };
         ended.extend(end);
     }
     assert_eq!(ended, [first]);
+    // One that is over makes room instead of a live one.
+    let last = session();
+    let Ok(Login::Known(Joined { end, .. })) = a.login(&k, "Jozef", "c", last, &|_| false, T0)
+    else {
+        panic!("on the list");
+    };
+    assert_eq!(end, None);
 }
 
 #[test]

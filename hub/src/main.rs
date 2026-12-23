@@ -408,6 +408,9 @@ async fn main() -> Result<()> {
         )),
         None => None,
     };
+    if let Some(a) = &phone_access {
+        tokio::spawn(intercom_hub::phone_access_http::watch_learning(a.clone()));
+    }
     // The UI usage log (intercom#75): one store, fed by both listeners' pages and the tray.
     let usage = intercom_hub::ui_usage_store::start_beside(&levels_file);
     if !matrix.levels.is_empty() {

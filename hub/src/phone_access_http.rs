@@ -54,6 +54,17 @@ pub async fn write(access: PhoneAccess, save: Save) {
     }
 }
 
+/// Store the end of the learning days when it comes.
+pub async fn watch_learning(access: PhoneAccess) {
+    let mut minute = tokio::time::interval(Duration::from_secs(60));
+    loop {
+        minute.tick().await;
+        if let Some(save) = access.end_learning(now_s()) {
+            write(access.clone(), save).await;
+        }
+    }
+}
+
 /// How long a phone met in the learning days has to connect, and how often that is looked at.
 const LEARN_WAIT: Duration = Duration::from_secs(30);
 const LEARN_POLL: Duration = Duration::from_millis(500);
@@ -69,7 +80,9 @@ pub async fn joined(
     client: String,
     session: PhoneId,
 ) -> bool {
-    match access.login(key, &name, &client, session, now_s()) {
+    let shared = leg.shared.clone();
+    let live = move |id: &PhoneId| shared.connected_name(id).is_some();
+    match access.login(key, &name, &client, session, &live, now_s()) {
         Ok(Login::Known(done)) => {
             tokio::spawn(settle(access.clone(), leg.clone(), done));
             true
@@ -88,7 +101,7 @@ pub async fn joined(
                     }
                     tokio::time::sleep(LEARN_POLL).await;
                 };
-                match access.learn(&key, &name, &client, session, now_s()) {
+                match access.learn(&key, &name, &client, session, &live, now_s()) {
                     Ok(done) => settle(access, leg, done).await,
                     Err(TakenOff) => end(&leg, session).await,
                 }
@@ -198,9 +211,6 @@ async fn list(State(c): State<Control>) -> Response {
 
 /// Only the open questions: what the tray reads every 2 s.
 async fn waiting(State(c): State<Control>) -> Response {
-    if let Some(save) = c.access.end_learning(now_s()) {
-        write(c.access.clone(), save).await;
-    }
     (
         [(header::CACHE_CONTROL, "no-store")],
         Json(c.access.view(now_s()).waiting),
@@ -230,11 +240,17 @@ async fn remove(State(c): State<Control>, Path(id): Path<String>) -> StatusCode 
     let Some((sessions, save)) = c.access.remove(&id, now_s()) else {
         return StatusCode::NOT_FOUND;
     };
-    if let Some(leg) = &c.leg {
-        for session in sessions {
-            end(leg, session).await;
+    // In a task: a page closed now must not stop it half way.
+    let task = tokio::spawn(async move {
+        if let Some(leg) = &c.leg {
+            for session in sessions {
+                end(leg, session).await;
+            }
         }
+        write(c.access, save).await;
+    });
+    if let Err(e) = task.await {
+        tracing::error!(error = %e, "phone access: taking a phone off failed");
     }
-    write(c.access, save).await;
     StatusCode::NO_CONTENT
 }

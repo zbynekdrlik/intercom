@@ -233,6 +233,9 @@ struct Refusal {
     until_s: i64,
 }
 
+/// Whether a session is still up ([`crate::webrtc_leg::WebrtcShared::connected_name`]).
+pub type Live<'a> = &'a dyn Fn(&PhoneId) -> bool;
+
 #[derive(Debug, Default)]
 struct Inner {
     stored: Stored,
@@ -297,9 +300,15 @@ impl Inner {
         }
     }
 
-    /// Remember `session`; the one pushed out, for the caller to end.
-    fn note_session(&mut self, hash: &str, session: PhoneId) -> Option<PhoneId> {
+    /// Remember `session`. Over the limit one that is not `live` any more is forgotten; when all
+    /// are, the oldest is handed back for the caller to end.
+    fn note_session(&mut self, hash: &str, session: PhoneId, live: Live) -> Option<PhoneId> {
         let s = self.sessions.entry(hash.to_string()).or_default();
+        if s.len() >= MAX_SESSIONS {
+            if let Some(i) = s.iter().position(|id| !live(id)) {
+                s.remove(i);
+            }
+        }
         s.push(session);
         (s.len() > MAX_SESSIONS).then(|| s.remove(0))
     }
@@ -412,8 +421,8 @@ impl PhoneAccess {
     }
 
     /// Make the end of the learning days final once the clock has said so for
-    /// [`LEARNED_AFTER_S`] (a clock that jumped ahead and was corrected ends nothing). Called
-    /// with the tray's poll.
+    /// [`LEARNED_AFTER_S`] (a clock that jumped ahead and was corrected ends nothing). The hub
+    /// asks every minute.
     pub fn end_learning(&self, now: i64) -> Option<Save> {
         let until = self.learn_until_s?;
         let mut g = self.lock(now);
@@ -522,6 +531,7 @@ impl PhoneAccess {
         name: &str,
         client: &str,
         session: PhoneId,
+        live: Live,
         now: i64,
     ) -> Result<Login, TakenOff> {
         let hash = key.hash();
@@ -533,7 +543,7 @@ impl PhoneAccess {
                 Err(TakenOff)
             };
         }
-        let end = g.note_session(&hash, session);
+        let end = g.note_session(&hash, session, live);
         let changed = g
             .stored
             .phones
@@ -558,12 +568,13 @@ impl PhoneAccess {
         name: &str,
         client: &str,
         session: PhoneId,
+        live: Live,
         now: i64,
     ) -> Result<Joined, TakenOff> {
         let hash = key.hash();
         let mut g = self.lock(now);
         if g.approved(&hash, now) {
-            let end = g.note_session(&hash, session);
+            let end = g.note_session(&hash, session, live);
             return Ok(Joined { save: None, end });
         }
         if !self.learning(&g, &hash, client, now) {
@@ -573,7 +584,7 @@ impl PhoneAccess {
         tracing::info!(phone = %id_of(&hash), name, client, "phone access: a phone learned");
         *g.learned.entry(client.to_string()).or_default() += 1;
         g.approve(hash.clone(), name.to_string(), now);
-        let end = g.note_session(&hash, session);
+        let end = g.note_session(&hash, session, live);
         let save = Some(g.save());
         Ok(Joined { save, end })
     }
@@ -682,11 +693,13 @@ pub enum Login {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TakenOff;
 
-/// Now, unix seconds; never before this hub was built (a box that starts without a clock).
+/// Now, unix seconds. A box that starts without a clock counts on from the hub's build.
 pub fn now_s() -> i64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let up = START.get_or_init(std::time::Instant::now).elapsed();
     let built: i64 = env!("HUB_BUILT_S").parse().unwrap_or_default();
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64)
-        .max(built)
+        .max(built + up.as_secs() as i64)
 }
