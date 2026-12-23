@@ -114,6 +114,9 @@ jobs:
       - name: Clippy (intercom-picture with the graphics card)
         run: cargo clippy -p intercom-picture --features card --all-targets --locked -- -D warnings
 
+      - name: Test (which graphics card intercom-picture takes)
+        run: cargo test -p intercom-picture --features card --bin intercom-picture --locked
+
       - name: Clippy (the cambox service and the shared audio crate)
         run: cargo clippy -p intercom-audio -p intercom-cambox --all-targets --locked -- -D warnings
 

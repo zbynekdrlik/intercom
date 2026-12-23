@@ -13,6 +13,11 @@ use card_share::{Picture, PixelFormat, ShareReader, ShareSpec, MIN_SLOTS};
 /// More than a copy takes on a busy card. Past it the driver hangs.
 const COPY_WITHIN: Duration = Duration::from_secs(2);
 
+/// The cards vswitcher can be drawing on, of all with their vendors.
+fn vswitchers<T>(cards: Vec<(u32, T)>) -> Vec<T> {
+    cards.into_iter().map(|(_, card)| card).collect()
+}
+
 /// The program's Vulkan device. It lives until the process ends.
 pub struct Card {
     pub share: CardDevice,
@@ -40,8 +45,13 @@ impl Card {
             let instance = entry
                 .create_instance(&info, None)
                 .context("no Vulkan driver")?;
-            let mut why = anyhow!("no graphics card");
-            for physical in instance.enumerate_physical_devices()? {
+            let mut why = anyhow!("no NVIDIA card");
+            let cards: Vec<_> = instance
+                .enumerate_physical_devices()?
+                .into_iter()
+                .map(|p| (instance.get_physical_device_properties(p).vendor_id, p))
+                .collect();
+            for physical in vswitchers(cards) {
                 let needs = match Requirements::of(&instance, physical) {
                     Ok(needs) => needs,
                     Err(e) => {
@@ -289,4 +299,18 @@ unsafe fn device(
         .push_next(&mut full);
     // SAFETY: the caller's contract; everything named here is what the two crates ask for.
     unsafe { instance.create_device(physical, &info, None) }.context("the card's device")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// strih-snv: the Intel card in the processor comes first and encodes H.264 too, but nothing of
+    /// vswitcher's can be opened on it.
+    #[test]
+    fn a_card_that_is_not_vswitchers_is_never_taken() {
+        let cards = vec![(0x8086, "intel"), (0x10de, "nvidia"), (0x10005, "llvmpipe")];
+        assert_eq!(vswitchers(cards), ["nvidia"]);
+        assert!(vswitchers(vec![(0x8086, "intel")]).is_empty());
+    }
 }

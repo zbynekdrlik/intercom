@@ -21,7 +21,6 @@ card = ["dep:card-share", "dep:card-encode", "dep:clap", "dep:tracing-subscriber
 name = "intercom-picture"
 path = "src/main.rs"
 required-features = ["card"]
-test = false
 
 # A recorded stream in place of the card, for the page's E2E and the hub's tests. Never released.
 [[bin]]
