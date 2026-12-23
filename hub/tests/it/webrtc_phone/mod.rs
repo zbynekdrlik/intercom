@@ -155,6 +155,8 @@ pub async fn start_hub_picture(
 }
 
 pub struct ClientRun {
+    /// Each sound packet's arrival and its own time in seconds.
+    pub sound: Vec<(Instant, f64)>,
     pub connected: bool,
     pub received: Vec<i16>,
     /// Of `received`, the samples that arrived inside the gap (an uplink-only gap).
@@ -312,6 +314,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         opus::Encoder::new(48_000, opus::Channels::Mono, opus::Application::Voip).unwrap();
     let mut dec = opus::Decoder::new(48_000, opus::Channels::Mono).unwrap();
     let mut run = ClientRun {
+        sound: Vec::new(),
         connected: false,
         received: Vec::new(),
         received_in_gap: 0,
@@ -367,6 +370,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
                 Output::Event(Event::MediaData(d)) => {
                     let n = dec.decode(&d.data, &mut frame, false).unwrap();
                     run.received.extend_from_slice(&frame[..n]);
+                    run.sound.push((Instant::now(), d.time.as_seconds()));
                     if in_gap(connected_at) {
                         run.received_in_gap += n;
                     }

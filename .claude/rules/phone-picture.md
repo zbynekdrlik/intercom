@@ -39,7 +39,9 @@ each phone's call. No NDI, no MJPEG, no second path: going back = an older hub r
 - `EgressBitrateEstimate` is the average of the last 3 s, and `bwe().reset()` does not clear it.
 - Its probes are 15 ms bursts of a few packets; a busy receiver takes them in late and they measure too
   little. So a probed line is also padded (`set_bitrate`'s minimum): the estimate then climbs by about a
-  sixth each second, which `PROBE_FOR` (10 s) allows for.
+  sixth each second, which `PROBE_FOR` (10 s) allows for. The padding fills a weak line's queue, and
+  str0m does not call a queue that stays full overuse: the sound was 200 to 300 ms late. So a probing
+  starts from the rate the line carries and ends as soon as the estimate falls or stands still.
 - After a loss str0m sends no probes until its own estimate recovers, so each probe of ours starts
   with `bwe().reset()`.
 - Its pacer asks to be called again 1 us after each packet. A loop that sleeps (at least 1 ms) between

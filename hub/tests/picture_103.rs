@@ -100,11 +100,34 @@ impl Drop for Source {
     }
 }
 
+/// The sound of a phone.
+struct Heard {
+    seconds: f64,
+    /// Each packet's arrival and its own time in seconds.
+    packets: Vec<(Instant, f64)>,
+}
+
+impl Heard {
+    /// The share of the packets from `after` on that came more than `by` later than the quickest.
+    fn late(&self, after: Duration, by: Duration) -> f64 {
+        let start = self.packets[0].0;
+        let took = |p: &(Instant, f64)| (p.0 - start).as_secs_f64() - p.1;
+        let least = self.packets.iter().map(took).fold(f64::MAX, f64::min);
+        let of: Vec<f64> = self
+            .packets
+            .iter()
+            .filter(|p| p.0 - start >= after)
+            .map(|p| took(p) - least)
+            .collect();
+        of.iter().filter(|l| **l > by.as_secs_f64()).count() as f64 / of.len() as f64
+    }
+}
+
 struct Phone {
     got: Pictures,
     line: Arc<AtomicU64>,
     stop: Arc<AtomicBool>,
-    run: std::thread::JoinHandle<usize>,
+    run: std::thread::JoinHandle<Heard>,
 }
 
 impl Phone {
@@ -124,7 +147,10 @@ impl Phone {
         let run = std::thread::spawn(move || {
             let (_, run) = run_client_with(opts);
             assert!(run.connected);
-            run.received.len()
+            Heard {
+                seconds: run.received.len() as f64 / 48_000.0,
+                packets: run.sound,
+            }
         });
         Self {
             got,
@@ -141,9 +167,13 @@ impl Phone {
 
     /// The seconds of sound it heard.
     async fn leave(self) -> f64 {
+        self.heard().await.seconds
+    }
+
+    async fn heard(self) -> Heard {
         self.stop.store(true, Ordering::Relaxed);
         let run = tokio::task::spawn_blocking(move || self.run.join().unwrap());
-        run.await.unwrap() as f64 / 48_000.0
+        run.await.unwrap()
     }
 }
 
@@ -251,6 +281,24 @@ async fn a_line_that_carries_no_picture_still_carries_the_sound() {
         serde_json::to_value(intercom_hub::webrtc_leg::WebrtcStateRef(hub.shared.clone())).unwrap();
     assert_eq!(state["phones"][0]["connected"], true);
     assert!(phone.leave().await > 3.0);
+}
+
+/// The line carries the small picture and is probed for the large one again and again: that must not
+/// fill its queue, in which the sound waits too.
+#[tokio::test(flavor = "multi_thread")]
+async fn probing_a_weak_line_does_not_delay_its_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("p.sock");
+    let _source = Source::start(&socket);
+    let (hub, _shared) = hub(&socket).await;
+    let phone = Phone::join(&hub, "cam4", 800_000);
+    tokio::time::sleep(Duration::from_secs(50)).await;
+    assert_eq!(phone.pictures().last().map(|p| p.0), Some(Stream::Small));
+    let heard = phone.heard().await;
+    // The queue of this line is 300 ms long. The padding once kept it full through each probing: 25 %.
+    // The line is nearly full with the small picture, so one burst alone takes up to 4 s (10 %) to drain.
+    let late = heard.late(Duration::from_secs(12), Duration::from_millis(200));
+    assert!(late < 0.15, "{:.1} % of the sound came late", late * 100.0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

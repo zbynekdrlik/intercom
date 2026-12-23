@@ -77,6 +77,11 @@ fn the_hub_says_when_to_encode_and_its_end_stops_it() {
     assert!(rig.server.take_key(L), "who starts to watch needs one");
     watch(&rig, &mut conn);
     until("again", || rig.server.take_key(L));
+    // the hub tells both streams' state whenever one changes
+    conn.write_all(&[Wish::Watch(L).byte(), Wish::Watch(S).byte()])
+        .unwrap();
+    until("the small one", || rig.server.watched(S));
+    assert!(!rig.server.take_key(L), "it watched already");
     conn.write_all(&[Wish::Key(L).byte()]).unwrap();
     until("a key picture is wanted", || rig.server.take_key(L));
     assert!(!rig.server.take_key(L), "one wish, one key picture");

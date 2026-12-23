@@ -23,6 +23,15 @@ pub const STEADY: Duration = Duration::from_secs(60);
 /// How long the probing of a line may take. str0m's two short bursts tell at once, unless a busy
 /// phone takes them in late; then the estimate climbs with the padding, by a sixth each second.
 pub const PROBE_FOR: Duration = Duration::from_secs(10);
+/// The probing ends early when the line shows its limit, before the padding fills its queue, in which
+/// the sound waits too: the estimate falls, or it does not climb for [`PROBE_STALLS`]. The first
+/// [`PROBE_SETTLES`] do not count, the estimate still has older values in it.
+pub const PROBE_SETTLES: Duration = Duration::from_secs(1);
+pub const PROBE_STALLS: Duration = Duration::from_secs(2);
+const PROBE_FALLS: f64 = 0.95;
+/// str0m tells a new estimate only when it differs by a twentieth, so this much of a stream's rate is
+/// enough to say that the line carries it.
+const ENOUGH: f64 = 0.95;
 
 /// What to do with a picture for this phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +69,33 @@ fn below(stream: Stream) -> Option<Stream> {
     }
 }
 
+/// A line that is being probed.
+#[derive(Debug, Clone, Copy)]
+struct Probing {
+    since: Instant,
+    /// The highest estimate and its time.
+    best: u64,
+    best_at: Instant,
+}
+
+impl Probing {
+    fn estimate(&mut self, now: Instant, line: u64) {
+        let settling = now.saturating_duration_since(self.since) < PROBE_SETTLES;
+        if settling || line > self.best {
+            self.best = line;
+            self.best_at = now;
+        }
+    }
+
+    fn over(&self, now: Instant, line: u64) -> bool {
+        let took = now.saturating_duration_since(self.since);
+        took >= PROBE_FOR
+            || (line as f64) < self.best as f64 * PROBE_FALLS
+            || (took >= PROBE_SETTLES
+                && now.saturating_duration_since(self.best_at) >= PROBE_STALLS)
+    }
+}
+
 /// One phone's picture.
 #[derive(Debug)]
 pub struct PictureGate {
@@ -77,8 +113,7 @@ pub struct PictureGate {
     counted_at: Instant,
     /// When the line is probed for the next step up.
     try_at: Option<Instant>,
-    /// The probing's end.
-    probing: Option<Instant>,
+    probing: Option<Probing>,
     pause: Duration,
     /// The last step down.
     down_at: Option<Instant>,
@@ -152,6 +187,9 @@ impl PictureGate {
             self.behind = 0.0;
         }
         self.line = Some(bits_a_second);
+        if let Some(p) = &mut self.probing {
+            p.estimate(now, bits_a_second);
+        }
     }
 
     /// The phone lost something it cannot do without.
@@ -197,20 +235,24 @@ impl PictureGate {
             }
         }
         let next = above(self.stream);
-        if let Some(until) = self.probing {
-            if line >= u64::from(rates[next.index()]) {
+        if let Some(probing) = self.probing {
+            if line as f64 >= f64::from(rates[next.index()]) * ENOUGH {
                 self.take(Some(next));
                 self.probing = None;
                 // the step after this one, if there is one
                 self.try_at = (next != self.best).then_some(now + FIRST_PAUSE);
                 return Some(Change::Up(next));
             }
-            if now >= until {
+            if probing.over(now, line) {
                 self.pause(now);
             }
         } else if self.try_at.is_some_and(|t| now >= t) {
             self.try_at = None;
-            self.probing = Some(now + PROBE_FOR);
+            self.probing = Some(Probing {
+                since: now,
+                best: 0,
+                best_at: now,
+            });
             return Some(Change::Probe(next));
         }
         None
@@ -368,7 +410,7 @@ mod tests {
             changes.iter().all(|c| *c == Change::Probe(Large)),
             "{changes:?}"
         );
-        // after 5, 10 and 20 s, and each probing takes ten
+        // after 5, 10 and 20 s
         assert_eq!(changes.len(), 3);
         assert!(r.sent[Small.index()] - before > 1790);
     }
@@ -433,6 +475,44 @@ mod tests {
             r.play(s(12));
             assert_eq!(r.gate.name(), "small");
             assert_eq!(r.sent[Large.index()], large);
+        }
+    }
+
+    #[test]
+    fn a_probing_ends_when_the_line_shows_its_limit() {
+        // the estimate in each half second of the probing, and when it must be over
+        for (line, over) in [
+            // climbs all the time, too slowly
+            ((0..40).map(|n| 700 + n * 60).collect::<Vec<u64>>(), 10.0),
+            // climbs, then stands
+            (vec![600, 650, 700, 750, 800, 800, 800, 800, 800, 800], 4.0),
+            // climbs, then falls
+            (vec![600, 700, 800, 900, 800, 800], 2.0),
+            // what it was before the probing still shows at first
+            (vec![900, 700, 700, 760, 820, 700], 2.5),
+        ] {
+            let mut r = rig(Large);
+            r.line(2_000_000);
+            r.play(s(2));
+            while !r.gate.probing() {
+                r.play(STEP);
+            }
+            let from = r.now;
+            for bits in &line {
+                r.line(bits * 1_000);
+                for _ in 0..15 {
+                    if r.gate.probing() {
+                        r.play(STEP);
+                    }
+                }
+            }
+            assert!(!r.gate.probing());
+            let took = (r.now - from).as_secs_f64();
+            assert!(
+                (took - over).abs() < 0.2,
+                "{took} instead of {over}: {line:?}"
+            );
+            assert_eq!(r.gate.name(), "small");
         }
     }
 

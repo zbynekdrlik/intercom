@@ -985,15 +985,17 @@ impl Phone {
                 tracing::info!(phone = %self.id.short(), display = %self.display, now = ?stream, relay = self.tx_relay, "picture: the phone's line carries more, one step up");
             }
             // Measure from new: after a loss str0m sends no probe until its own estimate has grown
-            // back, which takes minutes. It starts with three and six times this.
+            // back, which takes minutes. It starts from what the line carries now, with bursts of
+            // three and six times this.
             Some(Change::Probe(stream)) => {
-                let from = Bitrate::bps(u64::from(rates[stream.index()] / 3));
-                self.rtc.bwe().reset(from);
+                let now = video.gate.stream().map(|s| rates[s.index()]);
+                let from = now.unwrap_or(rates[stream.index()] / 3);
+                self.rtc.bwe().reset(Bitrate::bps(u64::from(from)));
             }
             None => {}
         }
         let aim = video.gate.aim().map_or(0, |s| rates[s.index()]);
-        // While the line is probed, padding fills it up to the estimate and stops when it queues.
+        // While the line is probed, padding fills it up to the estimate.
         let padded = if video.gate.probing() { aim } else { 0 };
         if (aim, padded) != video.told {
             video.told = (aim, padded);
