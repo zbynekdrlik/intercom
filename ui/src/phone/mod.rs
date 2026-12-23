@@ -20,7 +20,7 @@
 //!
 //! - `mod.rs`: [`Phone`] (the page's state + its signals), the session, the watchdogs, boot;
 //! - `audio.rs`: the meters, the room audio + the autoplay unlock, the alarm, the mic;
-//! - `picture.rs`: the MJPEG picture, fullscreen, the iPhone native player mirror;
+//! - `picture.rs`: the call's picture, fullscreen, the iPhone native player;
 //! - `away.rs`: why the page was gone (intercom#36): the network listeners, the last sign of
 //!   life for a reload;
 //! - `system.rs`: wake lock, Media Session, the hub poll, the version, coming back, the E2E hooks;
@@ -60,6 +60,7 @@ use crate::phone_logic::{
     ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS, NAME_FIRST, NO_COOKIES,
     NO_COOKIES_AFTER, REFUSED_HINT,
 };
+use crate::phone_logic::{decoded_pictures, inbound_audio_packets, StatEntry};
 
 /// One session's PeerConnection and the handlers it holds (removed at teardown, so a closed
 /// session's events never reach the page).
@@ -301,6 +302,10 @@ impl Phone {
             js::ignore(&tr.sender().replace_track(Some(&track)));
             self.s.borrow_mut().sent_track = Some(track);
         }
+        // The picture beside it (intercom#103); a hub without one refuses this line of the offer.
+        let init = RtcRtpTransceiverInit::new();
+        init.set_direction(RtcRtpTransceiverDirection::Recvonly);
+        pc.add_transceiver_with_str_and_init("video", &init);
         let mut handlers: Vec<Closure<dyn FnMut(web_sys::Event)>> = Vec::new();
         let me = self.clone();
         let on_track = Closure::<dyn FnMut(web_sys::Event)>::new(move |e: web_sys::Event| {
@@ -308,8 +313,12 @@ impl Phone {
                 return;
             };
             let track = e.track();
-            if my == me.gen() && track.kind() == "audio" {
-                me.attach_remote(track);
+            if my != me.gen() {
+                return;
+            }
+            match track.kind().as_str() {
+                "audio" => me.attach_remote(track),
+                _ => me.attach_picture(&track),
             }
         });
         pc.set_ontrack(Some(on_track.as_ref().unchecked_ref()));
@@ -456,6 +465,7 @@ impl Phone {
         }
         // The old room track is dead: "čakám…", never a stale "ticho".
         self.set_meter_track(audio::Which::In, None);
+        self.show_picture(false);
     }
 
     /// Tear down and retry after the capped, jittered backoff.
@@ -578,7 +588,7 @@ impl Phone {
         let my = self.gen();
         let me = self.clone();
         spawn_local(async move {
-            let Some(report) = stats(&pc).await else {
+            let Some(entries) = stats(&pc).await else {
                 return; // a closed PeerConnection: its own state callbacks rebuild the session
             };
             {
@@ -587,12 +597,13 @@ impl Phone {
                     return;
                 }
             }
+            me.picture_decoded(decoded_pictures(&entries));
             let now = js::now();
             let seen =
                 me.s.borrow()
                     .media_seen
                     .unwrap_or_else(|| MediaSeen::new(0.0));
-            match media_check(report, seen, now) {
+            match media_check(inbound_audio_packets(&entries), seen, now) {
                 MediaCheck::Blind | MediaCheck::Waiting => {}
                 MediaCheck::Moved {
                     seen,
@@ -797,9 +808,8 @@ fn leave_hub(id: &str) {
     );
 }
 
-/// The inbound audio packets of the PeerConnection's stats; `None` when it reports no inbound
-/// audio entry or the stats fail.
-async fn stats(pc: &RtcPeerConnection) -> Option<Option<f64>> {
+/// The entries of the PeerConnection's stats; `None` when they fail (it is closed).
+async fn stats(pc: &RtcPeerConnection) -> Option<Vec<StatEntry>> {
     let report = JsFuture::from(pc.get_stats()).await.ok()?;
-    Some(system::inbound_audio_packets(&report))
+    Some(system::stat_entries(&report))
 }

@@ -8,8 +8,8 @@
 //! `web/`, embedded via `include_str!`/`include_bytes!`, so the hub binary is self-contained on
 //! strih-snv (the same model bkshading uses). The page's audio is a native
 //! `RTCPeerConnection` to the hub's own WebRTC leg (`crate::webrtc_http`, intercom#42; the Janus
-//! path, its vendored `janus.js` and the `/janus` relay were removed in 1.9.43); the picture is the
-//! MJPEG route of M3c. `/api/ice` hands out the box's Cloudflare TURN credentials (issue 1453,
+//! path, its vendored `janus.js` and the `/janus` relay were removed in 1.9.43); the picture
+//! comes in the same call (`crate::picture_leg`, intercom#103). `/api/ice` hands out the box's Cloudflare TURN credentials (issue 1453,
 //! `crate::turn`).
 
 use std::sync::Arc;

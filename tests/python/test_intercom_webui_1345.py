@@ -5,7 +5,7 @@ The strih-snv intercom hub serves an installable phone web app (PWA) at `/`. Own
 (the phone UX rework): opening the link CONNECTS immediately, receive-only, with the microphone OFF
 (no connect button). The page shows three live answers: the connection state, a live level meter of
 the incoming audio ("Strihač / réžia") and one huge mic toggle with a live meter of my own mic. The
-Interkom picture (MJPEG from the hub) fills the width and a tap makes it fullscreen. Audio is a
+Interkom picture (H.264 in the phone's call, intercom#103) fills the width and a tap makes it fullscreen. Audio is a
 native RTCPeerConnection to the hub's own WebRTC leg (intercom#42; the vendored janus.js and the
 Janus audiobridge path were removed in 1.9.43).
 
@@ -19,10 +19,10 @@ They pin the PWA CONTRACT so the embedded assets can't silently regress:
  - every asset file exists, the old hand-written page is gone;
  - the manifest is an installable standalone app with 192/512 + maskable icons;
  - the service worker is a pure passthrough (NO Cache Storage API — a cached intercom client is a
-   broken one) that leaves the picture stream to the browser;
+   broken one);
  - the page has NO connect button, an unmistakable connection state, both live meters, a mic
    <select> (in the settings sheet), a mic toggle that DEFAULTS TO MUTED, the one-time
-   "Ťukni pre zvuk" layer (hidden by default) and the <img> that shows the /interkom.mjpeg picture;
+   "Ťukni pre zvuk" layer (hidden by default) and the picture's <video>;
  - the page opens its session at boot with the mic OFF (a sendrecv transceiver with no track, no
    getUserMedia), asks for the mic only on the first mic ON, reconnects with backoff, talks to the hub
    over PATH-RELATIVE `/api/phone/...` URLs (never a hard-coded host), and NEVER logs to the console
@@ -124,16 +124,12 @@ def test_service_worker_is_passthrough_no_cache():
     assert "fetch(event.request)" in sw, "sw.js must be a pure network passthrough"
 
 
-def test_service_worker_leaves_the_picture_stream_to_the_browser_1379():
-    # The behavioural guard is the WebKit E2E (tests/e2e/picture-sw.spec.js); this static
-    # check also catches a removed path or a removed/moved bypass in a Chromium-only or Python-only
-    # run: the fetch listener must return BEFORE its respondWith for the bypassed requests.
+def test_service_worker_leaves_what_is_not_a_get_to_the_browser():
     sw = _read(SW)
-    assert '"/interkom.mjpeg"' in sw, "sw.js must leave the endless MJPEG stream to the browser"
     assert "Worker version:" in sw, "sw.js carries the version line installed phones update on"
-    bypass = sw.find("if (leaveToBrowser(event.request)) return;")
+    bypass = sw.find('if (event.request.method !== "GET") return;')
     respond = sw.find("event.respondWith(")
-    assert 0 <= bypass < respond, "the fetch listener returns for bypassed requests before respondWith"
+    assert 0 <= bypass < respond, "the fetch listener returns before respondWith"
 
 
 def test_head_links_manifest_and_serves_pwa_icons():
@@ -185,10 +181,11 @@ def test_view_has_mic_select_and_muted_default_toggle():
     assert "aria-pressed=move || tf(ui.mic.get() == Mic::On)" in view
 
 
-def test_view_has_interkom_mjpeg_picture():
-    view = _read(VIEW)
-    assert 'id="interkom"' in view, "the Interkom <img> is present"
-    assert "/interkom.mjpeg" in _code(), "the picture must target /interkom.mjpeg (M3c contract)"
+def test_the_picture_comes_in_the_call_103():
+    view, code = _read(VIEW), _code()
+    assert 'id="interkom"' in view and "<video" in view, "the picture's <video> is present"
+    assert 'add_transceiver_with_str_and_init("video", &init)' in code, "the offer asks for it"
+    assert "mjpeg" not in code.lower(), "no second way for the picture"
     assert '.id("remote-audio")' in view and '.attr("playsinline", "")' in view, (
         "a playsinline autoplay <audio> sink"
     )

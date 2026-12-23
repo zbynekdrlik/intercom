@@ -11,7 +11,7 @@
 // control, the path a real installed phone takes. (Until 1.9.43 these ran against a Janus double.)
 const path = require("path");
 const { test, expect } = require("@playwright/test");
-const { openControlledByWorker } = require("./picture-helpers");
+const { openControlledByWorker } = require("./worker");
 
 // Before app.js: the service worker never registers (a test that wants it in control skips this).
 async function neutraliseWorker(page) {

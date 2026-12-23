@@ -35,7 +35,7 @@ function hubAt({ httpPort, vbanPort, udpPort, name, webrtcExtra = "", args = nul
       .replaceAll("@UDP_PORT@", String(udpPort));
     if (webrtcExtra) text = text.replace("[webrtc]\n", `[webrtc]\n${webrtcExtra}\n`);
     if (hubExtra) text = text.replace("[hub]\n", `[hub]\n${hubExtra.replaceAll("@RUN_DIR@", runDir)}\n`);
-    fs.writeFileSync(config, text + extraToml);
+    fs.writeFileSync(config, text + extraToml.replaceAll("@RUN_DIR@", runDir));
     return config;
   }
 

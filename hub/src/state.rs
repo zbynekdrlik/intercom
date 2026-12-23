@@ -280,8 +280,7 @@ pub struct HubState {
     pub sample_rate: u32,
     pub block_frames: usize,
     pub participants: Vec<ParticipantState>,
-    /// The Interkom picture (MJPEG) facet (source/connected/fps_actual/last_frame_age_ms/frames/
-    /// last_error), present only when the hub has a `[video]` config (M3c) — omitted otherwise.
+    /// The phones' picture (intercom#103), present only when the hub has an enabled `[video]`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub video: Option<PictureStateRef>,
     /// Hub block-loop ticks run late since the daemon started (issue 1401, design 5980775411): the

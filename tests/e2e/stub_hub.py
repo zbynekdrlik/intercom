@@ -10,16 +10,6 @@ API the page reads:
 
 - `/api/version` -> {"version": "<--version>"}
 - `/api/state`   -> a minimal hub state with two participants
-- `/interkom.mjpeg` -> a REAL endless `multipart/x-mixed-replace; boundary=frame` stream of JPEG
-  parts, framed byte-for-byte like the hub's `http.rs::mjpeg_part` and sent HTTP/1.1 chunked like
-  the hub (axum), cycling the three committed frames in `fixtures/picture-{0,1,2}.jpg` (a dark
-  320x180 frame whose centre band is red / green / blue) at `MJPEG_FPS` until the client leaves.
-  It must be the real multipart shape: issue 1379 was a service worker that swallowed exactly this
-  endless response in WebKit, and a single still image never exercises that path. The fixtures were
-  made once with PIL (`Image.new("RGB", (320, 180), (30, 34, 42))` + a filled centre rectangle,
-  quality 90, 4:4:4); stdlib Python has no JPEG encoder, so they are committed files.
-- `/__test/legacy-sw/on` | `/__test/legacy-sw/off` -> switch `/sw.js` to the pre-issue-1379 worker
-  (`LEGACY_SW`, proxies every request) and back, for the worker-upgrade test.
 - `/api/ice`     -> the hub's TURN servers (issue 1453), by the mode `/__test/ice/<mode>` sets:
   `off` (the default, like a box without a TURN key: 200 turn=off, empty list), `on` (200 turn=on
   with a stun + a turn url on an unused loopback port), `hang` (answers only after
@@ -57,7 +47,6 @@ STATIC = {
 }
 
 
-MJPEG_FPS = 10
 ICE_HANG_S = 12
 ICE_MODES = ("off", "on", "hang", "garbage")
 # The `on` answer: an unused loopback port, so Chromium's TURN allocation fails fast and offline.
@@ -69,38 +58,6 @@ ICE_ON = {
         "credential": "stub-credential",
     }],
 }
-FIXTURES = os.path.join(HERE, "fixtures")
-
-
-def picture_frames():
-    """The committed JPEG frames the MJPEG stream cycles through, in order."""
-    names = sorted(n for n in os.listdir(FIXTURES) if n.startswith("picture-") and n.endswith(".jpg"))
-    frames = []
-    for name in names:
-        with open(os.path.join(FIXTURES, name), "rb") as f:
-            frames.append(f.read())
-    if len(frames) < 2:
-        raise SystemExit(f"stub_hub: need at least two picture-*.jpg frames in {FIXTURES}, found {names}")
-    return frames
-
-
-def mjpeg_part(jpeg):
-    """One multipart part, the same bytes as the hub's `http.rs::mjpeg_part`."""
-    header = f"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: {len(jpeg)}\r\n\r\n"
-    return header.encode("ascii") + jpeg + b"\r\n"
-
-
-# The interkom worker as the hubs shipped it before issue 1379: it answered EVERY request with
-# respondWith, the endless picture stream included. The upgrade test serves it first (switched on
-# with `/__test/legacy-sw/on`) to put the page in the state every installed phone was in.
-LEGACY_SW = b"""\
-"use strict";
-self.addEventListener("install", () => self.skipWaiting());
-self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
-self.addEventListener("fetch", (event) => {
-  event.respondWith(fetch(event.request));
-});
-"""
 
 
 def phone_shell(version):
@@ -132,12 +89,10 @@ def dist_file(path):
 def make_handler(version):
     if not os.path.isfile(os.path.join(DIST, "index.html")):
         raise SystemExit("stub_hub: %s is missing: cd ui && trunk build --release" % DIST)
-    frames = picture_frames()
-    serve = {"legacy_sw": False, "ice": "off", "ice_hits": 0}
+    serve = {"ice": "off", "ice_hits": 0}
 
     class Handler(BaseHTTPRequestHandler):
-        # HTTP/1.1 like the hub (axum): every fixed response carries Content-Length, the MJPEG
-        # stream is chunked.
+        # HTTP/1.1 like the hub (axum): every fixed response carries Content-Length.
         protocol_version = "HTTP/1.1"
 
         def log_message(self, fmt, *args):  # keep the Playwright output clean
@@ -153,23 +108,6 @@ def make_handler(version):
             self.end_headers()
             self.wfile.write(body)
 
-        def _stream_mjpeg(self):
-            self.send_response(200)
-            self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Transfer-Encoding", "chunked")
-            self.end_headers()
-            n = 0
-            try:
-                while True:
-                    part = mjpeg_part(frames[n % len(frames)])
-                    self.wfile.write(f"{len(part):X}\r\n".encode("ascii") + part + b"\r\n")
-                    self.wfile.flush()
-                    n += 1
-                    time.sleep(1.0 / MJPEG_FPS)
-            except OSError:
-                self.close_connection = True  # the page left or replaced the picture
-
         def do_POST(self):
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             if self.path == "/api/phone/access":  # intercom#115: this stub lets every phone in
@@ -179,9 +117,6 @@ def make_handler(version):
         def do_GET(self):
             path = self.path.split("?", 1)[0]
             if path == "/__health":
-                return self._send(200, "text/plain", b"ok")
-            if path in ("/__test/legacy-sw/on", "/__test/legacy-sw/off"):
-                serve["legacy_sw"] = path.endswith("/on")
                 return self._send(200, "text/plain", b"ok")
             if path.startswith("/__test/ice/") and path.rsplit("/", 1)[1] in ICE_MODES:
                 serve["ice"] = path.rsplit("/", 1)[1]
@@ -204,8 +139,6 @@ def make_handler(version):
                 except OSError:
                     self.close_connection = True  # the page gave up waiting (hang mode)
                     return None
-            if path == "/sw.js" and serve["legacy_sw"]:
-                return self._send(200, "text/javascript; charset=utf-8", LEGACY_SW)
             if path == "/":
                 html = phone_shell(version)
                 return self._send(200, "text/html; charset=utf-8", html.encode("utf-8"))
@@ -214,8 +147,6 @@ def make_handler(version):
             if path == "/api/state":
                 state = {"participants": [{"name": "cam1"}, {"name": "phones"}]}
                 return self._send(200, "application/json", json.dumps(state).encode())
-            if path == "/interkom.mjpeg":
-                return self._stream_mjpeg()
             found = dist_file(path)
             if found:
                 return self._send(200, found[0], found[1])

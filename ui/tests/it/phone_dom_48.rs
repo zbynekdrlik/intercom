@@ -2,7 +2,7 @@
 //! headless Chrome through `wasm-bindgen-test-runner`). No hub here: the view is mounted over
 //! signals the test drives (a view without a controller: its handlers do nothing), and the
 //! controller's connection side effects run without a session. The full page against the real hub
-//! is `tests/e2e/phone.spec.js`, `webrtc*.spec.js`, `ice.spec.js` and `picture-sw*.spec.js`.
+//! is `tests/e2e/phone.spec.js`, `webrtc*.spec.js`, `ice.spec.js` and `picture.spec.js`.
 
 use intercom_ui::phone::{Act, MeterState, Phone, PhoneRefs, PhoneUi, PhoneView};
 use intercom_ui::phone_logic::{Conn, Mic};
@@ -63,7 +63,6 @@ async fn the_view_has_every_hook_of_the_old_page_in_its_start_state() {
         "conn-detail",
         "picture-wrap",
         "picture",
-        "picture-native",
         "picture-placeholder",
         "picture-hint",
         "picture-close",
@@ -110,15 +109,13 @@ async fn the_view_has_every_hook_of_the_old_page_in_its_start_state() {
     assert_eq!(text(&role(&root, "mic-label")), "Mikrofón vypnutý");
     assert_eq!(text(&role(&root, "mic-hint")), "Ťukni pre zapnutie");
     assert!(hidden(&role(&root, "meter-mic")));
-    for r in [
-        "tap-for-sound",
-        "conn-lost",
-        "name-sheet",
-        "settings",
-        "picture",
-    ] {
+    for r in ["tap-for-sound", "conn-lost", "name-sheet", "settings"] {
         assert!(hidden(&role(&root, r)), "{r} starts hidden");
     }
+    // Always rendered (the iPhone's player needs it), seen only while the picture moves.
+    let picture = role(&root, "picture");
+    assert!(!hidden(&picture));
+    assert_eq!(attr(&picture, "data-live").as_deref(), Some("false"));
     assert!(!hidden(&role(&root, "picture-placeholder")));
     assert_eq!(
         text(&role(&root, "picture-placeholder")),
@@ -142,12 +139,12 @@ async fn the_view_has_every_hook_of_the_old_page_in_its_start_state() {
     let wrap = role(&root, "picture-wrap");
     assert_eq!(attr(&wrap, "data-fullscreen").as_deref(), Some("false"));
     assert_eq!(attr(&wrap, "tabindex").as_deref(), Some("0"));
-    // The media sinks: autoplay + playsinline; the native video muted (it must autoplay).
+    // The media sinks: autoplay + playsinline; the picture muted (it must autoplay).
     let audio = role(&root, "remote-audio");
     assert!(audio.has_attribute("autoplay") && audio.has_attribute("playsinline"));
     assert_eq!(attr(&audio, "id").as_deref(), Some("remote-audio"));
-    let video: HtmlMediaElement = role(&root, "picture-native").unchecked_into();
-    assert!(video.muted(), "the native video is muted");
+    let video: HtmlMediaElement = role(&root, "picture").unchecked_into();
+    assert!(video.muted(), "a muted video needs no touch to play");
     assert!(video.has_attribute("playsinline") && video.has_attribute("autoplay"));
     let select: HtmlSelectElement = role(&root, "mic-select").unchecked_into();
     assert_eq!(
@@ -200,7 +197,10 @@ async fn the_view_follows_its_signals() {
         "Zapnutý — čakám na spojenie"
     );
     assert!(!hidden(&role(&root, "meter-mic")));
-    assert!(!hidden(&role(&root, "picture")));
+    assert_eq!(
+        attr(&role(&root, "picture"), "data-live").as_deref(),
+        Some("true")
+    );
     assert!(hidden(&role(&root, "picture-placeholder")));
     let wrap = role(&root, "picture-wrap");
     assert!(wrap.class_list().contains("is-max"));

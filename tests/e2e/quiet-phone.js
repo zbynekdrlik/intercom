@@ -1,6 +1,6 @@
-// Init script for the specs that run the phone page on the STUB hub (stub_hub.py: the picture and
-// the `/api/ice` modes) and do not test its audio: picture-sw*.spec.js and ice.spec.js.
-// intercom#42: the page's audio is a native RTCPeerConnection to the hub's own WebRTC leg, which the
+// Init script for the specs that run the phone page on the STUB hub (stub_hub.py: the
+// `/api/ice` modes) and do not test its call: ice.spec.js.
+// intercom#42: the page's call is a native RTCPeerConnection to the hub's own WebRTC leg, which the
 // stub does not have (the audio is tested against the REAL hub: phone.spec.js and webrtc.spec.js in
 // the `webrtc` project). So, before app.js runs:
 // - every RTCPeerConnection records the ICE servers it is built with (`window.__pcIce`: the list,

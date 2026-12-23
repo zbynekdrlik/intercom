@@ -120,22 +120,15 @@ button { font: inherit; color: inherit; }
   .picture-wrap { margin: 12px 0 0; border-radius: var(--radius); }
 }
 .picture {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
-  display: block;
   pointer-events: none;
 }
-/* The iPhone native-player feed (issue 1379): rendered (so it can enter fullscreen) but not seen. */
-.picture-native {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
+/* Never a frozen picture: the placeholder instead. */
+.picture[data-live="false"] { opacity: 0; }
 .picture-placeholder {
   color: var(--muted);
   font-size: 0.95rem;
