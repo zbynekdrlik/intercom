@@ -81,10 +81,17 @@ SIDE_OF_CAUSE = {
 }
 SIDES = ("phone", "network", "hub", "left", "unknown")
 HUB_RESTART = "hub restart"
+# The hub's own reason (hub/src/webrtc_leg.rs) when a phone just went quiet.
+ICE_DISCONNECTED = "ICE disconnected"
 HEALED = "healed within the grace"
 # A fresh join (no reconnect_of: a reload, an app reopened, a restarted hub) continues the phone
 # whose session of the same name ended last, within this long.
 RELINK_S = 30 * 60
+
+
+# A page hidden at most this long before the hub lost its phone explains the loss (a locked phone
+# goes quiet within seconds to a minute); one that worked hidden for longer was lost otherwise.
+HIDDEN_LOSS_S = 60
 
 
 @dataclass
@@ -103,6 +110,7 @@ class Session:
     end: datetime | None = None
     why: str | None = None
     hidden_ms: int | None = None  # its page was hidden this long when the session ended
+    grace_ms: int = 0  # the ICE grace that ran out before that end
     back: dict[str, str] | None = None
     healed: list[tuple[datetime, float]] = field(default_factory=list)
     linked: bool = False  # a later session of the same phone continues this one
@@ -218,6 +226,7 @@ def sessions_from(events: list[Event]) -> list[Session]:
             s = open_by_phone.pop(ph)
             s.end, s.why = e.at, f.get("why", "?")
             s.hidden_ms = int(f["page_hidden_ms"]) if "page_hidden_ms" in f else None
+            s.grace_ms = int(f.get("grace_ms", "0") or 0)
             if "display" in f:
                 s.display = f["display"]
             done.append(s)
@@ -283,7 +292,11 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     if prev.why == "left":
         return "left", "page closed"
     if prev.hidden_ms is not None:
-        return "phone", f"page hidden {prev.hidden_ms / 1000:.1f} s before its end"
+        hidden = f"page hidden {prev.hidden_ms / 1000:.1f} s before its end"
+        before_loss_ms = prev.hidden_ms - prev.grace_ms  # negative: hidden after the loss
+        if prev.why == ICE_DISCONNECTED and 0 <= before_loss_ms <= HIDDEN_LOSS_S * 1000:
+            return "phone", hidden
+        return "unknown", f"no page report, {hidden}"
     return "unknown", "no page report"
 
 

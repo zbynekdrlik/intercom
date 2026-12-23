@@ -610,19 +610,21 @@ pub fn parse_display_body(body: &[u8]) -> Result<String, SignalError> {
     Ok(clean_display(&b.display))
 }
 
-#[derive(Deserialize)]
-struct PageBody {
-    visible: bool,
+/// A page's word on whether it is visible.
+#[derive(Debug, Deserialize)]
+pub struct PageBody {
+    pub visible: bool,
+    /// The page's own counter: two messages may arrive in the wrong order, the newer one holds.
+    #[serde(default)]
+    pub seq: u64,
 }
 
-/// Parse a `POST /api/phone/<id>/page` body: whether the page is visible.
-pub fn parse_page_body(body: &[u8]) -> Result<bool, SignalError> {
+/// Parse a `POST /api/phone/<id>/page` body.
+pub fn parse_page_body(body: &[u8]) -> Result<PageBody, SignalError> {
     if body.len() > MAX_SIGNAL_BODY_BYTES {
         return Err(SignalError::TooLarge);
     }
-    serde_json::from_slice::<PageBody>(body)
-        .map(|b| b.visible)
-        .map_err(|e| SignalError::BadRequest(e.to_string()))
+    serde_json::from_slice(body).map_err(|e| SignalError::BadRequest(e.to_string()))
 }
 
 /// A display name as the hub keeps it: control characters dropped, whitespace collapsed, at most

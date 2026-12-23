@@ -404,7 +404,7 @@ impl Phone {
                 drop(y);
                 self.away.borrow_mut().hidden(now);
                 self.store_alive(Some(now));
-                self.tell_page(false);
+                self.tell_page();
                 return;
             }
             let away = if y.hidden_at != 0.0 {
@@ -417,7 +417,7 @@ impl Phone {
         };
         self.away.borrow_mut().visible(now);
         self.store_alive(None);
-        self.tell_page(true);
+        self.tell_page();
         if !returns_with_probe(away) && self.conn() == Conn::Connected {
             self.away.borrow_mut().end(); // a short absence the session lived through
         }

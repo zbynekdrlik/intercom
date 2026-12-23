@@ -487,30 +487,144 @@ test("a page hidden long enough to lose its session reports it on the reconnect:
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
-test("a page tells the hub at once when it is hidden and when it is back", async ({ page }) => {
-  const seen = watchConsole(page);
-  await preparePage(page, "Kamera P");
+// The page's `POST /api/phone/<id>/page` messages: [full id, visible, seq, status].
+function pageMessages(page) {
   const told = [];
   page.on("response", (r) => {
     const m = /\/api\/phone\/([0-9a-f]{32})\/page$/.exec(r.url());
-    if (m) told.push([m[1], r.request().postData(), r.status()]);
+    if (!m) return;
+    const { visible, seq } = JSON.parse(r.request().postData());
+    told.push([m[1], visible, seq, r.status()]);
+  });
+  return told;
+}
+
+async function setVisibility(page, state) {
+  await page.evaluate((value) => {
+    Object.defineProperty(document, "visibilityState", { value, configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  }, state);
+}
+
+// The page's newest PeerConnection says `state` (null = its real one again).
+async function forceConnectionState(page, state) {
+  await page.evaluate((value) => {
+    const pc = window.__pcs[window.__pcs.length - 1];
+    if (value) Object.defineProperty(pc, "connectionState", { value, configurable: true });
+    else delete pc.connectionState;
+    pc.dispatchEvent(new Event("connectionstatechange"));
+  }, state);
+}
+
+async function keepPeerConnections(page) {
+  await page.addInitScript(() => {
+    window.__pcs = [];
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+      constructor(...a) {
+        super(...a);
+        window.__pcs.push(this);
+      }
+    };
+  });
+}
+
+async function idOf(display) {
+  return (await hubState()).webrtc.phones.find((p) => p.display === display)?.id;
+}
+
+// The next test's phone needs the slot (webrtc.toml has 4): leave the hub, as phone.spec.js does.
+async function leave(page, display) {
+  await page.goto("about:blank");
+  await expect.poll(() => idOf(display)).toBeUndefined();
+}
+
+test("a page tells the hub at once when it is hidden and when it is back", async ({ page }) => {
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera P");
+  const told = pageMessages(page);
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  await expect.poll(() => told.length, "each session starts with the page's state").toBe(1);
+  const id = await idOf("Kamera P");
+  await setVisibility(page, "hidden");
+  await expect.poll(() => told.length).toBe(2);
+  await setVisibility(page, "visible");
+  await expect.poll(() => told.length).toBe(3);
+  expect(told.every(([full]) => full.startsWith(id))).toBe(true);
+  expect(told.map(([, visible, seq, status]) => [visible, seq, status])).toEqual([
+    [true, 1, 204],
+    [false, 2, 204],
+    [true, 3, 204],
+  ]);
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+  await leave(page, "Kamera P");
+});
+
+test("a page back during a short ICE gap tells the hub it is visible, in the gap and after it", async ({ page }) => {
+  const seen = watchConsole(page);
+  await keepPeerConnections(page);
+  await preparePage(page, "Kamera G");
+  const told = pageMessages(page);
+  const states = () => told.map(([, visible]) => visible);
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  await setVisibility(page, "hidden");
+  await expect.poll(states).toEqual([true, false]);
+  await forceConnectionState(page, "disconnected");
+  await setVisibility(page, "visible");
+  await expect.poll(states, "in the gap").toEqual([true, false, true]);
+  await forceConnectionState(page, null);
+  await expect.poll(states, "healed: told again, the gap may have eaten it").toEqual([true, false, true, true]);
+  expect(new Set(told.map(([full]) => full)).size, "the same session").toBe(1);
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+  await leave(page, "Kamera G");
+});
+
+test("a session built while the page is hidden is told as hidden", async ({ page }) => {
+  const seen = watchConsole(page);
+  await keepPeerConnections(page);
+  await preparePage(page, "Kamera B2");
+  const told = pageMessages(page);
+  await page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(page);
+  await setVisibility(page, "hidden");
+  await expect.poll(() => told.length).toBe(2);
+  await forceConnectionState(page, "failed");
+  await expect.poll(() => told.length, { timeout: 15000 }).toBe(3);
+  expect(told[2][0], "a new session").not.toBe(told[1][0]);
+  expect(told[2][1]).toBe(false);
+  expect(seen, "browser console must stay completely clean").toEqual([]);
+  await leave(page, "Kamera B2");
+});
+
+test("a message about the page that got lost or refused on the way is sent again", async ({ page }) => {
+  const seen = watchConsole(page);
+  await preparePage(page, "Kamera L");
+  const told = pageMessages(page);
+  let hidden = 0;
+  await page.route("**/api/phone/*/page", (route) => {
+    if (JSON.parse(route.request().postData()).visible) return route.continue();
+    hidden++;
+    if (hidden === 1) return route.abort();
+    if (hidden === 2) return route.fulfill({ status: 502, body: "bad gateway" }); // the tunnel's own
+    return route.continue();
   });
   await page.goto(`${hubCtl.BASE_URL}/`);
   await expectConnected(page);
-  const id = (await hubState()).webrtc.phones.find((p) => p.display === "Kamera P").id;
-  for (const state of ["hidden", "visible"]) {
-    await page.evaluate((value) => {
-      Object.defineProperty(document, "visibilityState", { value, configurable: true });
-      document.dispatchEvent(new Event("visibilitychange"));
-    }, state);
-    await expect.poll(() => told.length).toBe(state === "hidden" ? 1 : 2);
-  }
-  expect(told.every(([full]) => full.startsWith(id))).toBe(true);
-  expect(told.map(([, body, status]) => [body, status])).toEqual([
-    ['{"visible":false}', 204],
-    ['{"visible":true}', 204],
+  await setVisibility(page, "hidden");
+  await expect
+    .poll(() => told.map(([, visible, seq, status]) => [visible, seq, status]), { timeout: 10000 })
+    .toEqual([
+      [true, 1, 204],
+      [false, 2, 502],
+      [false, 2, 204],
+    ]);
+  expect(seen, "only the browser's own lines about the two lost tries").toEqual([
+    expect.stringMatching(/^error: Failed to load resource: net::ERR_FAILED$/),
+    expect.stringMatching(/^error: Failed to load resource: .*502/),
   ]);
-  expect(seen, "browser console must stay completely clean").toEqual([]);
+  await leave(page, "Kamera L");
 });
 
 test("a page that went offline reports the network on the reconnect", async ({ page, context }) => {

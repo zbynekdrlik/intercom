@@ -15,6 +15,7 @@
 //! remote mic OFF (intercom#80): `POST /api/cambox/{name}/mute` with `{}` ([`crate::cambox_mute`]),
 //! and the UI usage log (intercom#75): `POST /api/ui-usage` (the level page and the tray) and
 //! `GET /api/ui-usage/summary` ([`crate::ui_usage_http`]).
+//! `POST /api/page-trap` (intercom#111): the page's WASM module died; one log line keeps the trap.
 //! A change takes effect on the next mix block (an atomic store) and is written to `levels_file`
 //! atomically off the async runtime.
 
@@ -146,6 +147,34 @@ pub struct PutAnswer {
     pub saved: bool,
 }
 
+/// `POST /api/page-trap` body (`ui/head/levels.html`).
+#[derive(Debug, Deserialize)]
+pub struct PageTrap {
+    pub message: String,
+    /// The page reloads itself now; false = it gave up after 3 reloads in 60 s.
+    pub reloading: bool,
+}
+
+/// The longest trap text (error + stack) the log keeps.
+const MAX_TRAP_CHARS: usize = 500;
+
+/// Log the level page's WASM trap: the reload removes the only other evidence.
+async fn post_page_trap(Json(t): Json<PageTrap>) -> StatusCode {
+    let words: Vec<&str> = t.message.split_whitespace().collect();
+    let message: String = words
+        .join(" ")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_TRAP_CHARS)
+        .collect();
+    tracing::warn!(
+        reloading = t.reloading,
+        %message,
+        "level controls: the page's WASM module trapped"
+    );
+    StatusCode::NO_CONTENT
+}
+
 pub fn control_router(state: ControlState) -> Router {
     control_router_with_usage(state, None)
 }
@@ -169,6 +198,7 @@ pub fn control_router_with_usage(state: ControlState, usage: Option<UsageApi>) -
             "/api/cambox/:name/tone",
             axum::routing::post(post_cambox_tone),
         )
+        .route("/api/page-trap", axum::routing::post(post_page_trap))
         .layer(middleware::from_fn(loopback_host_only))
         .with_state(state)
 }

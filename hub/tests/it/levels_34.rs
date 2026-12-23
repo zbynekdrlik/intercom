@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use crate::support::hub_log::{hub_log, log_text};
 use intercom_hub::dante_guard::DanteGuard;
 use intercom_hub::engine::{Engine, InputBlock};
 use intercom_hub::levels::{write_atomic, DEFAULT_CONTROL_BIND, DEFAULT_LEVELS_FILE};
@@ -1071,4 +1072,31 @@ async fn a_control_bind_the_dante_guard_refuses_still_stops_the_hub() {
     .unwrap_err()
     .to_string();
     assert!(e.contains("control_bind [::1]:8791 is IPv6"), "{e}");
+}
+
+// intercom#111: the page reloads itself after a WASM trap, so the hub's log keeps the evidence.
+#[tokio::test]
+async fn a_page_s_trap_is_logged_as_one_bounded_line() {
+    hub_log();
+    let m = matrix();
+    let c = control(&m).await;
+    let post = |body: serde_json::Value| {
+        let url = format!("{}/api/page-trap", c.base);
+        async move {
+            let r = reqwest::Client::new().post(url).json(&body).send().await;
+            r.unwrap().status().as_u16()
+        }
+    };
+    let long = format!("Trap 111\nforged line {}", "x".repeat(900));
+    assert_eq!(
+        post(serde_json::json!({"message": long, "reloading": true})).await,
+        204
+    );
+    assert_eq!(post(serde_json::json!({"reloading": true})).await, 422);
+    let text = log_text();
+    let lines: Vec<&str> = text.lines().filter(|l| l.contains("Trap 111")).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("WARN") && lines[0].contains("reloading=true"));
+    assert!(lines[0].contains("Trap 111 forged line"), "{}", lines[0]);
+    assert!(lines[0].len() < 700, "{}", lines[0].len());
 }

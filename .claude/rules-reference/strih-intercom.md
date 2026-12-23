@@ -1294,7 +1294,7 @@ event, every outage explained, three events in a row with none hub/network-side.
 - **What it reads** (`webrtc_leg.rs`, keyed by `phone` = short id and `display`): `phone session
   started` (+ `reconnect_of` = the id whose claim the offer spent, since 1.9.48), `ICE disconnected,
   keeping the session for the grace` / `ICE recovered` (`after_ms`: an outage healed within the
-  grace), `phone session ended` (`why`), `phone renamed` (`new`), `phone back` (below), `phone leg
+  grace), `phone session ended` (`why`, `grace_ms`, `page_hidden_ms` since 1.9.75), `phone renamed` (`new`), `phone back` (below), `phone leg
   listening` (= a hub start: every open session ends at the OLD hub's last journal line, its last
   sign of life, side `hub`). The display is logged UNQUOTED (`display=Jozef 7 why=...`) and anyone
   may name a phone: the parser cuts it at the LAST occurrence of the key the hub logs after it
@@ -1326,8 +1326,9 @@ event, every outage explained, three events in a row with none hub/network-side.
   fires on rtt / downlink, ignored),
   `link_lost` (visible, network unchanged, the hub answered: the media path broke) -> network;
   `hub_unreachable` (an offer the hub did not take while visible) -> hub. The start of the episode
-  wins (hidden / frozen), then network, then hub, then reload, else link_lost. No report (an
-  older page) = `unknown`; a page closed (`why="left"`) = `left`, not an outage at the end.
+  wins (hidden / frozen), then network, then hub, then reload, else link_lost. No report: `hidden`
+  -> phone when the hub's end line says `ICE disconnected` with the page hidden at most 60 s before
+  the grace began (`HIDDEN_LOSS_S`), else `unknown`; a page closed (`why="left"`) = `left`, not an outage at the end.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
   `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
@@ -1416,8 +1417,8 @@ event, every outage explained, three events in a row with none hub/network-side.
   `readyState` / `videoWidth`, never through a video pixel. The mirror is `nativeCanvas`, a
   getter on `window` (the classic `app.js` had it as a top-level `let`; the Leptos page keeps the
   name, `system::install_hooks`), reachable by name from `page.evaluate`.
-- **Local run on dev1.** `npm ci` in `tests/e2e`. Playwright 1.49.1's WebKit (revision
-  2104, WebKit 18.2) is already in `~/.cache/ms-playwright`. Run the script-file wrapper with
+- **Local run on dev1.** `npm ci` in `tests/e2e`. Playwright 1.58.0's WebKit
+  (revision 2248) is in `/opt/ms-playwright`. Run the script-file wrapper with
   `--project=iphone-webkit`.
 - **After merge (supervisor).** The web assets are embedded, so the new `sw.js` ships with the hub
   binary. Redeploy the hub on strih-snv with `install`, keeping the old binary. Then read `/sw.js`
@@ -1481,8 +1482,8 @@ phase 4, strih-pp since v1.9.42 (owner 6.12.2026, no more double track), pinned 
   `janus` on a hub without the leg before);
   `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}`; `POST /api/phone/<id>/display`
   -> 204 / 404; `DELETE /api/phone/<id>` -> 204 ALWAYS (an id the hub already dropped too, so the
-  page never logs a 404); `POST /api/phone/<id>/page {visible}` -> 204 ALWAYS too (intercom#36,
-  1.9.75: told at each hide / show; `page_hidden_ms` on the session's end line). The id is 128 random bits (32 hex) from `/dev/urandom` and is the phone's
+  page never logs a 404); `POST /api/phone/<id>/page {visible, seq}` -> 204 ALWAYS too (intercom#36,
+  1.9.75: told at each connect, hide and show; `page_hidden_ms` on the session's end line). The id is 128 random bits (32 hex) from `/dev/urandom` and is the phone's
   only credential: `/api/state` shows its first 8 characters.
 - **The offer route is public** (cloudflared, no credential; review round 1 🔴1, 🟡3, 🟡4). It
   checks in the cheapest order: `Content-Type: application/json` or 415 (a page elsewhere then

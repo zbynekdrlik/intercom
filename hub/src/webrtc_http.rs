@@ -7,7 +7,7 @@
 //! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (415 not JSON, 429 rate
 //!   limited, 413 too large, 400 bad body / offer, 503 no slot or no webrtc leg);
 //! - `POST /api/phone/<id>/display {display}` -> 204 (415, 404 unknown id);
-//! - `POST /api/phone/<id>/page {visible}` -> 204 (intercom#36: the page was hidden or is back),
+//! - `POST /api/phone/<id>/page {visible, seq}` -> 204 (intercom#36: the page was hidden or is back),
 //!   also for an id the hub already dropped; 415, 400;
 //! - `DELETE /api/phone/<id>` -> 204, also for an id the hub already dropped (the page never logs
 //!   a 404 for a phone that left by itself).
@@ -239,7 +239,7 @@ async fn page(
     ) {
         return refused(SignalError::UnsupportedMediaType);
     }
-    let visible = match parse_page_body(&body) {
+    let said = match parse_page_body(&body) {
         Ok(v) => v,
         Err(e) => return refused(e),
     };
@@ -247,7 +247,7 @@ async fn page(
     let Some(id) = PhoneId::parse(&id) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    match leg.page_visible(id, visible).await {
+    match leg.page_visible(id, said).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => refused(e),
     }
