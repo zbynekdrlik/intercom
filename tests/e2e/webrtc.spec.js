@@ -186,8 +186,9 @@ test("two phones: each hears the cutter's tone, and A's mic reaches B but never 
   expect(seenA, "browser console must stay completely clean").toEqual([]);
   expect(seenB, "browser console must stay completely clean").toEqual([]);
 
-  // Closing a page frees its slot at once (pagehide -> DELETE /api/phone/<id>) ...
-  await b.close({ runBeforeUnload: true });
+  // Leaving the page frees its slot at once (pagehide -> DELETE /api/phone/<id>; by navigation, see
+  // phone.spec.js's afterEach) ...
+  await b.goto("about:blank");
   await expect.poll(async () => (await hubState()).webrtc.phones.map((p) => p.display)).toEqual(["Kamera 7"]);
   await ctxB.close();
   // ... and a phone that vanishes without a word is dropped by the hub once its ICE stayed quiet

@@ -21,7 +21,7 @@ Since 1.9.43 (intercom#42) the hub has no Janus leg: the phones run only on the 
 
 ## How to run a test
 
-`cargo test --workspace`. Hub unit anchors: `hub/tests/it/hub_unit_provisioning_1345.rs`. Browser tests: `tests/e2e`, Playwright 1.49.1, chromium. Python tests: `tests/python`.
+`cargo test --workspace`. Hub unit anchors: `hub/tests/it/hub_unit_provisioning_1345.rs`. Browser tests: `tests/e2e`, Playwright 1.58.0, chromium. Python tests: `tests/python`.
 
 ## Site facts
 

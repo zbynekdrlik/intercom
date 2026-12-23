@@ -569,3 +569,50 @@ test("a camera box's headset report shows green, red when silent while fed, and 
   }
   expect(consoleSeen).toEqual([]);
 });
+
+// intercom#111: in WebKit the module trapped once while the strips were built (CI 23.12.2026,
+// "Out of bounds call_indirect") and the page stayed connected with no fader. A real trap (a tiny
+// module whose one function is `unreachable`) stands for it: thrown from a task and from a promise.
+const TRAP = `new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([
+  0,97,115,109,1,0,0,0, 1,4,1,96,0,0, 3,2,1,0, 7,5,1,1,116,0,0, 10,5,1,3,0,0,11]))).exports.t()`;
+
+for (const [how, code] of [
+  ["a task", `setTimeout(() => { ${TRAP} }, 0)`],
+  ["a promise", `Promise.resolve().then(() => { ${TRAP} })`],
+]) {
+  test(`a WASM trap in ${how} reloads the page with its faders (every engine)`, async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator('[data-role="strip"]')).toHaveCount(NAMES.length);
+    await page.evaluate(() => (document.body.dataset.old = "1"));
+    await page.evaluate(`{ ${code}; } void 0`);
+    await expect(page.locator("body[data-old]")).toHaveCount(0);
+    await expect(page.locator('[data-role="strip"]')).toHaveCount(NAMES.length);
+  });
+}
+
+test("a page that traps on every load stops reloading after three (every engine)", async ({ page }) => {
+  let loads = 0;
+  // Not addInitScript: WebKit mutes an error thrown there ("Script error.", no error object). An
+  // evaluate that meets the reload is dropped; the next load's own one follows.
+  page.on("load", () => {
+    loads++;
+    page.evaluate(`setTimeout(() => { ${TRAP} }, 0); void 0`).catch(() => {});
+  });
+  await page.goto("/");
+  await expect.poll(() => loads).toBe(4);
+  await page.waitForTimeout(1500);
+  expect(loads).toBe(4);
+});
+
+test("an ordinary script error never reloads the page (every engine)", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator('[data-role="strip"]')).toHaveCount(NAMES.length);
+  await page.evaluate(() => {
+    document.body.dataset.old = "1";
+    setTimeout(() => {
+      throw new Error("not a trap");
+    }, 0);
+  });
+  await page.waitForTimeout(1000);
+  await expect(page.locator("body[data-old]")).toHaveCount(1);
+});

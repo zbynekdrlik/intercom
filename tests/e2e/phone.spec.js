@@ -56,12 +56,13 @@ test.beforeEach(async ({ page }) => {
   });
 });
 
-// Each test's phone LEAVES the hub before the next test: Playwright closes a page without its unload
-// handlers, so without `runBeforeUnload` no pagehide -> DELETE reaches the hub and the session would
-// hold its slot until its ICE goes quiet (~25 s), long enough to fill webrtc.toml's 4 slots and get
-// the next test's offers refused (503).
+// Each test's phone LEAVES the hub before the next test, by navigating away (pagehide -> DELETE):
+// otherwise the session holds its slot until its ICE goes quiet (~25 s), long enough to fill
+// webrtc.toml's 4 slots and get the next test's offers refused (503). Closing the tab is no
+// substitute: Playwright's close skips the unload handlers, and with `runBeforeUnload` Chromium 145
+// (Playwright 1.58) lost the DELETE in 6 of 24 runs (intercom#111).
 test.afterEach(async ({ page }) => {
-  await page.close({ runBeforeUnload: true });
+  await page.goto("about:blank");
   await expect
     .poll(async () => (await hubState()).webrtc.phones.length, { message: "the phone left the hub", timeout: 10000 })
     .toBe(0);
