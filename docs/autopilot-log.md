@@ -13,4 +13,5 @@ One line per ticket: issue, commits, tests, decisions, PR.
 - #106 second step (dstack v0.6.324, dstack#656) — tag and lock only; a card whose record states 4 frames a packet is asked for 16 again, so the FOH card sends a quarter of the packets.
 - #111 (level page without faders after a WebKit WASM trap) — recovery script in `ui/head/levels.html`; Playwright 1.49.1 -> 1.58.0 (the old WebKit 2104 crashed twice in CI on 23.12.2026); the specs leave the phone page by navigation.
 - #36 (a phone locked for good) — the page tells the hub when it is hidden, `page_hidden_ms` on the end line, `phone_report.py` counts it as phone side; without it every such end stayed `unknown` whatever event was read.
+- #36 + #111, independent review after the release — the hidden rule only for a loss within 60 s of hiding, the page message with a counter and retries (also in an ICE gap), `POST /api/page-trap` keeps the trap in the hub log.
 - #108 (dcontroller renames foh-card-snv / band-snv at SNV, 22.12.2026) — converter `DLINK` + `intercom.strih-snv.toml` + the tests that pin the names; counts only when the hub has no saved Dante state.

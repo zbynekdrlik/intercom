@@ -533,6 +533,12 @@ async function idOf(display) {
   return (await hubState()).webrtc.phones.find((p) => p.display === display)?.id;
 }
 
+// The next test's phone needs the slot (webrtc.toml has 4): leave the hub, as phone.spec.js does.
+async function leave(page, display) {
+  await page.goto("about:blank");
+  await expect.poll(() => idOf(display)).toBeUndefined();
+}
+
 test("a page tells the hub at once when it is hidden and when it is back", async ({ page }) => {
   const seen = watchConsole(page);
   await preparePage(page, "Kamera P");
@@ -550,6 +556,7 @@ test("a page tells the hub at once when it is hidden and when it is back", async
     [true, 2, 204],
   ]);
   expect(seen, "browser console must stay completely clean").toEqual([]);
+  await leave(page, "Kamera P");
 });
 
 test("a page back during a short ICE gap still tells the hub it is visible", async ({ page }) => {
@@ -565,6 +572,7 @@ test("a page back during a short ICE gap still tells the hub it is visible", asy
   await forceConnectionState(page, null);
   await expect.poll(() => told.map(([, visible]) => visible)).toEqual([false, true]);
   expect(told[1][0], "the same session").toBe(told[0][0]);
+  await leave(page, "Kamera G");
 });
 
 test("a session built while the page is hidden is told as hidden", async ({ page }) => {
@@ -579,6 +587,7 @@ test("a session built while the page is hidden is told as hidden", async ({ page
   await expect.poll(() => told.length, { timeout: 15000 }).toBe(2);
   expect(told[1][0], "a new session").not.toBe(told[0][0]);
   expect(told[1][1]).toBe(false);
+  await leave(page, "Kamera B2");
 });
 
 test("a message about the page that got lost is sent again", async ({ page }) => {
@@ -591,6 +600,7 @@ test("a message about the page that got lost is sent again", async ({ page }) =>
   await setVisibility(page, "hidden");
   await expect.poll(() => told.map(([, visible, seq]) => [visible, seq]), { timeout: 8000 }).toEqual([[false, 1]]);
   expect(lost).toBe(2);
+  await leave(page, "Kamera L");
 });
 
 test("a page that went offline reports the network on the reconnect", async ({ page, context }) => {

@@ -48,8 +48,8 @@ use crate::turn::{refresh_wait_s, TurnMinter, TURN_REFRESH_RETRY_S, TURN_TTL_S};
 use crate::vban_jitter::NetworkFillStats;
 use crate::webrtc_room::{RoomSlots, TxPacket};
 use crate::webrtc_signal::{
-    filter_offer_candidates, offer_candidate_ips, pending_cap, OfferRequest, PhoneId, RefusalLog,
-    SignalError, SlotTable,
+    filter_offer_candidates, offer_candidate_ips, pending_cap, OfferRequest, PageBody, PhoneId,
+    RefusalLog, SignalError, SlotTable,
 };
 use crate::webrtc_turn::{
     advertise_relayed, turn_udp_server, TurnCreds, TurnFacet, TurnOptions, TurnRelay,
@@ -421,7 +421,7 @@ enum Command {
     /// The page was hidden (screen locked, another app in front) or is visible again.
     PageVisible {
         id: PhoneId,
-        visible: bool,
+        said: PageBody,
         reply: oneshot::Sender<Result<(), SignalError>>,
     },
     Close {
@@ -530,8 +530,8 @@ impl WebrtcHandle {
 
     /// The phone's page was hidden or is visible again (intercom#36). An id the hub no longer has
     /// is not an error: a page back from the lock screen may outlive its session.
-    pub async fn page_visible(&self, id: PhoneId, visible: bool) -> Result<(), SignalError> {
-        self.ask(|reply| Command::PageVisible { id, visible, reply })
+    pub async fn page_visible(&self, id: PhoneId, said: PageBody) -> Result<(), SignalError> {
+        self.ask(|reply| Command::PageVisible { id, said, reply })
             .await
     }
 
@@ -895,6 +895,8 @@ struct Phone {
     /// Since when its page is hidden, as the page said (intercom#36): on its end line, so a phone
     /// that locked its screen and never came back is explained.
     hidden_since: Option<Instant>,
+    /// The newest `seq` its page sent with that; an older message is ignored.
+    page_seq: u64,
 }
 
 struct PendingReservation {
@@ -1205,11 +1207,16 @@ impl NetTask {
                 }
                 let _ = reply.send(r);
             }
-            Command::PageVisible { id, visible, reply } => {
-                if let Some(p) = self.phones.iter_mut().find(|p| p.id == id) {
+            Command::PageVisible { id, said, reply } => {
+                if let Some(p) = self
+                    .phones
+                    .iter_mut()
+                    .find(|p| p.id == id && said.seq >= p.page_seq)
+                {
+                    p.page_seq = said.seq;
                     // A repeated "hidden" keeps the first one's time.
                     p.hidden_since =
-                        (!visible).then(|| p.hidden_since.unwrap_or_else(Instant::now));
+                        (!said.visible).then(|| p.hidden_since.unwrap_or_else(Instant::now));
                 }
                 let _ = reply.send(Ok(()));
             }
@@ -1387,6 +1394,7 @@ impl NetTask {
             last_relay_rx: None,
             away,
             hidden_since: None,
+            page_seq: 0,
         });
         // Its offer's addresses get a TURN permission now, before its first check comes.
         self.update_turn_wanted(Instant::now());

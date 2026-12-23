@@ -102,6 +102,8 @@ struct SessionState {
     last_phone_id: Option<String>,
     /// The media watchdog's last mark.
     media_seen: Option<MediaSeen>,
+    /// Counts this page's messages about its visibility (`tell_page`).
+    page_seq: u32,
 }
 
 /// The phone page: its state (the old `app.js` globals) and the signals its view shows.
@@ -473,17 +475,43 @@ impl Phone {
         self.set_conn(Conn::Connected, "");
         // A session built while the page is in the background: the hub takes a new one as visible.
         if !js::page_visible() {
-            self.tell_page(false);
+            self.tell_page();
         }
     }
 
-    /// The page's visibility for the hub, while a session is up.
-    fn tell_page(&self, visible: bool) {
-        if self.conn() == Conn::Connected {
-            if let Some(id) = self.phone_id() {
-                tell_page_visible(&id, visible);
-            }
+    /// Tell the hub whether the page is visible (intercom#36): a phone that locks its screen and
+    /// never comes back is then explained. Told whenever the hub gave this session an id, also in
+    /// an ICE gap (the session may heal). A lost message is sent again, with what holds by then;
+    /// `seq` lets the hub ignore one that arrives late.
+    fn tell_page(self: &Rc<Self>) {
+        if self.phone_id().is_none() {
+            return;
         }
+        let seq = {
+            let mut s = self.s.borrow_mut();
+            s.page_seq += 1;
+            s.page_seq
+        };
+        let me = self.clone();
+        spawn_local(async move {
+            for attempt in 0..PAGE_TELL_TRIES {
+                if attempt > 0 {
+                    js::sleep(PAGE_TELL_RETRY_MS).await;
+                }
+                if me.s.borrow().page_seq != seq {
+                    return; // a newer message took over
+                }
+                let Some(id) = me.phone_id() else {
+                    return;
+                };
+                if send_page_visible(&id, js::page_visible(), seq)
+                    .await
+                    .is_ok()
+                {
+                    return;
+                }
+            }
+        });
     }
 
     // ---- The media watchdog (issue 36) -------------------------------------------------------
@@ -651,25 +679,24 @@ async fn post_offer(body: &str) -> Result<String, ()> {
     }
 }
 
-/// Tell the hub the page was hidden or is visible again (intercom#36): a phone that locks its
-/// screen and never comes back is then explained. Best effort, never awaited.
-fn tell_page_visible(id: &str, visible: bool) {
+/// How often one message about the page's visibility is tried, and the wait between.
+const PAGE_TELL_TRIES: u32 = 3;
+const PAGE_TELL_RETRY_MS: u64 = 2_000;
+
+/// `POST /api/phone/<id>/page`; `Err` when nothing answered.
+async fn send_page_visible(id: &str, visible: bool, seq: u32) -> Result<(), ()> {
     let url = format!(
         "/api/phone/{}/page",
         String::from(js_sys::encode_uri_component(id))
     );
-    net::fire(
-        &url,
-        &[
-            ("method", JsValue::from_str("POST")),
-            ("headers", net::json_headers()),
-            (
-                "body",
-                JsValue::from_str(&format!("{{\"visible\":{visible}}}")),
-            ),
-            ("keepalive", JsValue::TRUE),
-        ],
-    );
+    let body = format!("{{\"visible\":{visible},\"seq\":{seq}}}");
+    let init = [
+        ("method", JsValue::from_str("POST")),
+        ("headers", net::json_headers()),
+        ("body", JsValue::from_str(&body)),
+        ("keepalive", JsValue::TRUE),
+    ];
+    net::fetch_plain(&url, &init, None).await.map(|_| ())
 }
 
 /// Tell the hub a phone left (its slot frees at once). Best effort, never awaited.
