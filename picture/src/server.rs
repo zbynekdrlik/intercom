@@ -183,7 +183,12 @@ fn wishes(id: u64, mut conn: UnixStream, shared: &Shared) {
         }
         for wish in buf[..n].iter().filter_map(|b| Wish::from_byte(*b)) {
             match wish {
-                Wish::Watch(s) => shared.watched[s.index()].store(true, Ordering::Release),
+                // A new hub takes nothing before a key picture, and the encoder may still run on
+                // from the hub before it.
+                Wish::Watch(s) => {
+                    shared.key[s.index()].store(true, Ordering::Release);
+                    shared.watched[s.index()].store(true, Ordering::Release);
+                }
                 Wish::Idle(s) => shared.watched[s.index()].store(false, Ordering::Release),
                 Wish::Key(s) => shared.key[s.index()].store(true, Ordering::Release),
             }

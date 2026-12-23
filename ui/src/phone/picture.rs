@@ -57,9 +57,11 @@ impl Phone {
     /// The pictures decoded so far in this session, every MEDIA_CHECK_MS.
     pub(super) fn picture_decoded(&self, frames: Option<f64>) {
         let moves = self.p.borrow_mut().seen.moves(frames, js::now());
-        // Decoded is not yet on the screen, nor ready for the iPhone's player.
+        // Decoded is not yet on the screen, nor ready for the iPhone's player; a paused video
+        // decodes on and stands still.
         let video = self.refs.video.get_untracked();
-        self.show_picture(moves && video.is_some_and(|v| v.ready_state() >= 2));
+        self.show_picture(moves && video.is_some_and(|v| v.ready_state() >= 2 && !v.paused()));
+        self.play_picture();
     }
 
     pub(super) fn show_picture(&self, on: bool) {

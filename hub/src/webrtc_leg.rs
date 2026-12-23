@@ -114,6 +114,8 @@ pub struct WebrtcShared {
     pub phones_pending: AtomicU64,
     pub sessions_never_connected: AtomicU64,
     pub send_errors: AtomicU64,
+    /// Datagrams dropped because the socket's send buffer was full.
+    pub send_full: AtomicU64,
     pub rx_refused: AtomicU64,
     pub room_ticks: AtomicU64,
     pub room_packets: AtomicU64,
@@ -177,6 +179,8 @@ pub struct WebrtcFacet {
     pub sessions_never_connected: u64,
     /// Sends the kernel refused (not a full buffer): a warning per change of state, not per packet.
     pub send_errors: u64,
+    /// Datagrams dropped because the socket's send buffer was full (many phones' pictures at once).
+    pub send_full: u64,
     /// Datagrams no phone accepted (stray, late, or for a phone that left).
     pub rx_refused: u64,
     /// Room ticks (one per 20 ms), the packets they handed to the network task, and the ones the
@@ -235,6 +239,7 @@ impl WebrtcShared {
             phones_pending: ld(&self.phones_pending),
             sessions_never_connected: ld(&self.sessions_never_connected),
             send_errors: ld(&self.send_errors),
+            send_full: ld(&self.send_full),
             rx_refused: ld(&self.rx_refused),
             room_ticks: ld(&self.room_ticks),
             room_packets: ld(&self.room_packets),
@@ -954,8 +959,8 @@ struct PhoneVideo {
     mid: Mid,
     pt: Pt,
     gate: PictureGate,
-    /// What str0m was last told to look for on its line, bits a second.
-    room: u64,
+    /// What str0m was told last: the stream's rate it looks for, and the rate to pad up to.
+    told: (u32, u32),
 }
 
 impl Phone {
@@ -988,11 +993,13 @@ impl Phone {
             None => {}
         }
         let aim = video.gate.aim().map_or(0, |s| rates[s.index()]);
-        let room = (f64::from(aim) * ROOM) as u64;
-        if room != video.room {
-            video.room = room;
-            let room = Bitrate::bps(room);
-            self.rtc.bwe().set_bitrate(Bitrate::ZERO, room);
+        // While the line is probed, padding fills it up to the estimate and stops when it queues.
+        let padded = if video.gate.probing() { aim } else { 0 };
+        if (aim, padded) != video.told {
+            video.told = (aim, padded);
+            let room = Bitrate::bps((f64::from(aim) * ROOM) as u64);
+            let padded = Bitrate::bps(u64::from(padded));
+            self.rtc.bwe().set_bitrate(padded, room);
         }
     }
 }
@@ -1830,7 +1837,9 @@ impl NetTask {
                         );
                     }
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    self.shared.send_full.fetch_add(1, Ordering::Relaxed);
+                }
                 Err(e) => {
                     self.shared.send_errors.fetch_add(1, Ordering::Relaxed);
                     if let Some(count) = self.turn_send_fail.fail() {
@@ -1971,7 +1980,9 @@ fn poll_phone(
                             );
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        shared.send_full.fetch_add(1, Ordering::Relaxed);
+                    }
                     Err(e) => {
                         shared.send_errors.fetch_add(1, Ordering::Relaxed);
                         if let Some(count) = phone.send_fail.fail() {
@@ -2066,7 +2077,7 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
                         mid: m.mid,
                         pt,
                         gate: PictureGate::new(Stream::Large, Instant::now()),
-                        room: 0,
+                        told: (0, 0),
                     })
                 }
                 None => {

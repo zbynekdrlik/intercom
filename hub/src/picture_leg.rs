@@ -185,27 +185,60 @@ impl Serialize for PictureStateRef {
     }
 }
 
-/// The pictures' time on the phones' 90 kHz clock: the steps of the grid, and over a break (a new
-/// writer, another machine's clock) the time that really passed.
+/// The pictures' time on the phones' 90 kHz clock. The grid gives it, so both streams of one picture
+/// have the same time and the arrival's jitter does not show. Over a break (a new writer, another
+/// machine's clock, one that was set back) the time that really passed counts.
 #[derive(Debug, Default)]
 pub struct RtpClock {
-    ticks: u64,
-    last: Option<(i64, Instant)>,
+    newest: Option<Newest>,
+    /// Each stream's last grid since the last break.
+    grids: [Option<i64>; 2],
+    /// Each stream's last ticks: no two pictures of a stream share a time.
+    ticks: [Option<u64>; 2],
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Newest {
+    grid_ns: i64,
+    /// Its time since the first picture.
+    ns: i64,
+    seen: Instant,
+}
+
+/// How far apart two pictures may be and still be told by the grid.
+const ONE_BREAK_NS: i64 = 1_000_000_000;
+
 impl RtpClock {
-    pub fn at(&mut self, _stream: Stream, grid_ns: i64, now: Instant) -> u64 {
-        if let Some((grid, seen)) = self.last {
-            let step = grid_ns.saturating_sub(grid);
-            let ns = if (1..=1_000_000_000).contains(&step) {
-                step as u128
-            } else {
-                now.saturating_duration_since(seen).as_nanos()
-            };
-            self.ticks += (ns * 90_000).div_ceil(1_000_000_000) as u64;
+    pub fn at(&mut self, stream: Stream, grid_ns: i64, now: Instant) -> u64 {
+        let newest = self.newest.unwrap_or(Newest {
+            grid_ns,
+            ns: 0,
+            seen: now,
+        });
+        let step = grid_ns.saturating_sub(newest.grid_ns);
+        let onward = self.grids[stream.index()].is_none_or(|last| grid_ns > last);
+        let whole = (-ONE_BREAK_NS..=ONE_BREAK_NS).contains(&step) && onward;
+        let passed = now.saturating_duration_since(newest.seen).as_nanos();
+        let ns = if whole {
+            (newest.ns + step).max(0)
+        } else {
+            self.grids = [None; 2];
+            newest.ns + i64::try_from(passed).unwrap_or(0)
+        };
+        self.grids[stream.index()] = Some(grid_ns);
+        // the other stream's picture may be a little older than the newest one
+        if self.newest.is_none() || !whole || step > 0 {
+            self.newest = Some(Newest {
+                grid_ns,
+                ns,
+                seen: now,
+            });
         }
-        self.last = Some((grid_ns, now));
-        self.ticks
+        let ticks = (ns as u128 * 90_000 / 1_000_000_000) as u64;
+        let last = &mut self.ticks[stream.index()];
+        let ticks = last.map_or(ticks, |last| ticks.max(last + 1));
+        *last = Some(ticks);
+        ticks
     }
 }
 
@@ -389,8 +422,8 @@ mod tests {
             let at = t + ms(33 * n);
             let large = c.at(Stream::Large, grid(n + 1), at) - start;
             assert_eq!(large, (n + 1) * 33_333_333 * 90_000 / 1_000_000_000);
-            // the small one comes a little later, now and then after the large one's next picture
-            let of = if n % 7 == 0 { n } else { n + 1 };
+            // the small one comes a little later, at first even after the large one's next picture
+            let of = if n < 150 { n } else { n + 1 };
             let small = c.at(Stream::Small, grid(of), at + ms(4)) - start;
             assert_eq!(small, of * 33_333_333 * 90_000 / 1_000_000_000);
         }

@@ -218,9 +218,9 @@ async fn a_weak_line_gets_the_small_picture_and_keeps_its_sound() {
     assert!(got.iter().all(|g| g.0 == Stream::Large));
     assert!(got.windows(2).all(|w| w[1].1 == w[0].1 + 1));
 
-    // the line gets better: the large one comes back by itself
+    // the line gets better: the large one comes back by itself, within three probes
     weak.line.store(0, Ordering::Relaxed);
-    until("the large one comes back", 40, || {
+    until("the large one comes back", 70, || {
         weak.pictures().last().is_some_and(|p| p.0 == Stream::Large)
     })
     .await;

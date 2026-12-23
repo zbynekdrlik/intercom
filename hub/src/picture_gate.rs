@@ -20,9 +20,9 @@ pub const MAX_BEHIND: Duration = Duration::from_secs(1);
 pub const FIRST_PAUSE: Duration = Duration::from_secs(5);
 pub const LONGEST_PAUSE: Duration = Duration::from_secs(40);
 pub const STEADY: Duration = Duration::from_secs(60);
-/// How long the probing of a line may take. str0m tells the average of its last three seconds, so
-/// what it thought before the probe counts for that long.
-pub const PROBE_FOR: Duration = Duration::from_secs(5);
+/// How long the probing of a line may take. str0m's two short bursts tell at once, unless a busy
+/// phone takes them in late; then the estimate climbs with the padding, by a sixth each second.
+pub const PROBE_FOR: Duration = Duration::from_secs(10);
 
 /// What to do with a picture for this phone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -113,6 +113,11 @@ impl PictureGate {
         }
     }
 
+    /// Whether its line is probed for the next step up.
+    pub fn probing(&self) -> bool {
+        self.probing.is_some()
+    }
+
     /// Whether its pictures come.
     pub fn flows(&self) -> bool {
         self.has.is_some()
@@ -126,8 +131,11 @@ impl PictureGate {
         }
         self.best = best;
         match (self.stream, best) {
-            (Some(Stream::Large), Stream::Small) => {
-                self.take(Some(Stream::Small));
+            (Some(stream), Stream::Small) => {
+                if stream != best {
+                    self.take(Some(best));
+                }
+                // no step up any more, also not one planned or probed for on the better path
                 self.try_at = None;
                 self.probing = None;
             }
@@ -360,7 +368,7 @@ mod tests {
             changes.iter().all(|c| *c == Change::Probe(Large)),
             "{changes:?}"
         );
-        // after 5, 10 and 20 s, and each probing takes five
+        // after 5, 10 and 20 s, and each probing takes ten
         assert_eq!(changes.len(), 3);
         assert!(r.sent[Small.index()] - before > 1790);
     }
@@ -407,7 +415,7 @@ mod tests {
     /// A step up was already planned on the Wi-Fi, or the line was just being probed for it.
     #[test]
     fn a_phone_that_leaves_the_lan_never_climbs_to_the_large_picture() {
-        for on_wifi in [s(1), s(7)] {
+        for on_wifi in [s(2), s(7)] {
             let mut r = rig(Large);
             r.line(2_000_000);
             r.play(on_wifi);
