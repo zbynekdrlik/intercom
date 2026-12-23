@@ -20,7 +20,8 @@ paths:
 - A main run: all gates -> `release-tag` pushes `vX.Y.Z` (refuses a tag already on another commit)
   -> `release.yml` (workflow_call only) publishes `intercom-hub-linux-amd64.tar.gz` + `.sha256`
   with the binary that run built. Flat members, exactly: `intercom-hub` (0755),
-  `intercom-hub.service`, the four `intercom.*.toml`, `intercom-tray` (0755, intercom#34). A new
+  `intercom-hub.service`, the four `intercom.*.toml`, `intercom-tray` (0755, intercom#34),
+  `intercom-picture` (0755) and `intercom-picture.service` (intercom#103). A new
   TOML must be added to the shipped list in `release.yml` (the release fails when the repo's TOMLs
   differ from it).
 - The second package, `intercom-cambox-linux-amd64.tar.gz` + `.sha256` (intercom#55): the `rust` job
@@ -104,7 +105,7 @@ paths:
   (`webrtc-hub.js`, `adapter = "webrtc"`), on the base port + 4..6 (HTTP, VBAN, WebRTC UDP); the
   same binary, nothing extra to wire on CI. Since 1.9.43 (Janus removed) `phone.spec.js` runs
   there too (the phone UX on the real hub); the `phone` project keeps only the stub-hub specs
-  (`picture-sw`, `ice`), whose audio `quiet-phone.js` holds. A spec on that hub closes each page
+  (`ice`), whose audio `quiet-phone.js` holds. A spec on that hub closes each page
   with `runBeforeUnload: true` and waits for `webrtc.phones` to empty: Playwright's plain close
   fires no pagehide, so no DELETE, and the leftover sessions fill `webrtc.toml`'s 4 slots for
   ~25 s (the next offers get 503s, a console line).

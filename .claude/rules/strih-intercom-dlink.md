@@ -219,8 +219,7 @@ and the box's nginx keeps `127.0.0.1:8790`.
   already blocks the leg they stay empty; a count means that line was missing.
 - **Announcements:** a `bind` / `vban_bind` / `[webrtc] udp_bind` inside the Dante leg fails at
   start (`check_bind`); the WebRTC leg's default host candidates leave the Dante leg out
-  (`is_excluded` = `DanteGuard::is_dante`). NDI `connect` skips a source whose `p_url_address` is
-  Dante and keeps looking. (The Janus `rtp_bind` and Janus's own ICE candidates, camera-box#1499,
+  (`is_excluded` = `DanteGuard::is_dante`). (The Janus `rtp_bind` and Janus's own ICE candidates, camera-box#1499,
   went with Janus in 1.9.43.)
 - Tests: `hub/tests/it/dante_guard_25.rs`. It drives the real `IP_PKTINFO` on loopback (`lo` as the
   dlink iface) and the real accept loop (`DANTE_SUBNET` 127.0.0.0/8: closed with no byte; another

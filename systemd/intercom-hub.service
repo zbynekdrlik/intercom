@@ -23,6 +23,8 @@ StandardError=journal
 # and sandbox it. These directives intentionally do NOT restrict address families / DNS, so the
 # VBAN + camN.lan resolution the live bring-up (M1b/M4) exercises is untouched.
 DynamicUser=yes
+# The socket of intercom-picture.service (the phones' picture, intercom#103).
+SupplementaryGroups=video
 # The hub's own Dante device (intercom#5) keeps what Dante Controller sets (its name, subscriptions,
 # latency) in /var/lib/intercom-hub/dlink.toml: under ProtectSystem=strict only a StateDirectory is
 # writable. systemd creates it owned by the unit's user (the dynamic one, or the drop-in's User=).

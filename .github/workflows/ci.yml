@@ -106,18 +106,19 @@ jobs:
       - name: Check formatting
         run: cargo fmt --all -- --check
 
-      # Default features = the `ndi` picture path (libndi loaded at run time, so no SDK here).
       - name: Clippy (intercom members)
-        run: cargo clippy -p intercom-vban -p intercom-rig -p intercom-hub --all-targets --locked -- -D warnings
+        run: cargo clippy -p intercom-vban -p intercom-rig -p intercom-picture -p intercom-hub --all-targets --locked -- -D warnings
+
+      # The graphics driver is loaded at run time, so the code for the card builds here. Its tests
+      # need an NVIDIA card and run on dev1 (.claude/rules/phone-picture.md).
+      - name: Clippy (intercom-picture with the graphics card)
+        run: cargo clippy -p intercom-picture --features card --all-targets --locked -- -D warnings
 
       - name: Clippy (the cambox service and the shared audio crate)
         run: cargo clippy -p intercom-audio -p intercom-cambox --all-targets --locked -- -D warnings
 
-      - name: Clippy (intercom-hub, --no-default-features — stub picture path)
-        run: cargo clippy -p intercom-hub --no-default-features --all-targets --locked -- -D warnings
-
       - name: Test (intercom members)
-        run: cargo test -p intercom-vban -p intercom-rig -p intercom-hub --locked
+        run: cargo test -p intercom-vban -p intercom-rig -p intercom-picture -p intercom-hub --locked
 
       - name: Test (the cambox service and the shared audio crate)
         run: cargo test -p intercom-audio -p intercom-cambox --locked
@@ -132,11 +133,25 @@ jobs:
             echo "::error::intercom-cambox links the hub or its stack"; exit 1
           fi
 
-      - name: Test (intercom-hub, --no-default-features — stub picture path)
-        run: cargo test -p intercom-hub --no-default-features --locked
+      # intercom#103: a driver's fault must never reach the sound.
+      - name: The hub does not link the graphics card
+        run: |
+          set -euo pipefail
+          cargo tree -p intercom-hub -e normal --locked > hub-tree.txt
+          grep -q 'intercom-picture ' hub-tree.txt
+          if grep -E 'card-share|card-encode|[^a-z]ash ' hub-tree.txt; then
+            echo "::error::intercom-hub links the graphics card's code"; exit 1
+          fi
 
       - name: Build deployable binary (intercom-hub)
         run: cargo build --release --bins -p intercom-hub --locked
+
+      # After the hub and in a call of its own: cargo joins the features of what one call builds.
+      - name: Build the phones' picture (intercom-picture) and its recorded stand-in for the E2E
+        run: |
+          set -euo pipefail
+          cargo build --release -p intercom-picture --features card --bin intercom-picture --bin intercom-picture-clip --locked
+          target/release/intercom-picture --version
 
       # The binary and the routing TOMLs ship as one pair: every TOML must load in this binary.
       - name: Every routing TOML loads in the release binary
@@ -152,6 +167,15 @@ jobs:
           name: intercom-hub-linux-amd64
           if-no-files-found: error
           path: target/release/intercom-hub
+
+      - name: Upload the intercom-picture binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: intercom-picture-linux-amd64
+          if-no-files-found: error
+          path: |
+            target/release/intercom-picture
+            target/release/intercom-picture-clip
 
       # intercom#48 phase B: the phone page is the Leptos UI. The web-e2e job's stub hub
       # (tests/e2e/stub_hub.py) serves the SAME ui/dist this binary embeds, so it gets this build.
@@ -409,9 +433,9 @@ jobs:
   web-e2e:
     name: Phone PWA E2E (Playwright)
     # The real phone client (the Leptos UI, intercom#48 phase B): on the stdlib stub hub
-    # (tests/e2e/stub_hub.py, serving the rust job's ui/dist) for the picture and the
-    # ICE servers, Chromium at a phone viewport, and WebKit (the iPhone engine) for the
-    # service-worker picture specs (issue 1379). Every test asserts an empty browser console. The
+    # (tests/e2e/stub_hub.py, serving the rust job's ui/dist) for the ICE servers, Chromium at a
+    # phone viewport, and WebKit (the iPhone engine) for the picture in the call (intercom#103, a
+    # recorded H.264 stream). Every test asserts an empty browser console. The
     # cutter's level page (intercom#34) and the phone's audio and UX on the in-hub WebRTC leg
     # (intercom#42, the `webrtc` project, which starts and kills that hub itself; the only phone
     # transport since Janus was removed in 1.9.43) run on the REAL hub: the release binary the rust
@@ -439,7 +463,11 @@ jobs:
         with:
           name: intercom-hub-linux-amd64
           path: target/release
-      # An artifact does not keep the file mode.
+      - name: Download the recorded picture source (intercom-picture-clip)
+        uses: actions/download-artifact@v4
+        with:
+          name: intercom-picture-linux-amd64
+          path: target/release
       # The stub hub serves the phone page from ui/dist: the rust job's Trunk build, the same bytes
       # its hub binary embeds.
       - name: Download the web UI build (the rust job's ui/dist)
@@ -447,10 +475,11 @@ jobs:
         with:
           name: intercom-ui-dist
           path: ui/dist
-      - name: Make the hub binary executable
+      # An artifact does not keep the file mode.
+      - name: Make the binaries executable
         run: |
           set -euo pipefail
-          chmod 0755 target/release/intercom-hub
+          chmod 0755 target/release/intercom-hub target/release/intercom-picture-clip
           target/release/intercom-hub --version
       - name: python3 for the stub hub
         run: |
