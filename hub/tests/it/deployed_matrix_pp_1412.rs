@@ -41,8 +41,8 @@ fn strih_pp_matrix_loads_as_the_camera_intercom_without_a_program_out() {
     );
     assert!(m.webrtc_participant().is_some(), "the phones leg");
     assert_eq!(
-        m.video.as_ref().map(|v| v.ndi_source_name.as_str()),
-        Some("STRIH-PP (interkom)")
+        m.video.as_ref().map(|v| v.socket.to_str().unwrap()),
+        Some("/run/intercom-picture/picture.sock")
     );
     let mut sent: Vec<String> = m
         .vban_outputs()

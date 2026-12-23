@@ -66,7 +66,9 @@ fn main() -> anyhow::Result<()> {
         let mut writer = CardWriter::bind(&card, &ShareName::under(base, name)?, &spec, None)?;
         let mut last = vec![0; spec.slots];
         let start = Instant::now();
-        for n in 1u64.. {
+        let mut n = 0u64;
+        loop {
+            n += 1;
             let due = start + Duration::from_nanos(1_000_000_000 / 30) * n as u32;
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             let drawing = writer.begin();
@@ -109,5 +111,4 @@ fn main() -> anyhow::Result<()> {
             }
         }
     }
-    Ok(())
 }

@@ -1,31 +1,29 @@
-//! From vswitcher's picture on the graphics card to H.264 (vstack's `card-share` and
-//! `card-encode`). Nothing of a picture comes to the CPU but the finished packets.
+//! The program's Vulkan device, and its own copies of the pictures on it. `card-encode` takes a
+//! picture out of a share for one encoder only, and there are two streams: so each picture is copied
+//! here once for each stream, scaled on the way, and the encoders read the copies.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{anyhow, Context};
-use card_encode::vulkan::{CardEncoder, EncodeDevice, EncodeError, Packets, Requirements};
-use card_encode::{FrameRate, Profile, Settings, Use};
+use card_encode::vulkan::{EncodeDevice, Requirements};
 use card_share::vulkan::ash::{self, vk};
-use card_share::vulkan::{CardDevice, CardPictures, REQUIRED_EXTENSIONS};
-use card_share::{Event, Reconnecting, ShareName, ShareReader};
-use intercom_picture::server::PictureServer;
-use intercom_picture::wire::{Picture, Status};
+use card_share::vulkan::{shapes, CardDevice, CardPictures, Plane, REQUIRED_EXTENSIONS};
+use card_share::{Picture, PixelFormat, ShareReader, ShareSpec, MIN_SLOTS};
 
-/// vswitcher writes on every step of the grid, 30 a second, also when nothing moves. No new number
-/// for this long = it stopped (its answer on intercom#103).
-const STOPPED_AFTER: Duration = Duration::from_millis(200);
-/// How long the card may take to finish a picture that was offered.
-const FINISH_WITHIN: Duration = Duration::from_millis(20);
-const STATUS_EVERY: Duration = Duration::from_secs(1);
-const RECONNECT_AFTER: Duration = Duration::from_millis(500);
+/// More than a copy takes on a busy card. Past it the driver hangs.
+const COPY_WITHIN: Duration = Duration::from_secs(2);
 
 /// The program's Vulkan device. It lives until the process ends.
 pub struct Card {
-    share: CardDevice,
-    encode: EncodeDevice,
-    _device: ash::Device,
+    pub share: CardDevice,
+    pub encode: EncodeDevice,
+    device: ash::Device,
+    /// For the copies. The encoder has a queue of its own.
+    queue: vk::Queue,
+    family: u32,
+    commands: vk::CommandBuffer,
+    fence: vk::Fence,
+    memories: vk::PhysicalDeviceMemoryProperties,
     _instance: ash::Instance,
     _entry: ash::Entry,
 }
@@ -34,7 +32,7 @@ impl Card {
     /// The first card that writes H.264.
     pub fn open() -> anyhow::Result<Self> {
         // SAFETY: the system's Vulkan loader; every handle below comes from the call before, and
-        // all of them live in the returned value, which `main` never drops before its streams.
+        // all of them live until the process ends: nothing here is ever destroyed.
         unsafe {
             let entry = ash::Entry::load().context("no Vulkan on this machine (libvulkan.so.1)")?;
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_2);
@@ -53,19 +51,205 @@ impl Card {
                 };
                 let device = device(&instance, physical, &needs)?;
                 let share = CardDevice::new(&instance, physical, &device)?;
-                let encode = EncodeDevice::new(&instance, physical, &device, 0)?;
+                let encode = EncodeDevice::new(&instance, physical, &device, 1)?;
                 let name = instance.get_physical_device_properties(physical);
                 let name = name.device_name_as_c_str().unwrap_or(c"?").to_owned();
                 tracing::info!(card = ?name, "the card encodes");
+                let family = needs.copy_family;
+                let info = vk::CommandPoolCreateInfo::default()
+                    .queue_family_index(family)
+                    .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
+                let info = vk::CommandBufferAllocateInfo::default()
+                    .command_pool(device.create_command_pool(&info, None)?)
+                    .command_buffer_count(1);
+                let commands = device.allocate_command_buffers(&info)?;
                 return Ok(Self {
                     share,
                     encode,
-                    _device: device,
+                    queue: device.get_device_queue(family, 0),
+                    family,
+                    commands: commands[0],
+                    fence: device.create_fence(&vk::FenceCreateInfo::default(), None)?,
+                    memories: instance.get_physical_device_memory_properties(physical),
+                    device,
                     _instance: instance,
                     _entry: entry,
                 });
             }
             Err(why)
+        }
+    }
+
+    /// Images of the program's own for one picture of this size.
+    pub fn images(&self, format: PixelFormat, width: u32, height: u32) -> anyhow::Result<Images> {
+        let shapes = shapes(&ShareSpec {
+            width,
+            height,
+            format,
+            slots: MIN_SLOTS,
+        })?;
+        let mut images = Images {
+            planes: Vec::new(),
+            memory: Vec::new(),
+            fresh: true,
+            device: self.device.clone(),
+        };
+        for shape in shapes {
+            let info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(shape.format)
+                .extent(shape.extent.into())
+                .mip_levels(1)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST);
+            // SAFETY: plain creation on a live device; `images` frees them, also on an error.
+            unsafe {
+                let image = self.device.create_image(&info, None)?;
+                images.planes.push(Plane {
+                    image,
+                    format: shape.format,
+                    extent: shape.extent,
+                });
+                let needs = self.device.get_image_memory_requirements(image);
+                let types = &self.memories.memory_types_as_slice();
+                let on_card = (0u32..)
+                    .zip(types.iter())
+                    .find(|(i, t)| {
+                        needs.memory_type_bits & (1 << i) != 0
+                            && t.property_flags
+                                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    })
+                    .context("no memory on the card for a picture")?;
+                let info = vk::MemoryAllocateInfo::default()
+                    .allocation_size(needs.size)
+                    .memory_type_index(on_card.0);
+                let memory = self.device.allocate_memory(&info, None)?;
+                images.memory.push(memory);
+                self.device.bind_image_memory(image, memory, 0)?;
+            }
+        }
+        Ok(images)
+    }
+
+    /// Copy `picture` into each of `to`, at their size, and wait until the card has done it.
+    /// `false` = the writer came round meanwhile, and the copies are worth nothing.
+    ///
+    /// # Safety
+    /// `from` was opened on this card, `picture` is acquired by this call alone, and the card reads
+    /// none of `to` any more.
+    pub unsafe fn copy(
+        &self,
+        from: &CardPictures,
+        share: &ShareReader,
+        picture: &Picture,
+        to: &mut [&mut Images],
+    ) -> anyhow::Result<bool> {
+        let (device, c) = (&self.device, self.commands);
+        let general = vk::ImageLayout::GENERAL;
+        let copies = vk::PipelineStageFlags::TRANSFER;
+        let source = from.planes(picture);
+        // SAFETY: the caller's contract. The last copy has finished (the fence below), so its
+        // commands are free, and this thread alone uses the queue.
+        unsafe {
+            let once = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            device.begin_command_buffer(c, &once)?;
+            let read = vk::AccessFlags::TRANSFER_READ;
+            from.record_acquire(c, picture, self.family, copies, read);
+            for images in to.iter_mut() {
+                if std::mem::take(&mut images.fresh) {
+                    images.record_layout(c);
+                }
+                for (a, b) in source.iter().zip(&images.planes) {
+                    let whole = vk::ImageSubresourceLayers::default()
+                        .aspect_mask(vk::ImageAspectFlags::COLOR)
+                        .layer_count(1);
+                    let region = vk::ImageBlit::default()
+                        .src_subresource(whole)
+                        .src_offsets(corners(a.extent))
+                        .dst_subresource(whole)
+                        .dst_offsets(corners(b.extent));
+                    // at exactly half the size this is the mean of each four
+                    let how = vk::Filter::LINEAR;
+                    device.cmd_blit_image(c, a.image, general, b.image, general, &[region], how);
+                }
+            }
+            device.end_command_buffer(c)?;
+            let commands = [c];
+            let info = vk::SubmitInfo::default().command_buffers(&commands);
+            device.queue_submit(self.queue, &[info], self.fence)?;
+            device
+                .wait_for_fences(&[self.fence], true, COPY_WITHIN.as_nanos() as u64)
+                .context("the card does not finish a copy")?;
+            device.reset_fences(&[self.fence])?;
+        }
+        Ok(share.still_valid(picture))
+    }
+}
+
+fn corners(size: vk::Extent2D) -> [vk::Offset3D; 2] {
+    let far = vk::Offset3D {
+        x: size.width as i32,
+        y: size.height as i32,
+        z: 1,
+    };
+    [vk::Offset3D::default(), far]
+}
+
+/// One picture's images. Drop them when the card reads them no more.
+pub struct Images {
+    pub planes: Vec<Plane>,
+    memory: Vec<vk::DeviceMemory>,
+    /// Not in `GENERAL` yet.
+    fresh: bool,
+    device: ash::Device,
+}
+
+impl Images {
+    /// # Safety
+    /// `c` is being recorded.
+    unsafe fn record_layout(&self, c: vk::CommandBuffer) {
+        for plane in &self.planes {
+            let whole = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1);
+            let barrier = vk::ImageMemoryBarrier::default()
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::GENERAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(plane.image)
+                .subresource_range(whole);
+            // SAFETY: the caller's contract; nobody uses the image yet.
+            unsafe {
+                self.device.cmd_pipeline_barrier(
+                    c,
+                    vk::PipelineStageFlags::TOP_OF_PIPE,
+                    vk::PipelineStageFlags::TRANSFER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &[barrier],
+                )
+            };
+        }
+    }
+}
+
+impl Drop for Images {
+    fn drop(&mut self) {
+        // SAFETY: made on this device; the owner waited for the card.
+        unsafe {
+            for plane in &self.planes {
+                self.device.destroy_image(plane.image, None);
+            }
+            for memory in &self.memory {
+                self.device.free_memory(*memory, None);
+            }
         }
     }
 }
@@ -83,17 +267,12 @@ unsafe fn device(
             names.push(e.as_ptr());
         }
     }
-    let one = [1.0];
-    let mut families = vec![needs.copy_family, needs.encode_family];
-    families.dedup();
-    let queues: Vec<_> = families
-        .iter()
-        .map(|family| {
-            vk::DeviceQueueCreateInfo::default()
-                .queue_family_index(*family)
-                .queue_priorities(&one)
-        })
-        .collect();
+    let each = [1.0; 2];
+    let queues = [(needs.copy_family, 2), (needs.encode_family, 1)].map(|(family, count)| {
+        vk::DeviceQueueCreateInfo::default()
+            .queue_family_index(family)
+            .queue_priorities(&each[..count])
+    });
     let mut timeline =
         vk::PhysicalDeviceTimelineSemaphoreFeatures::default().timeline_semaphore(true);
     let mut sync = vk::PhysicalDeviceSynchronization2Features::default().synchronization2(true);
@@ -110,207 +289,4 @@ unsafe fn device(
         .push_next(&mut full);
     // SAFETY: the caller's contract; everything named here is what the two crates ask for.
     unsafe { instance.create_device(physical, &info, None) }.context("the card's device")
-}
-
-/// The share and what is made from it.
-pub struct Source {
-    card: Card,
-    server: Arc<PictureServer>,
-    share: Reconnecting,
-    rate: u32,
-    pictures: Option<CardPictures>,
-    encoder: Option<CardEncoder>,
-    /// The last picture taken, and when a new one came.
-    last: u64,
-    fresh_at: Option<Instant>,
-    status: Status,
-    said_at: Option<Instant>,
-}
-
-impl Source {
-    pub fn new(card: Card, name: ShareName, server: Arc<PictureServer>, rate: u32) -> Self {
-        Self {
-            card,
-            server,
-            share: Reconnecting::new(name, RECONNECT_AFTER),
-            rate,
-            pictures: None,
-            encoder: None,
-            last: 0,
-            fresh_at: None,
-            status: Status {
-                rate,
-                reason: Some("vswitcher's picture is not there yet".into()),
-                ..Status::default()
-            },
-            said_at: None,
-        }
-    }
-
-    /// One step: wait for a picture, at most a moment, and encode it when somebody watches. An
-    /// error means the card or its driver: the process ends and its unit starts it again.
-    pub fn step(&mut self) -> anyhow::Result<()> {
-        match self.share.wait(Duration::from_millis(100)) {
-            Event::Connected => self.connected(),
-            Event::Fresh => {
-                if let Err(e) = self.fresh() {
-                    return Err(anyhow!("encoding on the card failed: {e}"));
-                }
-            }
-            // only here: making an encoder takes longer than this limit
-            Event::Quiet if self.fresh_at.is_some_and(|t| t.elapsed() > STOPPED_AFTER) => {
-                self.fresh_at = None;
-                self.no_picture("vswitcher sends no new picture".into());
-            }
-            Event::Quiet => {}
-            Event::Down(why) => {
-                self.encoder = None;
-                self.pictures = None;
-                self.fresh_at = None;
-                self.no_picture(format!("vswitcher's picture is not there: {why}"));
-            }
-        }
-        if self.said_at.is_none_or(|t| t.elapsed() >= STATUS_EVERY) {
-            self.say();
-        }
-        Ok(())
-    }
-
-    fn say(&mut self) {
-        self.said_at = Some(Instant::now());
-        self.server.status(&self.status);
-    }
-
-    /// Logged when it changes, not on every attempt.
-    fn no_picture(&mut self, why: String) {
-        if self.status.reason.as_ref() == Some(&why) {
-            return;
-        }
-        tracing::warn!(reason = %why, "no picture");
-        self.status.source_live = false;
-        self.status.reason = Some(why);
-        self.say();
-    }
-
-    fn connected(&mut self) {
-        self.encoder = None;
-        self.pictures = None;
-        self.last = 0;
-        let Some(reader) = self.share.reader_mut() else {
-            return;
-        };
-        let spec = reader.spec();
-        tracing::info!(width = spec.width, height = spec.height, format = ?spec.format, "vswitcher's picture is there");
-        (self.status.width, self.status.height) = (spec.width, spec.height);
-        match CardPictures::open(&self.card.share, reader) {
-            Ok(pictures) => self.pictures = Some(pictures),
-            Err(e) => {
-                self.share.connect_again();
-                self.no_picture(format!("vswitcher's picture cannot be opened: {e}"));
-            }
-        }
-    }
-
-    fn fresh(&mut self) -> Result<(), EncodeError> {
-        let (Some(reader), Some(pictures)) = (self.share.reader(), &self.pictures) else {
-            return Ok(());
-        };
-        let newest = pictures.newest_finished(reader, FINISH_WITHIN);
-        let picture = newest.map_err(|e| EncodeError::Library(e.to_string()))?;
-        let Some(picture) = picture.filter(|p| p.number > self.last) else {
-            return Ok(());
-        };
-        self.last = picture.number;
-        self.fresh_at = Some(Instant::now());
-        if !self.status.source_live {
-            tracing::info!("vswitcher's pictures come");
-            self.status.source_live = true;
-            self.status.reason = None;
-            self.said_at = None;
-        }
-        if !self.server.watched() {
-            if self.encoder.take().is_some() {
-                tracing::info!("nobody watches: the encoder is closed");
-            }
-            return Ok(());
-        }
-        if self.encoder.is_none() {
-            self.encoder = Some(encoder(&self.card.encode, reader, self.rate, &self.server)?);
-        }
-        let Some(encoder) = &mut self.encoder else {
-            return Ok(());
-        };
-        let key = self.server.take_key();
-        // SAFETY: `pictures` were opened on this encoder's device, and each number is taken once.
-        let made = unsafe { encoder.encode_shared(pictures, reader, &picture, key) };
-        match made {
-            Ok(Some(_)) => {}
-            // the writer came round first: the next picture carries the wish
-            Ok(None) if key => self.server.want_key(),
-            Ok(None) => {}
-            Err(EncodeError::Library(why)) => {
-                tracing::warn!(%why, "a picture was not encoded; a new encoder is made");
-                self.encoder = None;
-            }
-            Err(e) => return Err(e),
-        }
-        Ok(())
-    }
-}
-
-/// An encoder for the share's pictures, and a thread that hands its packets to the hub.
-fn encoder(
-    device: &EncodeDevice,
-    reader: &ShareReader,
-    rate: u32,
-    server: &Arc<PictureServer>,
-) -> Result<CardEncoder, EncodeError> {
-    let spec = reader.spec();
-    let settings = Settings {
-        profile: Profile::H264ConstrainedBaseline,
-        input: spec.format,
-        width: spec.width,
-        height: spec.height,
-        frame_rate: FrameRate {
-            pictures: 30,
-            seconds: 1,
-        },
-        rate,
-        highest_rate: rate,
-        purpose: Use::Live,
-    };
-    let (encoder, packets) = CardEncoder::new(device, settings)?;
-    tracing::info!(rate, "somebody watches: the encoder runs");
-    let server = server.clone();
-    std::thread::Builder::new()
-        .name("packets".into())
-        .spawn(move || hand_over(packets, &server))
-        .map_err(|e| EncodeError::Library(e.to_string()))?;
-    Ok(encoder)
-}
-
-/// Until the encoder's end. A packet that was not written leaves a gap, which only a key picture
-/// closes.
-fn hand_over(mut packets: Packets, server: &PictureServer) {
-    loop {
-        match packets.next_packet(Duration::from_secs(1)) {
-            Ok(Some(p)) => server.picture(Picture {
-                key: p.key,
-                number: p.number,
-                grid_ns: p.grid_ns,
-                data: p.data,
-            }),
-            Ok(None) => {}
-            Err(EncodeError::Ended) => return,
-            Err(EncodeError::Library(why)) => {
-                tracing::warn!(%why, "a packet was not written");
-                server.want_key();
-            }
-            Err(e) => {
-                // the encoder's own calls report it too, and end the process
-                tracing::error!(error = %e, "the encoder's packets ended");
-                return;
-            }
-        }
-    }
 }

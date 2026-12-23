@@ -27,7 +27,7 @@
 //! The children are SUPERVISED: a spawn/exit is logged, and a died child is respawned with an
 //! exponential [`restart_backoff`]. The audio never blocks the tokio runtime — each direction runs on
 //! its OWN OS thread (the `pw-cat` stdin write / stdout read are blocking I/O), fed/drained through a
-//! channel + the shared jitter Arc exactly like [`crate::ndi_video`].
+//! channel + the shared jitter Arc.
 
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};

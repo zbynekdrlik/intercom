@@ -6,7 +6,10 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use intercom_picture::server::PictureServer;
-use intercom_picture::wire::{Header, Message, Picture, Status, Wish, HEADER_LEN};
+use intercom_picture::wire::{Header, Message, Picture, Status, Stream, Wish, HEADER_LEN};
+
+const L: Stream = Stream::Large;
+const S: Stream = Stream::Small;
 
 struct Rig {
     _dir: tempfile::TempDir,
@@ -50,6 +53,7 @@ fn read(conn: &mut UnixStream) -> std::io::Result<Message> {
 
 fn picture(number: u64, key: bool, len: usize) -> Picture {
     Picture {
+        stream: L,
         key,
         number,
         grid_ns: 1,
@@ -58,26 +62,26 @@ fn picture(number: u64, key: bool, len: usize) -> Picture {
 }
 
 fn watch(rig: &Rig, conn: &mut UnixStream) {
-    conn.write_all(&[Wish::Watch.byte()]).unwrap();
-    until("the wish arrives", || rig.server.watched());
+    conn.write_all(&[Wish::Watch(L).byte()]).unwrap();
+    until("the wish arrives", || rig.server.watched(L));
 }
 
 #[test]
 fn the_hub_says_when_to_encode_and_its_end_stops_it() {
     let rig = rig();
-    assert!(!rig.server.watched());
+    assert!(!rig.server.watched(L));
     let mut conn = hub(&rig);
     watch(&rig, &mut conn);
-    conn.write_all(&[Wish::Idle.byte()]).unwrap();
-    until("idle", || !rig.server.watched());
-    assert!(!rig.server.take_key());
-    conn.write_all(&[Wish::Watch.byte(), Wish::Key.byte()])
+    conn.write_all(&[Wish::Idle(L).byte()]).unwrap();
+    until("idle", || !rig.server.watched(L));
+    assert!(!rig.server.take_key(L));
+    conn.write_all(&[Wish::Watch(L).byte(), Wish::Key(L).byte()])
         .unwrap();
-    until("a key picture is wanted", || rig.server.take_key());
-    assert!(!rig.server.take_key(), "one wish, one key picture");
-    assert!(rig.server.watched());
+    until("a key picture is wanted", || rig.server.take_key(L));
+    assert!(!rig.server.take_key(L), "one wish, one key picture");
+    assert!(rig.server.watched(L));
     drop(conn);
-    until("nobody watches a hub that left", || !rig.server.watched());
+    until("nobody watches a hub that left", || !rig.server.watched(L));
 }
 
 #[test]
@@ -116,7 +120,7 @@ fn a_hub_that_does_not_read_holds_nothing_up_and_goes_on_from_a_key_picture() {
     }
     assert!(start.elapsed() < Duration::from_secs(2), "it waited");
     assert!(
-        rig.server.take_key(),
+        rig.server.take_key(L),
         "a key picture is wanted after a loss"
     );
     let mut last = 0;
@@ -161,4 +165,31 @@ fn a_socket_left_behind_is_replaced_and_a_file_is_not() {
     std::fs::write(&file, "mine").unwrap();
     assert!(PictureServer::bind(&file).is_err());
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine");
+}
+
+#[test]
+fn the_two_streams_are_watched_and_asked_for_apart() {
+    let rig = rig();
+    let mut conn = hub(&rig);
+    let wishes = [Wish::Watch(S), Wish::Key(S)].map(Wish::byte);
+    conn.write_all(&wishes).unwrap();
+    until("the small one is watched", || rig.server.watched(S));
+    until("its key picture is wanted", || rig.server.take_key(S));
+    assert!(!rig.server.watched(L) && !rig.server.take_key(L));
+    rig.server.picture(picture(1, true, 10));
+    // the large one's key picture does not open the small one
+    let small = |number, key| Picture {
+        stream: S,
+        ..picture(number, key, 10)
+    };
+    rig.server.picture(small(1, false));
+    rig.server.picture(small(2, true));
+    let got: Vec<Message> = (0..2).map(|_| read(&mut conn).unwrap()).collect();
+    assert_eq!(
+        got,
+        [
+            Message::Picture(picture(1, true, 10)),
+            Message::Picture(small(2, true))
+        ]
+    );
 }

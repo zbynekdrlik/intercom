@@ -8,11 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crate::wire::{encode, Message, Picture, Status, Wish};
+use crate::wire::{encode, Message, Picture, Status, Stream, Wish};
 
-/// Messages that may wait for the hub: a quarter of a second of pictures. A hub further behind
+/// Messages that may wait for the hub: a quarter of a second of both streams. A hub further behind
 /// loses pictures and gets a key picture.
-const WAITING: usize = 8;
+const WAITING: usize = 16;
 
 /// The socket and the hub on it.
 #[derive(Debug)]
@@ -23,8 +23,9 @@ pub struct PictureServer {
 #[derive(Debug, Default)]
 struct Shared {
     hub: Mutex<Option<Hub>>,
-    watched: AtomicBool,
-    key: AtomicBool,
+    /// By [`Stream::index`], as all pairs here.
+    watched: [AtomicBool; 2],
+    key: [AtomicBool; 2],
 }
 
 #[derive(Debug)]
@@ -33,7 +34,7 @@ struct Hub {
     queue: SyncSender<Vec<u8>>,
     conn: UnixStream,
     /// A picture was lost on the way: nothing but a key picture is of use to the hub.
-    needs_key: bool,
+    needs_key: [bool; 2],
 }
 
 impl Shared {
@@ -41,12 +42,18 @@ impl Shared {
         self.hub.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn nobody_watches(&self) {
+        for w in &self.watched {
+            w.store(false, Ordering::Release);
+        }
+    }
+
     /// The hub `id` is gone, unless a newer one took its place already.
     fn gone(&self, id: u64) {
         let mut hub = self.hub();
         if hub.as_ref().is_some_and(|h| h.id == id) {
             *hub = None;
-            self.watched.store(false, Ordering::Release);
+            self.nobody_watches();
             tracing::info!("the hub went away");
         }
     }
@@ -72,36 +79,41 @@ impl PictureServer {
         Ok(Self { shared })
     }
 
-    /// Whether a hub is there and a phone watches.
-    pub fn watched(&self) -> bool {
-        self.shared.watched.load(Ordering::Acquire)
+    /// Whether a hub is there and a phone watches this stream.
+    pub fn watched(&self, stream: Stream) -> bool {
+        self.shared.watched[stream.index()].load(Ordering::Acquire)
     }
 
     /// Whether the next picture has to be a key picture. Asking takes the wish; when that picture
     /// is not made, [`PictureServer::want_key`] puts it back.
-    pub fn take_key(&self) -> bool {
-        self.shared.key.swap(false, Ordering::AcqRel)
+    pub fn take_key(&self, stream: Stream) -> bool {
+        self.shared.key[stream.index()].swap(false, Ordering::AcqRel)
     }
 
-    pub fn want_key(&self) {
-        self.shared.key.store(true, Ordering::Release);
+    pub fn want_key(&self, stream: Stream) {
+        self.shared.key[stream.index()].store(true, Ordering::Release);
     }
 
     /// Hand a picture to the hub, if there is one. Never waits.
     pub fn picture(&self, picture: Picture) {
         let mut hub = self.shared.hub();
         let Some(h) = hub.as_mut() else { return };
-        if h.needs_key && !picture.key {
+        let stream = picture.stream;
+        let needs_key = &mut h.needs_key[stream.index()];
+        if *needs_key && !picture.key {
             return;
         }
         match h.queue.try_send(encode(&Message::Picture(picture))) {
-            Ok(()) => h.needs_key = false,
+            Ok(()) => *needs_key = false,
             Err(TrySendError::Full(_)) => {
-                if !h.needs_key {
-                    tracing::warn!("the hub is too slow: pictures dropped until a key picture");
+                if !*needs_key {
+                    tracing::warn!(
+                        ?stream,
+                        "the hub is too slow: pictures dropped until a key picture"
+                    );
                 }
-                h.needs_key = true;
-                self.want_key();
+                *needs_key = true;
+                self.want_key(stream);
             }
             Err(TrySendError::Disconnected(_)) => {}
         }
@@ -132,12 +144,12 @@ fn start(id: u64, conn: UnixStream, shared: &Arc<Shared>) -> std::io::Result<()>
     let (reads, writes) = (conn.try_clone()?, conn.try_clone()?);
     let old = {
         let mut hub = shared.hub();
-        shared.watched.store(false, Ordering::Release);
+        shared.nobody_watches();
         hub.replace(Hub {
             id,
             queue,
             conn,
-            needs_key: true,
+            needs_key: [true; 2],
         })
     };
     if let Some(old) = old {
@@ -171,9 +183,9 @@ fn wishes(id: u64, mut conn: UnixStream, shared: &Shared) {
         }
         for wish in buf[..n].iter().filter_map(|b| Wish::from_byte(*b)) {
             match wish {
-                Wish::Watch => shared.watched.store(true, Ordering::Release),
-                Wish::Idle => shared.watched.store(false, Ordering::Release),
-                Wish::Key => shared.key.store(true, Ordering::Release),
+                Wish::Watch(s) => shared.watched[s.index()].store(true, Ordering::Release),
+                Wish::Idle(s) => shared.watched[s.index()].store(false, Ordering::Release),
+                Wish::Key(s) => shared.key[s.index()].store(true, Ordering::Release),
             }
         }
     }

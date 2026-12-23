@@ -69,15 +69,10 @@ WEBRTC = {
     "turn": "cloudflare",
 }
 
-# The Interkom picture (MJPEG) config emitted into the `[video]` table (issue 1345 M3c). The hub
-# receives the `STRIH-SNV (interkom)` NDI source in LOW-bandwidth mode, decimates to `fps`, JPEG-encodes
-# at `jpeg_quality`, and serves it as `multipart/x-mixed-replace` at `/interkom.mjpeg`. Until issue
-# 1347 builds the `STRIH-SNV (interkom)` NDI output, the supervisor points `ndi_source_name` at
-# `CAM1 (usb)` (a config edit on the box, no code change / no re-generate).
+# The phones' picture (`[video]`, intercom#103): the socket of `intercom-picture`, which encodes
+# vswitcher's picture on the graphics card. The hub sends it in each phone's call.
 VIDEO = {
-    "ndi_source_name": "STRIH-SNV (interkom)",
-    "fps": 10,
-    "jpeg_quality": 70,
+    "socket": "/run/intercom-picture/picture.sock",
     "enabled": True,
 }
 
@@ -465,11 +460,8 @@ def render(model):
     out.append(f'learn_until = "{PHONES_LEARN_UNTIL}"')
     out.append("")
 
-    # The Interkom picture (issue 1345 M3c) — the NDI low-bandwidth → JPEG → /interkom.mjpeg pipe.
     out.append("[video]")
-    out.append(f'ndi_source_name = "{VIDEO["ndi_source_name"]}"')
-    out.append(f'fps = {VIDEO["fps"]}')
-    out.append(f'jpeg_quality = {VIDEO["jpeg_quality"]}')
+    out.append(f'socket = "{VIDEO["socket"]}"')
     out.append(f'enabled = {"true" if VIDEO["enabled"] else "false"}')
     out.append("")
 

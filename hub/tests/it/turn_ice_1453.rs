@@ -357,7 +357,6 @@ async fn spawn_hub(turn: TurnMinter) -> String {
     let (_tx, rx) = watch::channel(Arc::new(hub_state()));
     spawn(router(AppState {
         live: rx,
-        video: None,
         turn: Arc::new(turn),
         status: Arc::new(intercom_hub::status::StatusBoard::new()),
     }))

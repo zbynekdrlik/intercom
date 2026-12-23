@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use intercom_picture::wire::{Header, Message, Picture, Status, Wish, HEADER_LEN};
+use intercom_picture::wire::{Header, Message, Picture, Status, Stream, Wish, HEADER_LEN};
+
+const L: Stream = Stream::Large;
+const S: Stream = Stream::Small;
 
 /// Killed at the end, also when a test fails.
 struct Program(Child);
@@ -89,6 +92,17 @@ fn say(conn: &mut UnixStream, wish: Wish) {
     conn.write_all(&[wish.byte()]).unwrap();
 }
 
+/// Whether each picture has the grey the writer drew at its time.
+fn check_greys(dir: &Path, got: &[Picture]) {
+    let stream: Vec<u8> = got.iter().flat_map(|p| p.data.clone()).collect();
+    let greys = greys(dir, &stream);
+    assert_eq!(greys.len(), got.len());
+    for (p, grey) in got.iter().zip(greys) {
+        let drawn = 40 + (p.grid_ns / 1000) % 160;
+        assert!((i64::from(grey) - drawn).abs() <= 3, "{grey} for {drawn}");
+    }
+}
+
 /// The middle pixel's brightness in each picture, as ffmpeg decodes the stream.
 fn greys(dir: &Path, stream: &[u8]) -> Vec<u8> {
     let file = dir.join("out.h264");
@@ -117,7 +131,7 @@ fn the_pictures_on_the_card_come_out_as_h264_in_their_order() {
     let s = status(&mut hub, "the writer is seen", |s| s.source_live);
     assert_eq!((s.width, s.height, s.reason), (1920, 1080, None));
 
-    say(&mut hub, Wish::Watch);
+    say(&mut hub, Wish::Watch(L));
     let got: Vec<Picture> = (0..60).map(|_| picture(&mut hub)).collect();
     assert!(got[0].key);
     // SPS first, constrained baseline: what every phone decodes
@@ -127,16 +141,10 @@ fn the_pictures_on_the_card_come_out_as_h264_in_their_order() {
     assert!(got[1..].iter().all(|p| !p.key), "no key picture unasked");
     assert!(got.windows(2).all(|w| w[1].number == w[0].number + 1));
 
-    let stream: Vec<u8> = got.iter().flat_map(|p| p.data.clone()).collect();
-    let greys = greys(dir.path(), &stream);
-    assert_eq!(greys.len(), got.len());
-    for (p, grey) in got.iter().zip(greys) {
-        let drawn = 40 + (p.grid_ns / 1000) % 160;
-        assert!((i64::from(grey) - drawn).abs() <= 3, "{grey} for {drawn}");
-    }
+    check_greys(dir.path(), &got);
 
     // pictures from while ffmpeg ran still wait in the socket: the time counts, not their number
-    say(&mut hub, Wish::Key);
+    say(&mut hub, Wish::Key(L));
     let asked = Instant::now();
     while !picture(&mut hub).key {}
     assert!(asked.elapsed() < Duration::from_millis(500));
@@ -148,7 +156,7 @@ fn nobody_watching_stops_it_and_a_new_writer_is_found() {
     let (_program, mut hub) = program(dir.path());
     let s = status(&mut hub, "no writer yet", |s| !s.source_live);
     assert!(s.reason.is_some());
-    say(&mut hub, Wish::Watch);
+    say(&mut hub, Wish::Watch(L));
 
     let first = writer(dir.path());
     assert!(picture(&mut hub).key);
@@ -170,7 +178,7 @@ fn nobody_watching_stops_it_and_a_new_writer_is_found() {
     assert_eq!(false_alarm, None);
     assert!(p.key && p.number == 1, "{} {}", p.key, p.number);
 
-    say(&mut hub, Wish::Idle);
+    say(&mut hub, Wish::Idle(L));
     // what was on its way still comes, then only the status
     let quiet = Instant::now() + Duration::from_secs(3);
     let mut last_picture = Instant::now();
@@ -180,4 +188,39 @@ fn nobody_watching_stops_it_and_a_new_writer_is_found() {
         }
     }
     assert!(last_picture.elapsed() > Duration::from_secs(2));
+}
+
+#[test]
+fn both_streams_run_side_by_side_from_the_same_pictures() {
+    let dir = tempfile::tempdir().unwrap();
+    let _writer = writer(dir.path());
+    let (_program, mut hub) = program(dir.path());
+    say(&mut hub, Wish::Watch(S));
+    let first = picture(&mut hub);
+    assert!(first.key && first.stream == S);
+    say(&mut hub, Wish::Watch(L));
+    let mut streams = [vec![], vec![]];
+    streams[S.index()].push(first);
+    while streams.iter().any(|s| s.len() < 40) {
+        let p = picture(&mut hub);
+        streams[p.stream.index()].push(p);
+    }
+    for (stream, size) in [(L, "1920,1080"), (S, "960,540")] {
+        let got = &streams[stream.index()];
+        assert!(got[0].key, "{stream:?}");
+        assert!(got[1..].iter().all(|p| !p.key), "{stream:?}");
+        check_greys(dir.path(), got);
+        let seen = Command::new("ffprobe")
+            .args(["-v", "error", "-show_entries", "stream=width,height"])
+            .args(["-of", "csv=p=0"])
+            .arg(dir.path().join("out.h264"))
+            .output()
+            .unwrap();
+        assert_eq!(String::from_utf8_lossy(&seen.stdout).trim(), size);
+    }
+    // the same picture carries the same time in both
+    let times = |s: Stream| -> Vec<i64> { streams[s.index()].iter().map(|p| p.grid_ns).collect() };
+    let small = times(S);
+    let shared = times(L).iter().filter(|t| small.contains(t)).count();
+    assert!(shared > 20, "{shared}");
 }

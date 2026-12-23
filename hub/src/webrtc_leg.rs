@@ -31,7 +31,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use intercom_picture::wire::Stream;
 use serde::Serialize;
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::{SdpAnswer, SdpOffer};
 use str0m::config::CryptoProvider;
 use str0m::format::Codec;
@@ -44,6 +46,8 @@ use crate::dante_guard::DanteGuard;
 use crate::phone_away::AwayReport;
 use crate::phone_codec::RxDecoder;
 use crate::phone_pacing::{IntervalStats, FRAME_48K};
+use crate::picture_gate::{Change, PictureGate, Verdict};
+use crate::picture_leg::{PhonePicture, PictureFeed};
 use crate::turn::{refresh_wait_s, TurnMinter, TURN_REFRESH_RETRY_S, TURN_TTL_S};
 use crate::vban_jitter::NetworkFillStats;
 use crate::webrtc_room::{RoomSlots, TxPacket};
@@ -148,6 +152,9 @@ pub struct PhoneFacet {
     /// The hub's side of the pair its last datagram took: `host` (a host candidate) or `relay`
     /// (the hub's TURN relay, phase 3); `null` before the first.
     pub pair: Option<&'static str>,
+    /// Its picture (intercom#103): `large`, `small`, `waiting` for a key picture, or `off` = its line
+    /// carries none; `null` = its page takes none.
+    pub picture: Option<&'static str>,
 }
 
 /// The `/api/state` `webrtc` facet.
@@ -324,7 +331,20 @@ pub struct RtcFactory {
     crypto: Arc<CryptoProvider>,
     candidates: Vec<SocketAddr>,
     relay: RelayCandidate,
+    /// Whether the answers take a phone's video line (the hub has a picture, intercom#103).
+    picture: bool,
 }
+
+/// str0m's first guess of a phone's line. Its probes at the start (three and six times this) find
+/// a LAN's real capacity within a second, before the large picture is a second behind.
+const FIRST_ESTIMATE: Bitrate = Bitrate::kbps(2500);
+/// How often one phone is served before the others get their turn.
+const STEPS_AT_ONCE: u32 = 32;
+/// How far above a stream's own rate str0m looks for room.
+const ROOM: f64 = 1.25;
+/// H.264 constrained baseline and baseline as the browsers offer them, level 4.1 as
+/// `intercom-picture` writes it. The payload numbers are ours alone: the answer uses the phone's.
+const H264: [(u8, u8, u32); 2] = [(108, 109, 0x42e029), (127, 121, 0x420029)];
 
 impl RtcFactory {
     /// A factory for `candidates` with the build's crypto provider.
@@ -333,7 +353,13 @@ impl RtcFactory {
             crypto: Arc::new(str0m::crypto::from_feature_flags()),
             candidates,
             relay: Arc::new(Mutex::new(None)),
+            picture: false,
         }
+    }
+
+    /// Answer with a video line too.
+    pub fn with_picture(self, picture: bool) -> Self {
+        Self { picture, ..self }
     }
 
     /// The hub's host candidates.
@@ -346,7 +372,7 @@ impl RtcFactory {
         *self.relay.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// An ICE-lite, Opus-only `Rtc` answering `sdp` (the offer's implausible candidates dropped
+    /// An ICE-lite `Rtc` (Opus, and H.264 when the hub has a picture) answering `sdp` (the offer's implausible candidates dropped
     /// first): the hub never sends a connectivity check, it only answers the phone's. The answer
     /// carries every host candidate and the relayed one while the TURN allocation lives. Also
     /// returns the IPs of the offer's kept candidates (the TURN permissions this phone needs).
@@ -359,12 +385,22 @@ impl RtcFactory {
         let peers = offer_candidate_ips(&sdp);
         let offer =
             SdpOffer::from_sdp_string(&sdp).map_err(|e| SignalError::BadOffer(e.to_string()))?;
-        let mut rtc = RtcConfig::new()
+        let mut config = RtcConfig::new()
             .set_crypto_provider(self.crypto.clone())
             .set_ice_lite(true)
             .clear_codecs()
-            .enable_opus(true, false)
-            .build(Instant::now());
+            .enable_opus(true, false);
+        if self.picture {
+            // The estimate comes with str0m's pacer, which spreads out the video and lets the
+            // sound through at once.
+            config = config.enable_bwe(Some(FIRST_ESTIMATE));
+            for (pt, resend, profile) in H264 {
+                config
+                    .codec_config()
+                    .add_h264(pt.into(), Some(resend.into()), true, profile);
+            }
+        }
+        let mut rtc = config.build(Instant::now());
         for addr in &self.candidates {
             match Candidate::host(*addr, "udp") {
                 Ok(c) => {
@@ -579,6 +615,8 @@ pub struct WebrtcLegConfig {
     pub slots: Arc<RoomSlots>,
     pub shared: Arc<WebrtcShared>,
     pub dante_guard: Arc<DanteGuard>,
+    /// The phones' picture (intercom#103); `None` = sound only.
+    pub picture: Option<PictureFeed>,
 }
 
 /// Start the network task on the current tokio runtime, host candidates only. Returns the HTTP
@@ -609,7 +647,7 @@ pub fn start_webrtc_turn(
         .iter()
         .map(|ip| SocketAddr::new(*ip, local.port()))
         .collect();
-    let factory = Arc::new(RtcFactory::new(candidates.clone()));
+    let factory = Arc::new(RtcFactory::new(candidates.clone()).with_picture(cfg.picture.is_some()));
     let relay_candidate = factory.relay.clone();
     let turn = match &feed {
         TurnFeed::Off => None,
@@ -645,6 +683,7 @@ pub fn start_webrtc_turn(
         turn_send_fail: SendFailures::default(),
         relay_candidate,
         relay_published: None,
+        picture: cfg.picture,
     };
     task.publish();
     tokio::spawn(task.run(cmd_rx, pkt_rx, turn_in_rx));
@@ -905,6 +944,57 @@ struct Phone {
     hidden_since: Option<Instant>,
     /// The newest `seq` its page sent with that; an older message is ignored.
     page_seq: u64,
+    /// Its picture, once its offer's video line is there.
+    video: Option<PhoneVideo>,
+    /// Whether what the hub sends it (not the checks, which run on every pair) takes the relay.
+    tx_relay: bool,
+}
+
+struct PhoneVideo {
+    mid: Mid,
+    pt: Pt,
+    gate: PictureGate,
+    /// What str0m was last told to look for on its line, bits a second.
+    room: u64,
+}
+
+impl Phone {
+    /// Move its picture's time on, and tell str0m what to look for on its line.
+    fn tick_picture(&mut self, now: Instant, rates: [u32; 2]) {
+        let Some(video) = self.video.as_mut().filter(|_| self.connected) else {
+            return;
+        };
+        let best = if self.tx_relay {
+            Stream::Small
+        } else {
+            Stream::Large
+        };
+        video.gate.set_best(now, best);
+        match video.gate.tick(now, rates) {
+            Some(Change::Down(stream)) => {
+                self.changed = true;
+                tracing::info!(phone = %self.id.short(), display = %self.display, now = ?stream, relay = self.tx_relay, "picture: the phone's line does not carry it, one step down");
+            }
+            Some(Change::Up(stream)) => {
+                self.changed = true;
+                tracing::info!(phone = %self.id.short(), display = %self.display, now = ?stream, relay = self.tx_relay, "picture: the phone's line carries more, one step up");
+            }
+            // Measure from new: after a loss str0m sends no probe until its own estimate has grown
+            // back, which takes minutes. It starts with three and six times this.
+            Some(Change::Probe(stream)) => {
+                let from = Bitrate::bps(u64::from(rates[stream.index()] / 3));
+                self.rtc.bwe().reset(from);
+            }
+            None => {}
+        }
+        let aim = video.gate.aim().map_or(0, |s| rates[s.index()]);
+        let room = (f64::from(aim) * ROOM) as u64;
+        if room != video.room {
+            video.room = room;
+            let room = Bitrate::bps(room);
+            self.rtc.bwe().set_bitrate(Bitrate::ZERO, room);
+        }
+    }
 }
 
 struct PendingReservation {
@@ -973,6 +1063,20 @@ struct NetTask {
     /// The relayed candidate the answers carry (shared with the [`RtcFactory`]).
     relay_candidate: RelayCandidate,
     relay_published: Option<SocketAddr>,
+    picture: Option<PictureFeed>,
+}
+
+/// The next picture; never, without a picture.
+async fn next_picture(
+    pictures: &mut Option<mpsc::Receiver<Arc<PhonePicture>>>,
+) -> Arc<PhonePicture> {
+    match pictures {
+        Some(rx) => match rx.recv().await {
+            Some(p) => p,
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
 }
 
 fn ice_name(s: IceConnectionState) -> &'static str {
@@ -1029,6 +1133,7 @@ impl NetTask {
         mut turn_rx: mpsc::Receiver<(u32, SocketAddr, Vec<u8>)>,
     ) {
         let mut buf = vec![0u8; RECV_BUF];
+        let mut pictures = self.picture.as_mut().and_then(|f| f.pictures.take());
         let mut publish = tokio::time::interval(Duration::from_secs(1));
         publish.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         tracing::info!(
@@ -1059,6 +1164,7 @@ impl NetTask {
                 Some((epoch, from, data)) = turn_rx.recv() => self.receive_turn(epoch, &data, from),
                 Some(cmd) = cmd_rx.recv() => self.command(cmd),
                 Some(pkt) = pkt_rx.recv() => self.write_packet(&pkt),
+                p = next_picture(&mut pictures) => self.write_picture(&p),
                 _ = sleep => {}
                 _ = publish.tick() => self.publish(),
             }
@@ -1403,6 +1509,8 @@ impl NetTask {
             away,
             hidden_since: None,
             page_seq: 0,
+            video: None,
+            tx_relay: false,
         });
         // Its offer's addresses get a TURN permission now, before its first check comes.
         self.update_turn_wanted(Instant::now());
@@ -1438,6 +1546,58 @@ impl NetTask {
         }
     }
 
+    /// One picture to every phone whose stream it is, the same bytes to each.
+    fn write_picture(&mut self, p: &PhonePicture) {
+        let now = Instant::now();
+        let (picture, stream) = (&p.picture, p.picture.stream);
+        let mut needs_key = false;
+        for phone in &mut self.phones {
+            let Some(video) = phone.video.as_mut().filter(|_| phone.connected) else {
+                continue;
+            };
+            if phone.ending.is_some() {
+                continue;
+            }
+            let bytes = picture.data.len();
+            match video
+                .gate
+                .offer(now, stream, picture.number, picture.key, bytes)
+            {
+                Verdict::Skip => continue,
+                Verdict::NeedsKey => {
+                    needs_key = true;
+                    continue;
+                }
+                Verdict::Send => {}
+            }
+            let time = MediaTime::new(p.rtp_time, Frequency::NINETY_KHZ);
+            let Some(writer) = phone.rtc.writer(video.mid) else {
+                continue;
+            };
+            if let Err(e) = writer.write(video.pt, now, time, picture.data.clone()) {
+                // the sound goes on; the picture starts again from a key picture
+                tracing::warn!(phone = %phone.id.short(), error = %e, "webrtc: a picture was not written");
+                video.gate.lost();
+            }
+        }
+        if let Some(feed) = self.picture.as_mut().filter(|_| needs_key) {
+            feed.want_key(now, stream);
+        }
+    }
+
+    /// Which streams the phones get, for `intercom-picture` to encode, and how many get which.
+    fn tell_picture(&self) {
+        let Some(feed) = &self.picture else { return };
+        let mut counts = [0u64; 3];
+        for phone in self.phones.iter().filter(|p| p.connected) {
+            if let Some(video) = &phone.video {
+                counts[video.gate.stream().map_or(2, Stream::index)] += 1;
+            }
+        }
+        feed.watch([counts[0] > 0, counts[1] > 0]);
+        feed.shared.set_phones(counts);
+    }
+
     /// Feed time to every phone, send what they want to send, handle their events, drop the
     /// phones that ended and the reservations that expired. Returns when the next timeout is due.
     fn drive(&mut self, now: Instant) -> Instant {
@@ -1450,22 +1610,36 @@ impl NetTask {
         if let Some(turn) = self.turn.as_mut() {
             turn.handle_timeout(now, busy);
         }
+        let rates = self.picture.as_ref().map(|f| f.shared.rates());
         for phone in &mut self.phones {
-            if phone.ending.is_none() {
-                if let Err(e) = phone.rtc.handle_input(Input::Timeout(now)) {
-                    tracing::warn!(phone = %phone.id.short(), error = %e, "webrtc: timeout handling failed — dropping the phone");
-                    phone.ending.get_or_insert("rtc error");
-                }
+            if let Some(rates) = rates {
+                phone.tick_picture(now, rates);
             }
-            if let Some(t) = poll_phone(
-                phone,
-                &self.socket,
-                &self.candidates,
-                self.turn.as_mut(),
-                &self.slots,
-                &self.shared,
-            ) {
-                next = next.min(t);
+            let mut at = now;
+            for step in 1.. {
+                if phone.ending.is_none() {
+                    if let Err(e) = phone.rtc.handle_input(Input::Timeout(at)) {
+                        tracing::warn!(phone = %phone.id.short(), error = %e, "webrtc: timeout handling failed — dropping the phone");
+                        phone.ending.get_or_insert("rtc error");
+                    }
+                }
+                let Some(t) = poll_phone(
+                    phone,
+                    &self.socket,
+                    &self.candidates,
+                    self.turn.as_mut(),
+                    &self.slots,
+                    &self.shared,
+                ) else {
+                    break;
+                };
+                // str0m's pacer goes on a microsecond after each packet, and a sleep takes a
+                // millisecond at least: what is due before that is done now.
+                at = Instant::now();
+                if step == STEPS_AT_ONCE || t > at + Duration::from_micros(500) {
+                    next = next.min(t);
+                    break;
+                }
             }
             if phone.ending.is_none() && !phone.connected {
                 match phone.stun_at {
@@ -1532,6 +1706,7 @@ impl NetTask {
         if !self.sweep(now) && changed {
             self.publish();
         }
+        self.tell_picture();
         next.max(now + Duration::from_millis(1))
     }
 
@@ -1703,6 +1878,7 @@ impl NetTask {
                     .is_some_and(|t| now.saturating_duration_since(t) < MIC_ACTIVE_WINDOW),
                 mic_rate_ppm: self.slots.mic_rate_ppm(p.slot),
                 pair: p.via_relay.map(|r| if r { "relay" } else { "host" }),
+                picture: p.video.as_ref().map(|v| v.gate.name()),
             })
             .collect();
         self.shared
@@ -1758,7 +1934,11 @@ fn poll_phone(
                 // peer its permissions do not cover). str0m only ever answers a check or sends
                 // on a pair the phone validated (ICE-lite).
                 let relayed = turn.as_deref().and_then(TurnRelay::relayed);
-                match transmit_route(t.source, hosts, relayed) {
+                let route = transmit_route(t.source, hosts, relayed);
+                if !is_stun(&t.contents) {
+                    phone.tx_relay = route == TxRoute::Relay;
+                }
+                match route {
                     TxRoute::Host => {}
                     TxRoute::Relay => {
                         if let Some(relay) = turn.as_deref_mut() {
@@ -1874,6 +2054,26 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
                 log_phone_back(phone, reconnect_of, &a);
             }
         }
+        Event::MediaAdded(m) if m.kind == MediaKind::Video && phone.video.is_none() => {
+            let pt = phone.rtc.writer(m.mid).and_then(|w| {
+                w.payload_params()
+                    .find(|p| p.spec().codec == Codec::H264)
+                    .map(|p| p.pt())
+            });
+            match pt {
+                Some(pt) => {
+                    phone.video = Some(PhoneVideo {
+                        mid: m.mid,
+                        pt,
+                        gate: PictureGate::new(Stream::Large, Instant::now()),
+                        room: 0,
+                    })
+                }
+                None => {
+                    tracing::warn!(phone = %phone.id.short(), "picture: the phone takes no H.264, it gets no picture")
+                }
+            }
+        }
         Event::MediaAdded(m) => {
             if m.kind == MediaKind::Audio && phone.mid.is_none() {
                 phone.mid = Some(m.mid);
@@ -1885,6 +2085,16 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
                 if phone.pt.is_none() {
                     tracing::warn!(phone = %phone.id.short(), "webrtc: the phone's audio has no Opus — nothing will be sent to it");
                 }
+            }
+        }
+        Event::KeyframeRequest(_) => {
+            if let Some(video) = &mut phone.video {
+                video.gate.lost();
+            }
+        }
+        Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+            if let Some(video) = &mut phone.video {
+                video.gate.estimate(Instant::now(), estimate.as_u64());
             }
         }
         Event::MediaData(d) => {

@@ -13,7 +13,7 @@
 //!   subnet is not in a public repo.
 //!
 //! [`DanteGuard`] is the one place that decides; the TCP accept loop ([`crate::http_serve`]), the
-//! VBAN and WebRTC receive loops ([`crate::pktinfo`]) and the NDI discovery ask it. A refusal is
+//! VBAN and WebRTC receive loops ([`crate::pktinfo`]) ask it. A refusal is
 //! counted per port and warned once per port (§4: the PC's layout is only the second line of
 //! defence, so a refusal means that line was not there).
 

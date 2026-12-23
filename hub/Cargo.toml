@@ -17,30 +17,20 @@ path = "src/lib.rs"
 name = "intercom-hub"
 path = "src/main.rs"
 
-[features]
-# Real NDI receive for the Interkom picture (issue 1345 M3c) is ON by default (the bkshading service
-# model + the features-default-on rule: a needed feature is on by default, never a forgettable
-# toggle). The real recv path (src/ndi_video/ndi_source.rs) loads libndi at RUNTIME via libloading
-# and mirrors the appliance's verified src/ndi.rs at bandwidth LOWEST — so the DEFAULT build still
-# compiles on CI with NO libndi installed. A host without libndi degrades gracefully: the worker logs
-# a loud WARN naming the missing runtime + backs off + retries forever, never a stub image.
-default = ["ndi"]
-# The stub (test-pattern) picture source is the `--no-default-features` build: a libndi-free source
-# for a quick local compile / a host that genuinely has no NDI. CI keeps a `--no-default-features`
-# step so this path stays proven and can't bit-rot (mirrors the bkshading service).
-ndi = ["dep:libloading"]
-
 [dependencies]
 # The ONE shared VBAN codec (byte-identical to the appliance's src/vban.rs re-export).
 intercom-vban = { path = "../vban" }
 # The resampler and the fill controller, shared with the cambox service (intercom#55).
 intercom-audio = { path = "../audio" }
 intercom-rig = { path = "../rig" }
+# The socket to the phones' picture (intercom#103). Without its feature `card`: no graphics driver in
+# the hub's process.
+intercom-picture = { path = "../picture" }
 # axum `ws` = the /ws live-state push; tokio `net`+`time`+`sync` = the UDP adapter + the output
 # re-resolve / TURN refresh timers + the watch channel the http layer reads (the bkshading service
 # skeleton). The block loop itself runs on its own OS thread, not on tokio's timer (issue 1401).
 axum = { version = "0.7", features = ["ws"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 serde = { version = "1", features = ["derive", "rc"] }   # rc: Serialize for Arc<HubState> (the /api/state Json body)
 serde_json = "1"
 toml = "0.8"
@@ -54,18 +44,11 @@ sha2 = "0.11"
 clap = { version = "4", features = ["derive"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# The Interkom MJPEG picture (issue 1345 M3c). jpeg-encoder = pure-Rust JPEG (default `std` only, no
-# simd/C → cross-compiles cleanly), the bkshading preview choice; tokio-stream = the ReceiverStream
-# wrapper for the axum `Body::from_stream` multipart response; libloading = the RUNTIME dynamic load
-# of libndi (feature `ndi` only).
-jpeg-encoder = "0.7"
 # The phones leg's Opus codec (issue 1345, 25.9.2026: 48 kHz mono, 20 ms, in-band FEC). `opus` 0.4
 # links libopus through `opusic-sys`, whose DEFAULT `bundled` feature builds the vendored libopus
 # source with cmake and links it statically — no libopus-dev at build time, no libopus.so on
 # strih-snv at run time (the CI `intercom-hub` job checks cmake is present).
 opus = "0.4"
-tokio-stream = "0.1"
-libloading = { version = "0.8", optional = true }
 # The FIONREAD ioctl that measures a pw-cat playback pipe's fill before every write, and the
 # hub-mix thread's sched_setscheduler + clock_nanosleep (issue 1401). std has none of these; libc
 # is already in the dependency graph through tokio, so nothing new is downloaded (rustix was

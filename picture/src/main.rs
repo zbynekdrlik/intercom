@@ -3,6 +3,7 @@
 //! hangs or crashes never takes the cameramen's sound with it.
 
 mod card;
+mod source;
 
 use std::os::unix::net::UnixDatagram;
 use std::path::PathBuf;
@@ -27,9 +28,13 @@ struct Args {
     /// The socket the hub connects to.
     #[arg(long, default_value = DEFAULT_SOCKET)]
     socket: PathBuf,
-    /// Bits a second.
-    #[arg(long, default_value_t = 4_000_000, value_parser = clap::value_parser!(u32).range(500_000..=20_000_000))]
+    /// Bits a second of the large stream, for the phones on the LAN.
+    #[arg(long, default_value_t = 4_000_000, value_parser = clap::value_parser!(u32).range(200_000..=20_000_000))]
     rate: u32,
+    /// Bits a second of the small stream, for the phones over the internet: they share the strih's
+    /// uplink with the live stream.
+    #[arg(long, default_value_t = 600_000, value_parser = clap::value_parser!(u32).range(200_000..=20_000_000))]
+    small_rate: u32,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -48,9 +53,15 @@ fn main() -> anyhow::Result<()> {
         share = %name.socket().display(),
         socket = %args.socket.display(),
         rate = args.rate,
+        small_rate = args.small_rate,
         "intercom-picture started"
     );
-    let mut source = card::Source::new(card::Card::open()?, name, Arc::new(server), args.rate);
+    let mut source = source::Source::new(
+        card::Card::open()?,
+        name,
+        Arc::new(server),
+        [args.rate, args.small_rate],
+    );
     let watchdog = Watchdog::from_env();
     let mut fed = Instant::now();
     watchdog.say("READY=1");

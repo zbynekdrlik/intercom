@@ -14,7 +14,6 @@ use intercom_hub::dante_guard::{
     build_nets, check_bind, parse_subnets, resolve_iface, DanteGuard, DanteNets, IfaceInfo,
     Ipv4Net, PacketInfo,
 };
-use intercom_hub::ndi_video::source::ndi_url_ip;
 
 fn net(s: &str) -> Ipv4Net {
     s.parse().unwrap()
@@ -558,26 +557,6 @@ async fn shutdown_returns_with_an_idle_keep_alive_connection_open() {
     drop(idle);
 }
 
-// --- NDI discovery ------------------------------------------------------------------------------
-
-#[test]
-fn an_ndi_source_url_gives_its_address() {
-    assert_eq!(
-        ndi_url_ip("10.77.9.202:5961"),
-        Some(IpAddr::V4(v4(10, 77, 9, 202)))
-    );
-    assert_eq!(
-        ndi_url_ip("10.70.0.5:5961"),
-        Some(IpAddr::V4(v4(10, 70, 0, 5)))
-    );
-    assert_eq!(
-        ndi_url_ip("[fe80::1]:5961"),
-        Some("fe80::1".parse().unwrap())
-    );
-    assert_eq!(ndi_url_ip(""), None);
-    assert_eq!(ndi_url_ip("garbage"), None);
-}
-
 // --- the daemon's wiring ------------------------------------------------------------------------
 
 /// The source without whitespace, so a rustfmt line break never hides a call.
@@ -634,11 +613,6 @@ fn every_socket_asks_the_guard() {
     assert!(squash(&leg).contains("guard.check_datagram(local.port(),info,from)"));
     assert!(squash(&leg).contains("self.guard.check_datagram(self.local.port(),info,from)"));
     assert!(!leg.contains("socket.recv_from("));
-    let ndi = src("src/ndi_video/ndi_source.rs");
-    assert!(
-        ndi.contains("is_dante("),
-        "NDI discovery skips a Dante source"
-    );
 }
 
 #[test]

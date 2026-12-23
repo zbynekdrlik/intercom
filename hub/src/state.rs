@@ -13,7 +13,7 @@ use serde::Serialize;
 use crate::alsa_card::{AlsaDirFacet, AlsaLegFacet, ALSA_CARD_PERIODS};
 use crate::local_audio::LocalAudioFacet;
 use crate::matrix::Matrix;
-use crate::ndi_video::VideoStats;
+use crate::picture_leg::PictureStateRef;
 use crate::return_addr::ReturnAddrState;
 use crate::vban_jitter::NetworkFillStats;
 
@@ -283,7 +283,7 @@ pub struct HubState {
     /// The Interkom picture (MJPEG) facet (source/connected/fps_actual/last_frame_age_ms/frames/
     /// last_error), present only when the hub has a `[video]` config (M3c) — omitted otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub video: Option<VideoStats>,
+    pub video: Option<PictureStateRef>,
     /// Hub block-loop ticks run late since the daemon started (issue 1401, design 5980775411): the
     /// loop woke more than a period late and ran the missed cycles at once, so no output lost a
     /// block. Set by the daemon after the snapshot; the pure snapshot has no tick history.

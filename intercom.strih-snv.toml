@@ -20,9 +20,7 @@ turn = "cloudflare"
 learn_until = "2026-12-28"
 
 [video]
-ndi_source_name = "STRIH-SNV (interkom)"
-fps = 10
-jpeg_quality = 70
+socket = "/run/intercom-picture/picture.sock"
 enabled = true
 
 [dlink]

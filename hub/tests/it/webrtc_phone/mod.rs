@@ -4,13 +4,14 @@
 #![allow(dead_code)]
 
 use std::net::UdpSocket;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use intercom_hub::dante_guard::DanteGuard;
 use intercom_hub::phone_access::PhoneAccess;
 use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
+use intercom_hub::picture_leg::PictureFeed;
 use intercom_hub::vban_io::JitterBuffer;
 use intercom_hub::webrtc_http::{phone_router, PhoneApi};
 use intercom_hub::webrtc_leg::{start_webrtc, WebrtcHandle, WebrtcLegConfig, WebrtcShared};
@@ -71,6 +72,16 @@ pub async fn start_hub_with(
     rate: Option<RateLimiter>,
     access: Option<PhoneAccess>,
 ) -> Hub {
+    start_hub_picture(max_phones, rate, access, None).await
+}
+
+/// [`start_hub_with`] and a picture for the phones (intercom#103).
+pub async fn start_hub_picture(
+    max_phones: usize,
+    rate: Option<RateLimiter>,
+    access: Option<PhoneAccess>,
+    picture: Option<PictureFeed>,
+) -> Hub {
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = socket.local_addr().unwrap().port();
     let shared = Arc::new(WebrtcShared::new(
@@ -94,6 +105,7 @@ pub async fn start_hub_with(
         slots: slots.clone(),
         shared: shared.clone(),
         dante_guard: DanteGuard::new(None, vec![]),
+        picture,
     })
     .unwrap();
     let room = PhonesRoom::new(RoomIo {
@@ -210,7 +222,18 @@ pub struct ClientOpts {
     pub gap_uplink_only: bool,
     /// The offer's `away` object (intercom#36: why the page was gone), sent as given.
     pub away: Option<serde_json::Value>,
+    /// Take the picture too: each one that arrives whole, with its time (intercom#103).
+    pub picture: Option<Pictures>,
+    /// The capacity of the line to this phone, bits a second, 0 = no limit. What does not fit waits
+    /// up to [`LINE_QUEUE`] as in a router's queue, the rest is lost.
+    pub line: Arc<AtomicU64>,
 }
+
+/// The pictures a phone got, with their times.
+pub type Pictures = Arc<Mutex<Vec<(Instant, Vec<u8>)>>>;
+
+/// The queue of a phone's line.
+const LINE_QUEUE: Duration = Duration::from_millis(300);
 
 pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
     let ClientOpts {
@@ -227,16 +250,22 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         gap,
         gap_uplink_only,
         away,
+        picture,
+        line,
     } = o;
     let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
     let local = socket.local_addr().unwrap();
     let mut rtc: Rtc = RtcConfig::new()
         .clear_codecs()
         .enable_opus(true, false)
+        .enable_h264(picture.is_some())
         .build(Instant::now());
     rtc.add_local_candidate(Candidate::host(local, "udp").unwrap());
     let mut api = rtc.sdp_api();
     let mid = api.add_media(MediaKind::Audio, Direction::SendRecv, None, None, None);
+    if picture.is_some() {
+        api.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+    }
     let (offer, pending) = api.apply().unwrap();
     let mut sdp = offer.to_sdp_string();
     if !extra_candidates.is_empty() {
@@ -289,6 +318,8 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
     };
     let mut buf = vec![0u8; 2048];
     let mut frame = vec![0i16; 5760];
+    let mut waiting = std::collections::VecDeque::new();
+    let mut line_free = Instant::now();
     let t0 = Instant::now();
     let mut sent_frames = 0usize;
     let mut send_start: Option<Instant> = None;
@@ -329,6 +360,10 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
                     connected_at = Some(Instant::now());
                     send_start = Some(Instant::now());
                 }
+                Output::Event(Event::MediaData(d)) if d.mid != mid => {
+                    let got = picture.as_ref().expect("a picture line was offered");
+                    got.lock().unwrap().push((Instant::now(), d.data.to_vec()));
+                }
                 Output::Event(Event::MediaData(d)) => {
                     let n = dec.decode(&d.data, &mut frame, false).unwrap();
                     run.received.extend_from_slice(&frame[..n]);
@@ -342,8 +377,40 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         let wait = timeout
             .saturating_duration_since(Instant::now())
             .clamp(Duration::from_millis(1), Duration::from_millis(5));
+        // what came through the line by now
+        while waiting
+            .front()
+            .is_some_and(|(at, _, _)| *at <= Instant::now())
+        {
+            let (_, data, source): (Instant, Vec<u8>, _) = waiting.pop_front().unwrap();
+            let receive = Receive {
+                proto: Protocol::Udp,
+                source,
+                destination: local,
+                contents: data[..].try_into().unwrap(),
+            };
+            rtc.handle_input(Input::Receive(Instant::now(), receive))
+                .unwrap();
+        }
+        let wait = match waiting.front() {
+            Some((at, _, _)) => wait.min(
+                at.saturating_duration_since(Instant::now())
+                    .max(Duration::from_micros(100)),
+            ),
+            None => wait,
+        };
         socket.set_read_timeout(Some(wait)).unwrap();
         match socket.recv_from(&mut buf) {
+            Ok((n, from)) if line.load(Ordering::Relaxed) > 0 => {
+                let now = Instant::now();
+                let takes = n as f64 * 8.0 / line.load(Ordering::Relaxed) as f64;
+                let at = line_free.max(now) + Duration::from_secs_f64(takes);
+                if at - now < LINE_QUEUE {
+                    line_free = at;
+                    waiting.push_back((at, buf[..n].to_vec(), from));
+                }
+                rtc.handle_input(Input::Timeout(now)).unwrap();
+            }
             // Lost in the gap: the phone never sees it.
             Ok(_) if !gap_uplink_only && in_gap(connected_at) => {
                 rtc.handle_input(Input::Timeout(Instant::now())).unwrap()

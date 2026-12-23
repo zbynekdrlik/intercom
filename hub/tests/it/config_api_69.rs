@@ -48,7 +48,6 @@ async fn hub_with_file(controllers: Controllers, file: Option<std::path::PathBuf
     std::mem::forget(_tx);
     let app = router(AppState {
         live: rx.clone(),
-        video: None,
         turn: Arc::new(TurnMinter::load(
             None,
             std::path::Path::new("/nonexistent/turn.toml"),
