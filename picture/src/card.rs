@@ -13,9 +13,13 @@ use card_share::{Picture, PixelFormat, ShareReader, ShareSpec, MIN_SLOTS};
 /// More than a copy takes on a busy card. Past it the driver hangs.
 const COPY_WITHIN: Duration = Duration::from_secs(2);
 
+/// vswitcher draws on the NVIDIA card, and its pictures can be opened on no other one.
+const NVIDIA: u32 = 0x10de;
+
 /// The cards vswitcher can be drawing on, of all with their vendors.
 fn vswitchers<T>(cards: Vec<(u32, T)>) -> Vec<T> {
-    cards.into_iter().map(|(_, card)| card).collect()
+    let nvidia = cards.into_iter().filter(|(vendor, _)| *vendor == NVIDIA);
+    nvidia.map(|(_, card)| card).collect()
 }
 
 /// The program's Vulkan device. It lives until the process ends.
@@ -34,7 +38,7 @@ pub struct Card {
 }
 
 impl Card {
-    /// The first card that writes H.264.
+    /// The first of vswitcher's cards that writes H.264.
     pub fn open() -> anyhow::Result<Self> {
         // SAFETY: the system's Vulkan loader; every handle below comes from the call before, and
         // all of them live until the process ends: nothing here is ever destroyed.
