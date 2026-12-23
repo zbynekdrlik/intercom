@@ -62,6 +62,9 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   script), `data-wasm-opt="0"` (no binaryen download; `opt-level = "z"` + LTO + `strip`: ~0.56 MB wasm for both pages),
   `data-integrity="none"` on the rust link and `pattern_preload` = modulepreload of the JS only:
   Trunk's default WASM preload makes WebKit warn in the console (fohmixer's fix).
+- **A WASM trap kills the module, so its recovery is plain script in `ui/head/levels.html`
+  (intercom#111):** an uncaught `WebAssembly.RuntimeError` (a Rust panic too) reloads the level page,
+  at most 3 times in 60 s. Not on the phone page: a reload there drops the audio until the next tap.
 
 ## Embedding (`hub/build.rs` + `hub/build_ui.rs`)
 

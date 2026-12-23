@@ -2,3 +2,22 @@
   <title>Interkom — hlasitosti strihača</title>
   <link rel="stylesheet" href="/levels.css" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <!-- A trap kills the WASM module and leaves the page without its faders (intercom#111, WebKit),
+       so the recovery lives outside it: reload, at most 3 times in 60 s. The levels are the hub's. -->
+  <script>
+    (() => {
+      const KEY = "intercom-trap-reloads";
+      let reloading = false;
+      const recover = (error) => {
+        if (reloading || !(error instanceof WebAssembly.RuntimeError)) return;
+        const now = Date.now();
+        const recent = JSON.parse(sessionStorage.getItem(KEY) || "[]").filter((t) => now - t < 60000);
+        if (recent.length >= 3) return;
+        sessionStorage.setItem(KEY, JSON.stringify([...recent, now]));
+        reloading = true;
+        location.reload();
+      };
+      addEventListener("error", (e) => recover(e.error));
+      addEventListener("unhandledrejection", (e) => recover(e.reason));
+    })();
+  </script>
