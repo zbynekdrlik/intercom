@@ -16,10 +16,9 @@ use super::Phone;
 use crate::js;
 use crate::net::{fetch_plain, fire, json_headers};
 use crate::phone_logic::{
-    display_body, display_name, inbound_audio_packets as sum_packets, resume_keeps,
-    returns_with_probe, room_text, version_text, Conn, StatEntry, COUNTDOWN_MS, FREEZE_TICK_MS,
-    HUB_POLL_MS, LOST_LAYER_DELAY_MS, MEDIA_CHECK_MS, NAME_KEY, PICTURE_RETRY_MS, RESUME_CHECK_MS,
-    RESUME_PROBE_MS,
+    display_body, display_name, inbound_audio_packets, resume_keeps, returns_with_probe, room_text,
+    version_text, Conn, StatEntry, COUNTDOWN_MS, FREEZE_TICK_MS, HUB_POLL_MS, LOST_LAYER_DELAY_MS,
+    MEDIA_CHECK_MS, NAME_KEY, RESUME_CHECK_MS, RESUME_PROBE_MS,
 };
 
 /// The system part of the old page's globals.
@@ -35,9 +34,9 @@ pub(super) struct SystemState {
     last_tick: f64,
 }
 
-/// The inbound audio packets of a stats report (an `RTCStatsReport`, or the `Map` an E2E hands
-/// back): every entry read through `forEach`.
-pub(super) fn inbound_audio_packets(report: &JsValue) -> Option<f64> {
+/// The entries of a stats report (an `RTCStatsReport`, or the `Map` an E2E hands back), read through
+/// `forEach`.
+pub(super) fn stat_entries(report: &JsValue) -> Vec<StatEntry> {
     let mut entries: Vec<StatEntry> = Vec::new();
     let mut each = |v: JsValue, _k: JsValue| {
         entries.push(StatEntry {
@@ -45,11 +44,12 @@ pub(super) fn inbound_audio_packets(report: &JsValue) -> Option<f64> {
             kind: js::get(&v, "kind").as_string(),
             media_type: js::get(&v, "mediaType").as_string(),
             packets: js::get(&v, "packetsReceived").as_f64(),
+            frames: js::get(&v, "framesDecoded").as_f64(),
         });
     };
     let map: &js_sys::Map = report.unchecked_ref();
     map.for_each(&mut each);
-    sum_packets(&entries)
+    entries
 }
 
 impl Phone {
@@ -313,13 +313,10 @@ impl Phone {
                 .and_then(|a| room_text(&a.text));
             match room {
                 Some(room) => {
-                    me.set_hub_reachable(true);
                     me.ui.info_hub.set("beží".into());
                     me.ui.info_room.set(room);
-                    me.try_picture();
                 }
                 None => {
-                    me.set_hub_reachable(false);
                     me.ui.info_hub.set("nedostupný".into());
                     me.ui.info_room.set("—".into());
                 }
@@ -367,7 +364,9 @@ impl Phone {
         let my = self.gen();
         let me = self.clone();
         spawn_local(async move {
-            let first = super::stats(&pc).await.flatten();
+            let first = super::stats(&pc)
+                .await
+                .and_then(|e| inbound_audio_packets(&e[..]));
             if my != me.gen() {
                 me.y.borrow_mut().probing = false;
                 return;
@@ -378,7 +377,9 @@ impl Phone {
                 return;
             }
             js::sleep(RESUME_PROBE_MS).await;
-            let second = super::stats(&pc).await.flatten();
+            let second = super::stats(&pc)
+                .await
+                .and_then(|e| inbound_audio_packets(&e[..]));
             me.y.borrow_mut().probing = false;
             if my != me.gen() {
                 return;
@@ -527,13 +528,7 @@ impl Phone {
         });
         if let Some(video) = self.refs.video.get_untracked() {
             let me = self.clone();
-            listen(&video, "webkitbeginfullscreen", move |_| {
-                me.native_fullscreen(true)
-            });
-            let me = self.clone();
-            listen(&video, "webkitendfullscreen", move |_| {
-                me.native_fullscreen(false)
-            });
+            listen(&video, "webkitendfullscreen", move |_| me.play_picture());
         }
     }
 
@@ -541,8 +536,6 @@ impl Phone {
         self.y.borrow_mut().last_tick = js::now();
         let me = self.clone();
         every(MEDIA_CHECK_MS, move || me.check_media());
-        let me = self.clone();
-        every(PICTURE_RETRY_MS, move || me.retry_picture());
         let me = self.clone();
         every(FREEZE_TICK_MS, move || me.freeze_tick());
         let me = self.clone();
@@ -552,7 +545,7 @@ impl Phone {
     }
 
     /// The E2E hooks: the old classic script's top-level bindings a spec reads by name from
-    /// `page.evaluate` (`currentPc()`, `scheduleReconnect()`, `nativePc`, `nativeCanvas`), kept
+    /// `page.evaluate` (`currentPc()`, `scheduleReconnect()`, `nativePc`), kept
     /// under the same names so the specs run unchanged.
     pub(super) fn install_hooks(self: &Rc<Self>) {
         let me = self.clone();
@@ -571,15 +564,6 @@ impl Phone {
             Closure::new(move || {
                 me.schedule_reconnect();
                 JsValue::UNDEFINED
-            }),
-        );
-        let me = self.clone();
-        js::expose_getter(
-            "nativeCanvas",
-            Closure::new(move || {
-                me.native_canvas()
-                    .map(JsValue::from)
-                    .unwrap_or(JsValue::NULL)
             }),
         );
     }

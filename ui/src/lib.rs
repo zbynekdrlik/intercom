@@ -18,7 +18,7 @@
 //!   "every control has a name" check in a browser (`ui/tests/it/usage_dom_75.rs`).
 //! - [`phone`]: the phone page (WebRTC session, WebAudio meters, picture, wake lock), tested with
 //!   `wasm-bindgen-test` and end to end by `tests/e2e/phone.spec.js`, `webrtc*.spec.js`,
-//!   `ice.spec.js` and `picture-sw*.spec.js`.
+//!   `ice.spec.js` and `picture.spec.js`.
 
 pub mod access;
 mod js;

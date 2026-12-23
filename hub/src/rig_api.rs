@@ -31,7 +31,7 @@ use crate::status::HubStatus;
 /// How long the answer has to leave before the process exits into the new state.
 pub const RESTART_DELAY: Duration = Duration::from_millis(300);
 /// The longest a requested restart waits for the server to drain: a client holding a connection
-/// open (a phone's `/ws`, the endless `/interkom.mjpeg`) must never keep the hub from switching.
+/// open (a phone's `/ws`) must never keep the hub from switching.
 pub const RESTART_DEADLINE: Duration = Duration::from_secs(3);
 /// The last resort after a requested restart: the drain's deadline plus the Dante device's own
 /// goodbye wait (`dlink::STOP_WAIT`, 5 s) plus a margin. Only a hang past both ends it here.

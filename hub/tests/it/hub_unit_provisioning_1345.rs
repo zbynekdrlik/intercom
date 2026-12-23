@@ -86,13 +86,37 @@ fn systemd_unit_runs_the_binary_against_the_installed_toml() {
     assert!(unit.contains("Type=simple"), "the unit must be Type=simple");
 }
 
+/// intercom#103: the picture's program and the hub meet in `/run/intercom-picture`, opened by the group
+/// that also opens vswitcher's picture (camera-box#1656).
+#[test]
+fn the_picture_unit_makes_the_socket_the_hub_opens() {
+    let unit = read("systemd/intercom-picture.service");
+    for line in [
+        "ExecStart=/usr/local/bin/intercom-picture",
+        "Type=notify",
+        "WatchdogSec=10",
+        "Restart=always",
+        "Group=video",
+        "RuntimeDirectory=intercom-picture",
+        "RuntimeDirectoryMode=0750",
+    ] {
+        assert!(unit.lines().any(|l| l == line), "the unit carries {line}");
+    }
+    assert_eq!(
+        intercom_picture::DEFAULT_SOCKET,
+        "/run/intercom-picture/picture.sock"
+    );
+    let hub = read("systemd/intercom-hub.service");
+    assert!(hub.lines().any(|l| l == "SupplementaryGroups=video"));
+}
+
 #[test]
 fn ci_tests_both_members_and_the_release_ships_the_pinned_tarball() {
     let ci = read(".github/workflows/ci.yml");
     for needle in [
-        "cargo test -p intercom-vban -p intercom-rig -p intercom-hub --locked",
-        "cargo clippy -p intercom-vban -p intercom-rig -p intercom-hub --all-targets --locked -- -D warnings",
-        "cargo test -p intercom-hub --no-default-features --locked",
+        "cargo test -p intercom-vban -p intercom-rig -p intercom-picture -p intercom-hub --locked",
+        "cargo clippy -p intercom-vban -p intercom-rig -p intercom-picture -p intercom-hub --all-targets --locked -- -D warnings",
+        "cargo clippy -p intercom-picture --features card --all-targets --locked -- -D warnings",
         "--fail-under-lines",
         "intercom-hub-linux-amd64",
     ] {
@@ -104,6 +128,8 @@ fn ci_tests_both_members_and_the_release_ships_the_pinned_tarball() {
         "intercom-hub-linux-amd64.tar.gz",
         "intercom-hub-linux-amd64.tar.gz.sha256",
         "systemd/intercom-hub.service",
+        "systemd/intercom-picture.service",
+        "./intercom-picture ./intercom-picture.service",
         "intercom.strih-snv.toml",
         "intercom.strih-pp.toml",
         "intercom.stream-snv.toml",

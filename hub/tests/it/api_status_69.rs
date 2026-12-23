@@ -264,6 +264,7 @@ fn phone(id: &str, display: &str, connected: bool, ice: &'static str) -> PhoneFa
         mic_active: true,
         mic_rate_ppm: 0.0,
         pair: Some("host"),
+        picture: None,
     }
 }
 
@@ -452,25 +453,15 @@ fn dante_refusals_and_a_picture_error_warn_the_hub() {
     assert!(st.problems[0].contains("port 8790"), "{:?}", st.problems);
 
     let mut s = healthy();
-    s.video = Some(intercom_hub::ndi_video::VideoStats {
-        source: "STRIH-SNV (interkom)".to_string(),
-        connected: false,
-        fps_actual: 0.0,
-        last_frame_age_ms: None,
-        frames: 0,
-        last_error: None,
-    });
-    assert_eq!(
-        status(&s).health,
-        Health::Ok,
-        "between two connects, no error: fine"
-    );
-    s.video.as_mut().unwrap().last_error = Some("source not found".to_string());
+    let picture = std::sync::Arc::new(intercom_hub::picture_leg::PictureShared::default());
+    s.video = Some(intercom_hub::picture_leg::PictureStateRef(picture.clone()));
+    assert_eq!(status(&s).health, Health::Ok, "nothing is known yet: fine");
+    picture.down("intercom-picture is not there".to_string());
     let st = status(&s);
     assert_eq!(st.health, Health::Warn);
     assert_eq!(
         st.problems,
-        ["picture from STRIH-SNV (interkom): source not found"]
+        ["no picture for the phones: intercom-picture is not there"]
     );
 }
 
@@ -555,7 +546,6 @@ async fn get_api_status_serves_the_contract() {
     let run_id = board.run_id().to_string();
     let app = router(AppState {
         live: rx,
-        video: None,
         // No key file: TURN off (this test never reads /api/ice).
         turn: Arc::new(TurnMinter::load(
             None,

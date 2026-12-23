@@ -76,34 +76,22 @@ const KNOWN_ROLES: &[&str] = &[
     PROGRAM_OUT_ROLE,
 ];
 
-/// The Interkom picture (MJPEG) config (the optional `[video]` table, M3c). Absent → the hub serves no
-/// picture; present + `enabled` → the hub runs the NDI low-bandwidth receiver → decimate → JPEG →
-/// `/interkom.mjpeg` pipe. Until issue 1347 builds the `STRIH-SNV (interkom)` NDI output, a dev override
-/// points `ndi_source_name` at `CAM1 (usb)`.
+/// The phones' picture (the optional `[video]` table, intercom#103). Absent → no picture; present and
+/// `enabled` → the hub takes the H.264 pictures of `intercom-picture` and sends them in each phone's
+/// call. A key of the NDI picture it replaced is an error: such a file belongs to an older hub.
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VideoConfig {
-    /// The NDI source name the receiver looks for (default `STRIH-SNV (interkom)`).
-    #[serde(default = "default_video_source")]
-    pub ndi_source_name: String,
-    /// Target picture rate, frames/sec (validated 1..=30 at load).
-    #[serde(default = "default_video_fps")]
-    pub fps: u32,
-    /// JPEG encode quality (validated 30..=95 at load — a monitor picture, not an archival master).
-    #[serde(default = "default_video_jpeg_quality")]
-    pub jpeg_quality: u8,
-    /// Whether the picture leg runs at all (default true).
+    /// The socket `intercom-picture` listens on.
+    #[serde(default = "default_video_socket")]
+    pub socket: std::path::PathBuf,
+    /// Whether the phones get a picture at all (default true).
     #[serde(default = "default_video_enabled")]
     pub enabled: bool,
 }
 
-fn default_video_source() -> String {
-    "STRIH-SNV (interkom)".to_string()
-}
-fn default_video_fps() -> u32 {
-    10
-}
-fn default_video_jpeg_quality() -> u8 {
-    70
+fn default_video_socket() -> std::path::PathBuf {
+    intercom_picture::DEFAULT_SOCKET.into()
 }
 fn default_video_enabled() -> bool {
     true
@@ -364,14 +352,12 @@ impl Matrix {
         intercom_rig::check_state_path(std::path::Path::new(&raw.hub.state_file))
             .map_err(|e| anyhow!("hub.{e}"))?;
 
-        // The Interkom picture (M3c): validate the `[video]` bounds at load — an out-of-range fps or
-        // JPEG quality is a config error, caught here, never at rig startup.
         if let Some(v) = &raw.video {
-            if !(1..=30).contains(&v.fps) {
-                bail!("video.fps {} out of range 1..=30", v.fps);
-            }
-            if !(30..=95).contains(&v.jpeg_quality) {
-                bail!("video.jpeg_quality {} out of range 30..=95", v.jpeg_quality);
+            if !v.socket.is_absolute() {
+                bail!(
+                    "video.socket {} is not an absolute path",
+                    v.socket.display()
+                );
             }
         }
         // An old config's Janus leg fails loud (intercom#42): never a hub that silently drops the

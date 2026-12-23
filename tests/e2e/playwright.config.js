@@ -1,12 +1,10 @@
 // @ts-check
 // Playwright config for the phone interkom PWA E2E (issue 1345, the 25.9.2026 phone UX rework).
-// The stdlib stub hub (stub_hub.py) serves the REAL web client plus a stubbed hub API (the moving
-// MJPEG picture, the `/api/ice` modes) and no WebRTC leg. One worker. The `phone` project is Chromium
-// at a phone-sized viewport with the Chromium fake-media flags, on the stub: the picture with the
-// service worker (picture-sw.spec.js) and the ICE servers (ice.spec.js), the page's audio held by
-// quiet-phone.js. The `iphone-webkit` project (issue 1379) is the iPhone engine and runs only
-// picture-sw.spec.js (the picture with the service worker in control -- a WebKit-only failure that
-// no Chromium run can catch) and picture-sw-upgrade.spec.js.
+// The stdlib stub hub (stub_hub.py) serves the REAL web client plus a stubbed hub API (the
+// `/api/ice` modes) and no WebRTC leg. One worker. The `phone` project is Chromium at a phone-sized
+// viewport with the Chromium fake-media flags, on the stub: the ICE servers (ice.spec.js), the page's
+// call held by quiet-phone.js. The `iphone-webkit` project (issue 1379) is the iPhone engine and runs
+// picture.spec.js on the REAL hub (picture-hub.js).
 //
 // Autoplay is ALLOWED here (an installed PWA / a site the phone already trusts). Playwright-driven
 // Chromium plays media without a gesture whatever --autoplay-policy says (probed 25.9.2026: a plain
@@ -60,16 +58,19 @@ module.exports = defineConfig({
     screenshot: "only-on-failure",
   },
   projects: [
-    // The stub-hub specs except the WebKit-only worker-upgrade spec (see its header).
-    { name: "phone", use: phone(), testMatch: /(picture-sw|ice)\.spec\.js$/ },
-    // The iPhone engine (issue 1379): WebKit at the iPhone 14 shape. Only the picture/service-worker
-    // specs run here -- the audio specs lean on Chromium's fake media devices, which WebKit lacks.
-    { name: "iphone-webkit", use: { ...devices["iPhone 14"] }, testMatch: /picture-sw(-upgrade)?\.spec\.js$/ },
+    { name: "phone", use: phone(), testMatch: /ice\.spec\.js$/ },
+    // The iPhone engine (issue 1379): WebKit at the iPhone 14 shape, for the picture. The specs of
+    // the microphone lean on Chromium's fake media devices, which WebKit lacks.
+    {
+      name: "iphone-webkit",
+      use: { ...devices["iPhone 14"], baseURL: webrtcHub.BASE_URL },
+      testMatch: /picture\.spec\.js$/,
+    },
     // The in-hub WebRTC phone leg (intercom#42): the phone page on the REAL hub with
     // adapter = "webrtc". Each spec starts, kills and restarts that hub itself (webrtc-hub.js).
     {
       name: "webrtc",
-      testMatch: /(webrtc|webrtc-turn|phone|access)\.spec\.js$/,
+      testMatch: /(webrtc|webrtc-turn|phone|access|picture)\.spec\.js$/,
       use: { ...phone(), baseURL: webrtcHub.BASE_URL },
     },
     // The cutter's level page on the notebook (intercom#34): a desktop Chromium on the real hub.

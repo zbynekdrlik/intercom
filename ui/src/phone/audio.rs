@@ -288,6 +288,7 @@ impl Phone {
     /// Any real user gesture may start sound: play the room audio if it is paused, and create or
     /// resume the AudioContext for the meters.
     pub(super) fn unlock_audio(self: &Rc<Self>) {
+        self.play_picture();
         let ctx = self.ensure_audio_ctx();
         resume_if_suspended(ctx.as_ref());
         let Some(audio) = self.refs.audio.get_untracked() else {

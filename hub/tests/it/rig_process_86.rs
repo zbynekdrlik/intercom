@@ -268,7 +268,7 @@ fn off_and_on_restart_the_real_hub_even_with_a_client_holding_a_connection_86() 
     assert_eq!(on["machine"]["name"], hub.machine.as_str());
     assert!(hub.vban_held(), "an on hub holds its VBAN socket");
 
-    // A client that never lets go (a phone's /ws, or the endless /interkom.mjpeg).
+    // A client that never lets go (a phone's /ws).
     let _ws = hub.hold_ws();
     let _stuck = hub.hold_request();
     std::thread::sleep(Duration::from_millis(200));

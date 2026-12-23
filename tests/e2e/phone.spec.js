@@ -31,12 +31,9 @@ test.afterAll(async () => {
 // - neutralise the service-worker registration (a claimed page would route fetches through the
 //   SW; Playwright's own `serviceWorkers: "block"` logs a console warning, which the zero-console
 //   gate would catch);
-// - count the page's own getUserMedia calls (the microphone permission prompts);
-// - serve one still frame for the picture: this hub has no [video], and its 503 would be a console
-//   line (the moving picture and the service worker are picture-sw*.spec.js).
+// - count the page's own getUserMedia calls (the microphone permission prompts).
+// This hub has no picture (picture.spec.js has one).
 test.beforeEach(async ({ page }) => {
-  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
-  await page.route("**/interkom.mjpeg*", (route) => route.fulfill({ status: 200, contentType: "image/jpeg", body: still }));
   await page.addInitScript(() => {
     if (navigator.serviceWorker) {
       Object.defineProperty(navigator.serviceWorker, "register", {
@@ -188,16 +185,16 @@ test("opening the link connects with the mic OFF, and the incoming meter moves",
   expect((await hubPhone("Kamera 1")).mic_active, "nothing is sent before the mic is ON").toBe(false);
   expect(
     await page.evaluate(() => currentPc().getTransceivers().map((t) => [t.direction, !!t.sender.track])),
-    "one sendrecv audio transceiver with an empty sender"
+    "one sendrecv audio transceiver with an empty sender (a hub without a picture refused that line)"
   ).toEqual([["sendrecv", false]]);
 
   // The incoming ("Strihač / réžia") meter shows the cutter's live voice.
   await expect(page.locator('[data-role="meter-in"]')).toBeVisible();
   expectMoving(await withPulsedTone(() => meterSamples(page, "meter-in", 3000)), "incoming meter");
 
-  // The picture is on the page, full width.
-  const img = page.locator('[data-role="picture"]');
-  await expect(img).toBeVisible({ timeout: 10000 });
+  // The picture's place is on the page, full width; this hub has none and says so.
+  await expect(page.locator('[data-role="picture-placeholder"]')).toBeVisible();
+  await expect(page.locator('[data-role="picture"]')).toHaveAttribute("data-live", "false");
   const box = await page.locator('[data-role="picture-wrap"]').boundingBox();
   expect(box && box.width, "the picture fills the phone width").toBeGreaterThanOrEqual(388);
 
@@ -263,68 +260,6 @@ test("the mic toggle asks for permission once, sends my mic with a live meter, a
   expect(await sessionsStarted(), "a device change is a plain track swap").toBe(sessions);
   expect((await hubPhone("Kamera 2")).mic_active).toBe(true);
 
-  expect(seen, "browser console must stay completely clean").toEqual([]);
-});
-
-test("a tap on the picture makes it fullscreen and a second tap returns", async ({ page }) => {
-  const seen = watchConsole(page);
-  await presetName(page, "Kamera 3");
-  await page.goto("/");
-  await expectConnected(page);
-
-  const wrap = page.locator('[data-role="picture-wrap"]');
-  await expect(page.locator('[data-role="picture"]')).toBeVisible({ timeout: 10000 });
-  await expect(wrap).toHaveAttribute("data-fullscreen", "false");
-
-  await wrap.click();
-  await expect(wrap).toHaveAttribute("data-fullscreen", "true");
-  const box = await wrap.boundingBox();
-  expect(box && box.height, "fullscreen covers the whole screen height").toBeGreaterThanOrEqual(800);
-
-  await wrap.click();
-  await expect(wrap).toHaveAttribute("data-fullscreen", "false");
-  expect(seen, "browser console must stay completely clean").toEqual([]);
-});
-
-test("on iPhone Safari a tap on the picture opens the native video player (issue 1379)", async ({ page }) => {
-  // iPhone Safari: no element Fullscreen API, only HTMLVideoElement.webkitEnterFullscreen (the
-  // native player). Emulate exactly that shape and record the native-player call.
-  await page.addInitScript(() => {
-    delete Element.prototype.requestFullscreen;
-    delete Element.prototype.webkitRequestFullscreen;
-    window.__nativeFs = [];
-    HTMLVideoElement.prototype.webkitEnterFullscreen = function () {
-      window.__nativeFs.push({
-        role: this.dataset.role,
-        readyState: this.readyState,
-        hasStream: !!this.srcObject,
-      });
-    };
-  });
-  const seen = watchConsole(page);
-  await presetName(page, "Kamera 5");
-  await page.goto("/");
-  await expectConnected(page);
-
-  const wrap = page.locator('[data-role="picture-wrap"]');
-  await expect(page.locator('[data-role="picture"]')).toBeVisible({ timeout: 10000 });
-  // The native video is armed from the picture before any tap (webkitEnterFullscreen needs its
-  // metadata and must run inside the tap itself).
-  await expect
-    .poll(() => page.evaluate(() => {
-      const v = document.querySelector('[data-role="picture-native"]');
-      return v ? v.readyState : -1;
-    }), { timeout: 10000 })
-    .toBeGreaterThanOrEqual(1);
-
-  await wrap.click();
-  const calls = await page.evaluate(() => window.__nativeFs);
-  expect(calls, "the tap opens the native player exactly once").toHaveLength(1);
-  expect(calls[0].role).toBe("picture-native");
-  expect(calls[0].hasStream, "the native video carries the live picture").toBe(true);
-  expect(calls[0].readyState).toBeGreaterThanOrEqual(1);
-  // The CSS overlay is NOT used when the native player took over.
-  await expect(wrap).toHaveAttribute("data-fullscreen", "false");
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 

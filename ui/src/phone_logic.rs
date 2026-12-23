@@ -9,15 +9,10 @@ use serde_json::Value;
 
 use crate::logic::{fixed1, js_num, js_round};
 
-/// `/api/state` poll (picture availability + the settings info lines).
+/// `/api/state` poll (the settings info lines).
 pub const HUB_POLL_MS: u64 = 3000;
-/// Retry the MJPEG picture while the hub is up but the picture is not.
-pub const PICTURE_RETRY_MS: u64 = 5000;
-/// iPhone native player (issue 1379): the mirror's redraw while idle (only keeps the video primed
-/// for the tap) and while the native player shows it. The picture spec's timing coupling: never a
-/// multiple of the stub's 300 ms colour cycle.
-pub const NATIVE_IDLE_MS: u64 = 500;
-pub const NATIVE_LIVE_MS: u64 = 40;
+/// No new picture for this long: the placeholder instead of a frozen picture.
+pub const PICTURE_STALL_MS: f64 = 3000.0;
 /// The first retry delay; doubles per failed attempt ...
 pub const RECONNECT_BASE_MS: f64 = 1000.0;
 /// ... up to this cap. issue 36: 4 s, not 15 s (the measured outages lasted 9-17 s).
@@ -356,14 +351,23 @@ pub fn meter_in_state(have_ctx_and_analyser: bool, have_track: bool, voice: bool
     }
 }
 
-/// One `inbound-rtp` audio entry of a stats report (the type, `kind` or older WebKit's
-/// `mediaType`, `packetsReceived`).
+/// One entry of a stats report (the type, `kind` or older WebKit's `mediaType`,
+/// `packetsReceived`, a video entry's `framesDecoded`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct StatEntry {
     pub kind_type: String,
     pub kind: Option<String>,
     pub media_type: Option<String>,
     pub packets: Option<f64>,
+    pub frames: Option<f64>,
+}
+
+impl StatEntry {
+    /// Whether it is what the phone receives of this kind.
+    fn inbound(&self, kind: &str) -> bool {
+        let own = self.kind.as_deref().filter(|k| !k.is_empty());
+        self.kind_type == "inbound-rtp" && own.or(self.media_type.as_deref()) == Some(kind)
+    }
 }
 
 /// The inbound audio packets of a report: the sum over its inbound audio entries, `None` when
@@ -371,16 +375,37 @@ pub struct StatEntry {
 pub fn inbound_audio_packets(entries: &[StatEntry]) -> Option<f64> {
     let mut packets: Option<f64> = None;
     for e in entries {
-        let kind = e
-            .kind
-            .as_deref()
-            .filter(|k| !k.is_empty())
-            .or(e.media_type.as_deref());
-        if e.kind_type == "inbound-rtp" && kind == Some("audio") {
+        if e.inbound("audio") {
             packets = Some(packets.unwrap_or(0.0) + e.packets.unwrap_or(0.0));
         }
     }
     packets
+}
+
+/// The pictures this session decoded; `None` = no picture came yet.
+pub fn decoded_pictures(entries: &[StatEntry]) -> Option<f64> {
+    entries
+        .iter()
+        .find(|e| e.inbound("video"))
+        .and_then(|e| e.frames)
+}
+
+/// Whether the picture moves: a new one was decoded within PICTURE_STALL_MS.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PictureSeen {
+    frames: f64,
+    at: Option<f64>,
+}
+
+impl PictureSeen {
+    pub fn moves(&mut self, frames: Option<f64>, now: f64) -> bool {
+        let frames = frames.unwrap_or(0.0);
+        if frames > self.frames {
+            self.at = Some(now);
+        }
+        self.frames = frames;
+        self.at.is_some_and(|at| now - at < PICTURE_STALL_MS)
+    }
 }
 
 /// What the media watchdog saw last: the packet count and when it changed (-1 = none yet).

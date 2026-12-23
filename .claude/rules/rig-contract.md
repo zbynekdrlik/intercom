@@ -66,7 +66,7 @@ Design: intercom#86 comment 7739851150 (apply by restart). Shared code: crate `r
   drop-in changing `Restart=` cannot break switching. The hub ends its server gracefully first
   (the dlink leg's `stop()`), the cambox stops its audio thread like a SIGTERM.
 - **The hub's drain has a deadline (review rounds 1-2):** a graceful axum end waits for every
-  request in flight, and one stuck client (an unfinished upload, the endless `/interkom.mjpeg`)
+  request in flight, and one stuck client (an unfinished upload)
   kept the hub in its old state forever with the file already flipped. `drain_bounded` cuts the
   drain `RESTART_DEADLINE` (3 s) after the restart was asked (woken by the static `RESTART_ASKED`
   `Notify`, no polling; the dropped server stops listening, open connections' tasks live on until

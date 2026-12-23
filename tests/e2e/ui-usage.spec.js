@@ -12,8 +12,6 @@
 // Playwright's own traffic is excluded by that very rule, so the tests that must record make the
 // page read as a person's browser first (`asAPerson`, songplayer's #256 recipe). Every test ends on
 // a completely empty console.
-const fs = require("fs");
-const path = require("path");
 const { test, expect } = require("@playwright/test");
 const env = require("./levels-env");
 
@@ -105,10 +103,6 @@ test("the phone page records its controls through the public listener, sent as t
 }) => {
   const seen = watchConsole(page);
   const before = await usage(request);
-  // This hub has no [video]: one still frame for the picture, or its 503 is a console line (as
-  // phone.spec.js).
-  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
-  await page.route("**/interkom.mjpeg*", (route) => route.fulfill({ status: 200, contentType: "image/jpeg", body: still }));
   await asAPerson(page);
   await page.goto(PHONE_URL);
   // A first visit asks the name.

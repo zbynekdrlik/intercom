@@ -1,0 +1,33 @@
+[Unit]
+Description=interkom: the phones' picture (vswitcher's picture on the graphics card -> H.264 -> the hub)
+Documentation=https://github.com/zbynekdrlik/intercom
+# Neither needs the other to start: the hub connects when this is there, and this waits for vswitcher.
+StartLimitIntervalSec=0
+
+[Service]
+# A process of its own (intercom#103): a graphics driver that hangs or crashes never takes the
+# cameramen's sound with it. The watchdog starts it again when the driver hangs.
+Type=notify
+ExecStart=/usr/local/bin/intercom-picture
+WatchdogSec=10
+TimeoutStartSec=30
+TimeoutStopSec=5
+Restart=always
+RestartSec=2
+# vswitcher's picture lies in /run/vstack/share, readable for the group `video` (camera-box#1656).
+# The same group opens this program's socket to the hub: /run/intercom-picture/picture.sock.
+DynamicUser=yes
+Group=video
+SupplementaryGroups=render
+RuntimeDirectory=intercom-picture
+RuntimeDirectoryMode=0750
+NoNewPrivileges=true
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateNetwork=true
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=default.target

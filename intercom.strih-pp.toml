@@ -62,9 +62,7 @@ udp_bind = "0.0.0.0:6992"
 turn = "cloudflare"
 
 [video]
-ndi_source_name = "STRIH-PP (interkom)"
-fps = 10
-jpeg_quality = 70
+socket = "/run/intercom-picture/picture.sock"
 enabled = true
 
 # 18.11.2026 (intercom#32, owner: the PP rig upgrade, "PP on the SNV level"): the hub's own Dante

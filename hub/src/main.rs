@@ -40,6 +40,7 @@ use intercom_hub::mix_thread::{
     MIX_THREAD_NAME,
 };
 use intercom_hub::phone_pacing::{stereo_to_mono, PacedRing, RING_CAP_FRAMES, RING_TARGET_FRAMES};
+use intercom_hub::picture_leg::{start_picture, PictureFeed, PictureStateRef};
 use intercom_hub::return_addr::{LearnFilter, ReturnAddrs};
 use intercom_hub::rig_api::{state_router, StateApi};
 use intercom_hub::state::{HubState, RuntimeStats};
@@ -225,12 +226,26 @@ async fn main() -> Result<()> {
         &args.turn_api,
     ));
     turn.spawn_refresher(); // issue 1453: warm + renew the TURN cache off the request path
+                            // The phones' picture (intercom#103): `intercom-picture` encodes it, the leg sends it in each
+                            // phone's call.
+    let picture = match &matrix.video {
+        Some(v) if v.enabled => {
+            tracing::info!(socket = %v.socket.display(), "picture: the phones get one");
+            Some(start_picture(v.socket.clone()))
+        }
+        _ => {
+            tracing::info!("picture: switched off, the phones get sound only");
+            None
+        }
+    };
+    let picture_state = picture.as_ref().map(|p| PictureStateRef(p.shared.clone()));
     let (phone_leg, webrtc_state) = match start_webrtc_leg(
         &matrix,
         &jitter,
         &dante_guard,
         &turn,
         args.turn_private_peers,
+        picture,
     )? {
         Some(leg) => {
             phones_ring = Some((leg.phones_id, leg.ring));
@@ -279,25 +294,6 @@ async fn main() -> Result<()> {
             stats,
         )
     });
-
-    // --- Interkom picture (issue 1345 M3c): the NDI low-bandwidth → JPEG → /interkom.mjpeg pipe ----
-    // When the matrix declares a `[video]` table AND it is enabled, spawn the capture worker (its own
-    // OS thread — the NDI recv is a blocking FFI call). The shared slot feeds `/interkom.mjpeg`,
-    // `/interkom.jpg`, and the `/api/state` `video` facet. Absent/disabled → the hub serves no picture.
-    let video_state: Option<Arc<intercom_hub::ndi_video::VideoState>> = match &matrix.video {
-        Some(v) if v.enabled => {
-            let st = intercom_hub::ndi_video::start(v, dante_guard.clone());
-            tracing::info!(source = %v.ndi_source_name, fps = v.fps, jpeg_quality = v.jpeg_quality, "interkom-video picture leg enabled");
-            Some(st)
-        }
-        Some(_) => {
-            tracing::info!(
-                "interkom-video picture leg present but disabled ([video].enabled = false)"
-            );
-            None
-        }
-        None => None,
-    };
 
     // Lock the memory in RAM before hub-mix exists, so it never stalls in a page fault (issue 1401).
     let memory_lock = apply_memory_lock(lock_all_memory);
@@ -370,7 +366,7 @@ async fn main() -> Result<()> {
         phones_ring,
         webrtc_state,
         local_audio,
-        video_for_loop: video_state.clone(),
+        picture_state: picture_state.clone(),
         live_tx,
         memory_locked: memory_lock.locked,
         dante_guard: dante_guard.clone(),
@@ -457,7 +453,6 @@ async fn main() -> Result<()> {
     };
     let state = AppState {
         live: live_rx,
-        video: video_state,
         turn,
         status: board,
     };
@@ -530,8 +525,8 @@ fn exit_if_restart_requested() {
 }
 
 /// The server run, its graceful drain cut at [`intercom_hub::rig_api::RESTART_DEADLINE`] once a
-/// restart was asked (review round 1): a client that never lets go (a stuck upload, the endless
-/// `/interkom.mjpeg`) must not keep the hub in its old state. Dropping the server stops the
+/// restart was asked (review round 1): a client that never lets go (a stuck upload, a
+/// phone's `/ws`) must not keep the hub in its old state. Dropping the server stops the
 /// listener and the drain wait; the connections' own tasks run on until the process exits (after
 /// the Dante goodbye), which costs nothing. A Ctrl-C drain is never cut.
 async fn drain_bounded(
@@ -821,6 +816,7 @@ fn start_webrtc_leg(
     dante_guard: &Arc<DanteGuard>,
     turn: &Arc<TurnMinter>,
     turn_private_peers: bool,
+    picture: Option<PictureFeed>,
 ) -> Result<Option<WebrtcLeg>> {
     use intercom_hub::webrtc_leg::{
         local_ipv4_addrs, start_webrtc_turn, TurnFeed, WebrtcLegConfig, WebrtcShared,
@@ -867,6 +863,7 @@ fn start_webrtc_leg(
             slots: slots.clone(),
             shared: shared.clone(),
             dante_guard: dante_guard.clone(),
+            picture,
         },
         feed,
         TurnOptions {
@@ -964,7 +961,7 @@ struct BlockLoop {
     /// The in-hub WebRTC leg's `/api/state` facet (intercom#42): only its `Arc` is cloned here.
     webrtc_state: Option<intercom_hub::webrtc_leg::WebrtcStateRef>,
     local_audio: LocalAudioWiring,
-    video_for_loop: Option<Arc<intercom_hub::ndi_video::VideoState>>,
+    picture_state: Option<PictureStateRef>,
     live_tx: tokio::sync::watch::Sender<Arc<HubState>>,
     /// Whether `main` locked the process memory before the spawn (`/api/state` `memory_locked`).
     memory_locked: bool,
@@ -993,7 +990,7 @@ fn run_block_loop(bl: BlockLoop) {
         phones_ring,
         webrtc_state,
         local_audio,
-        video_for_loop,
+        picture_state,
         live_tx,
         memory_locked,
         dante_guard,
@@ -1209,14 +1206,7 @@ fn run_block_loop(bl: BlockLoop) {
                 snapshot.webrtc = webrtc_state.clone();
                 // Once a second; the lock is taken by a receive path only when it refuses.
                 snapshot.dante_refusals = dante_guard.refusals();
-                // Attach the Interkom picture facet (M3c) when the video leg is running.
-                if let Some(vs) = &video_for_loop {
-                    let now_wall = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis() as u64)
-                        .unwrap_or(0);
-                    snapshot.video = Some(vs.snapshot(now_wall));
-                }
+                snapshot.video = picture_state.clone();
                 // The status line is logged by the tokio task that watches this channel.
                 let _ = live_tx.send(Arc::new(snapshot));
             }

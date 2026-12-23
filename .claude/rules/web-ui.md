@@ -47,8 +47,8 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   backoff, the countdown, the meter math, `usable_ice_servers`, the offer body, the media
   watchdog's and the resume probe's decisions), `phone/` (`mod.rs`: `Phone` = the old script's
   globals in `RefCell`s + the `PhoneUi` signals, the session, the watchdogs, `boot`; `audio.rs`:
-  meters, room audio + autoplay unlock, the alarm, the mic; `picture.rs`: MJPEG, fullscreen, the
-  iPhone native-player mirror; `system.rs`: wake lock, Media Session, lost layer, hub poll,
+  meters, room audio + autoplay unlock, the alarm, the mic; `picture.rs`: the call's `<video>`, fullscreen,
+  the iPhone's own player (`phone-picture.md`); `system.rs`: wake lock, Media Session, lost layer, hub poll,
   version, name, coming back, the load-time listeners / timers, the E2E hooks; `view.rs`:
   `PhonePage` / `PhoneView`, the old `index.html` body one for one), `js.rs` (`Reflect` helpers).
   The behaviour, the `data-role` hooks, ids, classes, texts and timings are `web/app.js`'s
@@ -80,7 +80,7 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   edit to `ui/src` followed by a plain hub build embedded the OLD page silently. On CI the checkout
   stamps every source before the job's `trunk build`, so it never trips there.
 - **A dist file on a hub route fails too**: `HUB_ROUTES` (`/`, `/favicon.svg`, the phone router's
-  `/manifest.webmanifest`, `/sw.js`, the icons, `/interkom.mjpeg`, `/interkom.jpg`, `/ws`) and
+  `/manifest.webmanifest`, `/sw.js`, the icons, `/ws`) and
   the `/api/` prefix are the two routers' own handlers; a UI file there would be a duplicate axum
   route, which panics at start. Keep `HUB_ROUTES` in step with `levels_http::control_router` AND
   `http::router` (which starts from `ui_routes(PAGE_PHONE)` since phase B).
@@ -90,8 +90,8 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
 - `ui_assets::ui_routes(page)`: `/` = the shell for that page, every other file at its route.
   `levels_http::control_router` merges it under the loopback Host guard; `http::router` (the
   phone listener `:8790`) starts from it for page `phone` (`http::rendered_index()` = its shell).
-- **The stub hub serves the same build** (`tests/e2e/stub_hub.py`, the `phone` project's picture
-  and ICE specs): `ui/dist` + `ui/head/phone.html` filled like `ui_shell("phone")`, the PWA files
+- **The stub hub serves the same build** (`tests/e2e/stub_hub.py`, the `phone` project's ICE
+  specs): `ui/dist` + `ui/head/phone.html` filled like `ui_shell("phone")`, the PWA files
   from `web/`. It refuses to start without `ui/dist`; CI's rust job uploads its `ui/dist` as the
   `intercom-ui-dist` artifact and `web-e2e` downloads it next to the hub binary.
 
@@ -109,8 +109,8 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
   `$CHROMEWEBDRIVER`. Put the 0.2.130 runner FIRST on `PATH`: `/opt/rust/cargo/bin` has a 0.2.117
   one, which refuses the crate's wasm ("schema version: 0.2.130 ... 0.2.117", intercom#53).
 - E2E: Playwright `levels` + `levels-webkit` on the real hub (`.claude/rules/strih-intercom-levels.md`);
-  the phone page: `webrtc` (phone.spec.js, webrtc.spec.js, webrtc-turn.spec.js on the real hub),
-  `phone` (ice.spec.js, picture-sw.spec.js on the stub), `iphone-webkit` (CI only on dev1).
+  the phone page: `webrtc` (phone, webrtc, webrtc-turn, picture on the real hub), `phone` (ice.spec.js on the
+  stub), `iphone-webkit` (picture.spec.js on the real hub).
 - Embedding: `hub/tests/it/ui_embed_48.rs` (the refusals on scratch dirs, the generated source, the
   embedded files = `ui/dist` byte for byte, the shell), `levels_34.rs` (the served routes).
 

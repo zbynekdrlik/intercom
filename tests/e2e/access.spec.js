@@ -43,10 +43,8 @@ function watchConsole(page) {
   return seen;
 }
 
-// A phone nobody knows: no name, no key. The picture is not under test (this hub has none).
+// A phone nobody knows: no name, no key. This hub has no picture.
 async function openPhone(page) {
-  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
-  await page.route("**/interkom.mjpeg*", (r) => r.fulfill({ status: 200, contentType: "image/jpeg", body: still }));
   await page.addInitScript(() => {
     Object.defineProperty(navigator.serviceWorker, "register", { value: () => new Promise(() => {}) });
   });

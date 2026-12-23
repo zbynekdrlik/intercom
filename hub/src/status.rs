@@ -350,13 +350,9 @@ pub fn hub_status(
             ));
         }
     }
-    // Only an error: a receiver between two connects (no error) is not a problem.
-    if let Some((v, e)) = state
-        .video
-        .as_ref()
-        .and_then(|v| v.last_error.as_ref().map(|e| (v, e)))
-    {
-        hub.warn(format!("picture from {}: {e}", v.source));
+    // Also while nobody watches: `intercom-picture` says once a second whether it has a picture.
+    if let Some(e) = state.video.as_ref().and_then(|v| v.0.stats().last_error) {
+        hub.warn(format!("no picture for the phones: {e}"));
     }
 
     let mut links = Vec::new();

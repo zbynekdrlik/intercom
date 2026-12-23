@@ -7,8 +7,6 @@
 // CGNAT leaves a phone on mobile data. The cutter's tone reaches both phones, A's mic reaches B
 // (never A), the hub's /api/state reads pair "relay" for both, the page's own selected pair is
 // relay <-> relay, and the console stays empty.
-const fs = require("fs");
-const path = require("path");
 const { test, expect } = require("@playwright/test");
 const env = require("./webrtc-turn-env");
 const { startTone } = require("./vban-tone");
@@ -24,10 +22,6 @@ test.afterAll(async () => {
 });
 
 async function preparePage(page, name) {
-  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
-  await page.route("**/interkom.mjpeg*", (route) =>
-    route.fulfill({ status: 200, contentType: "image/jpeg", body: still })
-  );
   await page.addInitScript((n) => {
     if (navigator.serviceWorker) {
       Object.defineProperty(navigator.serviceWorker, "register", {
@@ -120,6 +114,14 @@ test("relay-only phones reach the hub through its own TURN relay: tone both ways
     .toEqual(["Relay A:relay", "Relay B:relay"]);
   expect(await selectedPair(a)).toEqual(["relay", "relay"]);
   expect(await selectedPair(b)).toEqual(["relay", "relay"]);
+
+  // Over the relay the picture is the small stream: it shares the venue's uplink (intercom#103).
+  for (const p of [a, b]) {
+    const video = p.locator('[data-role="picture"]');
+    await expect(video).toHaveAttribute("data-live", "true", { timeout: 15000 });
+    expect(await video.evaluate((el) => [el.videoWidth, el.videoHeight])).toEqual([320, 180]);
+  }
+  expect((await hubState()).webrtc.phones.map((p) => p.picture)).toEqual(["small", "small"]);
 
   // The cutter's tone reaches both phones through the relay.
   const stopTone = startTone({ port: env.hub.VBAN_PORT, stream: "prog", channels: 1, hz: 997 });

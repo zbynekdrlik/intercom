@@ -28,15 +28,13 @@ pub const SHELL_PLACEHOLDERS: [&str; 3] = ["{{PAGE}}", "{{VERSION}}", "<!--{{HEA
 /// Routes the hub's own handlers serve next to the UI files (`levels_http::control_router` and the
 /// phone listener's `http::router`: the PWA's manifest, worker, icons, the picture, `/ws`): a dist
 /// file there would be a duplicate route, which panics axum's router at start. `/api/` is a prefix.
-pub const HUB_ROUTES: [&str; 9] = [
+pub const HUB_ROUTES: [&str; 7] = [
     "/",
     "/favicon.svg",
     "/manifest.webmanifest",
     "/sw.js",
     "/icon-192.png",
     "/icon-512.png",
-    "/interkom.mjpeg",
-    "/interkom.jpg",
     "/ws",
 ];
 pub const HUB_ROUTE_PREFIX: &str = "/api/";

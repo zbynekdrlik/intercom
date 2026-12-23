@@ -23,7 +23,7 @@ pub struct PhoneUi {
     pub in_state: RwSignal<&'static str>,
     /// The incoming card's `data-voice`.
     pub in_voice: RwSignal<bool>,
-    /// The picture is showing (the `<img>` visible, the placeholder hidden).
+    /// The picture moves (the placeholder is hidden).
     pub picture: RwSignal<bool>,
     pub fullscreen: RwSignal<bool>,
     pub is_max: RwSignal<bool>,
@@ -68,7 +68,6 @@ impl PhoneUi {
 #[derive(Clone, Copy)]
 pub struct PhoneRefs {
     pub wrap: NodeRef<html::Div>,
-    pub img: NodeRef<html::Img>,
     pub video: NodeRef<html::Video>,
     pub audio: NodeRef<html::Audio>,
     pub mic_select: NodeRef<html::Select>,
@@ -79,7 +78,6 @@ impl PhoneRefs {
     pub fn new() -> Self {
         PhoneRefs {
             wrap: NodeRef::new(),
-            img: NodeRef::new(),
             video: NodeRef::new(),
             audio: NodeRef::new(),
             mic_select: NodeRef::new(),
@@ -160,8 +158,9 @@ pub fn PhoneView(ui: PhoneUi, refs: PhoneRefs, act: Act) -> impl IntoView {
         </div>
 
         <main class="app">
-            // The cutter's picture (the hub's /interkom.mjpeg). Fills the width; a tap toggles
-            // fullscreen (Fullscreen API, or a CSS maximised overlay without element fullscreen).
+            // The cutter's picture, from the phone's call. Fills the width; a tap toggles fullscreen
+            // (Fullscreen API, the iPhone's own player, or a CSS maximised overlay). The video is
+            // always rendered: a display:none one cannot open the iPhone's player.
             <div
                 class="picture-wrap"
                 class:is-max=move || ui.is_max.get()
@@ -180,22 +179,11 @@ pub fn PhoneView(ui: PhoneUi, refs: PhoneRefs, act: Act) -> impl IntoView {
                     }
                 }
             >
-                <img
+                <video
                     id="interkom"
                     class="picture"
                     data-role="picture"
-                    alt="Obraz od strihača"
-                    hidden=move || !ui.picture.get()
-                    node_ref=refs.img
-                    on:load=move |_| act.run(|p| p.picture_loaded())
-                    on:error=move |_| act.run(|p| p.picture_failed())
-                />
-                // iPhone Safari only (issue 1379): the picture mirrored into a video so a tap can
-                // open the native player. Rendered but invisible: a display:none video cannot go
-                // fullscreen. Unused where the element Fullscreen API exists.
-                <video
-                    class="picture-native"
-                    data-role="picture-native"
+                    data-live=move || tf(ui.picture.get())
                     muted
                     prop:muted=true
                     playsinline

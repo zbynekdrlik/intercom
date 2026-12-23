@@ -152,6 +152,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
+name = "ash"
+version = "0.38.0+1.3.281"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f"
+dependencies = [
+ "libloading",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -408,6 +417,29 @@ name = "bytes"
 version = "1.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
+
+[[package]]
+name = "card-encode"
+version = "1.9.37"
+source = "git+https://github.com/zbynekdrlik/vstack?tag=v1.9.37#3dad691de1ec1d9de4cc7fc8e0c9429c891b7ca5"
+dependencies = [
+ "card-share",
+ "pixelforge",
+ "pixelforge-ash",
+ "rustix",
+ "tracing",
+]
+
+[[package]]
+name = "card-share"
+version = "1.9.37"
+source = "git+https://github.com/zbynekdrlik/vstack?tag=v1.9.37#3dad691de1ec1d9de4cc7fc8e0c9429c891b7ca5"
+dependencies = [
+ "ash",
+ "libc",
+ "rustix",
+ "tracing",
+]
 
 [[package]]
 name = "cc"
@@ -1471,14 +1503,14 @@ dependencies = [
 
 [[package]]
 name = "intercom-audio"
-version = "1.9.77"
+version = "1.9.78"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "intercom-cambox"
-version = "1.9.77"
+version = "1.9.78"
 dependencies = [
  "alsa",
  "anyhow",
@@ -1502,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-hub"
-version = "1.9.77"
+version = "1.9.78"
 dependencies = [
  "anyhow",
  "axum",
@@ -1512,11 +1544,10 @@ dependencies = [
  "futures-util",
  "hyper-util",
  "intercom-audio",
+ "intercom-picture",
  "intercom-rig",
  "intercom-vban",
- "jpeg-encoder",
  "libc",
- "libloading",
  "opus",
  "reqwest",
  "rtc-stun",
@@ -1527,7 +1558,6 @@ dependencies = [
  "str0m",
  "tempfile",
  "tokio",
- "tokio-stream",
  "tokio-tungstenite",
  "toml 0.8.23",
  "tracing",
@@ -1535,8 +1565,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "intercom-picture"
+version = "1.9.78"
+dependencies = [
+ "anyhow",
+ "card-encode",
+ "card-share",
+ "clap",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "intercom-rig"
-version = "1.9.77"
+version = "1.9.78"
 dependencies = [
  "libc",
  "serde",
@@ -1545,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-vban"
-version = "1.9.77"
+version = "1.9.78"
 dependencies = [
  "anyhow",
 ]
@@ -1590,12 +1636,6 @@ dependencies = [
  "getrandom 0.4.3",
  "libc",
 ]
-
-[[package]]
-name = "jpeg-encoder"
-version = "0.7.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6"
 
 [[package]]
 name = "js-sys"
@@ -1915,6 +1955,27 @@ name = "pin-project-lite"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+
+[[package]]
+name = "pixelforge"
+version = "0.16.0"
+source = "git+https://github.com/zbynekdrlik/vstack?tag=v1.9.37#3dad691de1ec1d9de4cc7fc8e0c9429c891b7ca5"
+dependencies = [
+ "futures-channel",
+ "futures-core",
+ "pixelforge-ash",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "pixelforge-ash"
+version = "0.38.1+1.4.352.f4c2ca3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2d81c4ac49b6f49a334783c30092ad10953deb6345f6e0fc287ed49f47675232"
+dependencies = [
+ "libloading",
+]
 
 [[package]]
 name = "pkcs8"
@@ -2993,17 +3054,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c9cc2678c2cdd569ef8215e2afd7954ada2ae20b4fdd2c5fe6139a3b02d105db"
 dependencies = [
  "rustls",
- "tokio",
-]
-
-[[package]]
-name = "tokio-stream"
-version = "0.1.19"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3d06f0b082ba57c26b79407372e57cf2a1e28124f78e9479fe80322cf53420b"
-dependencies = [
- "futures-core",
- "pin-project-lite",
  "tokio",
 ]
 

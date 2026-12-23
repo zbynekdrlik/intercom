@@ -197,7 +197,29 @@ fn entry(t: &str, kind: Option<&str>, media: Option<&str>, packets: Option<f64>)
         kind: kind.map(Into::into),
         media_type: media.map(Into::into),
         packets,
+        frames: None,
     }
+}
+
+#[test]
+fn the_picture_is_shown_while_new_ones_are_decoded() {
+    let video = |frames| StatEntry {
+        frames,
+        ..entry("inbound-rtp", Some("video"), None, Some(7.0))
+    };
+    let audio = entry("inbound-rtp", Some("audio"), None, Some(7.0));
+    assert_eq!(decoded_pictures(std::slice::from_ref(&audio)), None);
+    assert_eq!(decoded_pictures(&[audio, video(Some(3.0))]), Some(3.0));
+
+    let mut seen = PictureSeen::default();
+    assert!(!seen.moves(None, 1_000.0));
+    assert!(!seen.moves(Some(0.0), 2_000.0), "a line, no picture yet");
+    assert!(seen.moves(Some(5.0), 3_000.0));
+    assert!(seen.moves(Some(5.0), 5_900.0), "a short gap");
+    assert!(!seen.moves(Some(5.0), 6_000.0), "never a frozen picture");
+    assert!(seen.moves(Some(6.0), 60_000.0));
+    assert!(seen.moves(Some(1.0), 61_000.0));
+    assert!(seen.moves(Some(2.0), 62_000.0), "a new session counts anew");
 }
 
 #[test]
@@ -309,14 +331,11 @@ fn the_timing_constants_are_the_old_pages() {
     assert_eq!(
         (
             HUB_POLL_MS,
-            PICTURE_RETRY_MS,
-            NATIVE_IDLE_MS,
-            NATIVE_LIVE_MS,
             CONNECT_TIMEOUT_MS,
             ICE_GRACE_MS,
             ANSWER_TIMEOUT_MS,
         ),
-        (3000, 5000, 500, 40, 15000, 5000, 10000)
+        (3000, 15000, 5000, 10000)
     );
     assert_eq!(
         (
@@ -329,8 +348,6 @@ fn the_timing_constants_are_the_old_pages() {
         (1000, 1200, 6000, 3000, 8000)
     );
     assert_eq!((MEDIA_STALL_MS, RESUME_CHECK_MS), (4000.0, 5000.0));
-    // The picture spec's timing coupling: the mirror's idle redraw is no multiple of 300 ms.
-    assert_ne!(NATIVE_IDLE_MS % 300, 0);
     assert_eq!(
         (NAME_KEY, MIC_KEY),
         ("interkom.display", "interkom.micDevice")

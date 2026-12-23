@@ -24,12 +24,6 @@ test.afterAll(async () => {
 // Before app.js: the service worker never registers (the phone.spec.js pattern) and the name is
 // preset, so the name sheet does not cover the page.
 async function preparePage(page, name) {
-  // The picture is not under test here and this hub has no [video] (its /interkom.mjpeg answers
-  // 503, which the browser logs): serve one still frame instead (picture-sw.spec.js covers it).
-  const still = fs.readFileSync(path.join(__dirname, "fixtures", "picture-0.jpg"));
-  await page.route("**/interkom.mjpeg*", (route) =>
-    route.fulfill({ status: 200, contentType: "image/jpeg", body: still })
-  );
   await page.addInitScript((n) => {
     if (navigator.serviceWorker) {
       Object.defineProperty(navigator.serviceWorker, "register", {

@@ -16,6 +16,7 @@ const dgram = require("dgram");
 const crypto = require("crypto");
 const { spawn } = require("child_process");
 const { hubAt, BASE } = require("./webrtc-hub");
+const { startPicture, VIDEO } = require("./picture-hub");
 
 const TURN_IP = "127.0.0.2";
 const TURN_PORT = BASE + 10;
@@ -32,6 +33,7 @@ const hub = hubAt({
   udpPort: BASE + 9,
   name: "webrtc-turn",
   webrtcExtra: 'turn = "cloudflare"',
+  extraToml: VIDEO,
   // --turn-private-peers (test only): the peers here are loopback addresses, which a production
   // hub never asks a TURN permission for.
   args: (runDir) => [
@@ -152,8 +154,11 @@ async function startRelayEnv() {
   fs.writeFileSync(keyFile, `key_id = "${KEY_ID}"\nkey_api_token = "${token}"\n`, { mode: 0o600 });
   fs.chmodSync(keyFile, 0o600);
   const h = await hub.startHub();
+  const picture = startPicture(hub.RUN_DIR);
   return {
+    child: h.child,
     async stop() {
+      await picture.stop();
       await h.stop();
       turn.kill("SIGTERM");
       await new Promise((r) => mint.close(r));

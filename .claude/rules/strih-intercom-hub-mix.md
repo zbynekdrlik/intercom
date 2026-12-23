@@ -80,7 +80,7 @@ bursts. The loop was a tokio task on SCHED_OTHER workers on the busy E-cores, an
   - The unit: `LimitMEMLOCK=infinity` + `OOMScoreAdjust=-900` in `[Service]`; no provisioning
     drop-in may set either (camera-box's provisioning test scans its `scripts/lib/*.sh` for a
     line-leading directive).
-  - Locked = resident whole: every thread stack (tokio workers, the blocking pool, the NDI and pw-cat
+  - Locked = resident whole: every thread stack (tokio workers, the blocking pool, the pw-cat
     threads) is faulted in at its full size, so RSS is tens of MB, not the ~1.5-17 MB the hub showed
     unlocked. `VmLck` counts every `VM_LOCKED` mapping, also glibc's reserved-but-untouched
     (PROT_NONE) malloc arenas, so it can read far MORE than RSS: grade `VmLck >= VmRSS` and
