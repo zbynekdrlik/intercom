@@ -251,12 +251,20 @@ async fn a_hidden_page_that_never_returns_is_named_on_its_end_line() {
     assert_eq!(page(back.clone(), json!({"visible": false})).await, 204);
     assert_eq!(page(back.clone(), json!({"visible": true})).await, 204);
     assert_eq!(page(back, json!({"visible": "x"})).await, 400);
+    // The two messages of a quick hide and show may arrive in the wrong order: the newer one wins.
+    let (swapped, run) = phone(&hub, "Swap 36", None, None, Duration::from_secs(1)).await;
+    assert!(run.connected);
+    for (visible, seq) in [(true, 2), (false, 1)] {
+        let body = json!({"visible": visible, "seq": seq});
+        assert_eq!(page(swapped.clone(), body).await, 204);
+    }
     // A session the hub already dropped: no error for the page's console.
     assert_eq!(page("ab".repeat(16), json!({"visible": false})).await, 204);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(45);
     while (log_lines("Lock 36", "phone session ended").is_empty()
-        || log_lines("Shown 36", "phone session ended").is_empty())
+        || log_lines("Shown 36", "phone session ended").is_empty()
+        || log_lines("Swap 36", "phone session ended").is_empty())
         && std::time::Instant::now() < deadline
     {
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -266,9 +274,11 @@ async fn a_hidden_page_that_never_returns_is_named_on_its_end_line() {
         locked.len() == 1 && locked[0].contains(" page_hidden_ms="),
         "{locked:?}"
     );
-    let shown = log_lines("Shown 36", "phone session ended");
-    assert!(
-        shown.len() == 1 && !shown[0].contains("page_hidden_ms"),
-        "{shown:?}"
-    );
+    for name in ["Shown 36", "Swap 36"] {
+        let shown = log_lines(name, "phone session ended");
+        assert!(
+            shown.len() == 1 && !shown[0].contains("page_hidden_ms"),
+            "{shown:?}"
+        );
+    }
 }

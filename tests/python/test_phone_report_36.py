@@ -234,11 +234,24 @@ def test_a_page_closed_and_opened_again_is_left_unless_it_says_reload():
     assert (reloaded.side, reloaded.healed) == ("phone", "page reloaded")
 
 
-def test_a_page_hidden_when_its_session_ended_and_never_back_is_phone_side():
+def hidden_end(why, hidden_ms):
     j = [
         line("09:00:00.000000", f"{START} phone=a1 display=X slot=0"),
-        line("09:10:00.000000", f'{END} phone=a1 display=X why="ICE disconnected" page_hidden_ms=45000 age_s=600'),
+        line("09:40:00.000000", f'{END} phone=a1 display=X why="{why}" grace_ms=10000 page_hidden_ms={hidden_ms} age_s=2400'),
     ]
-    text = pr.report(j, SINCE, UNTIL)
+    return pr.report(j, SINCE, UNTIL)
+
+
+def test_a_page_hidden_just_before_its_loss_and_never_back_is_phone_side():
+    text = hidden_end("ICE disconnected", 45000)
     assert "did not come back  (page hidden 45.0 s before its end; hub: ICE disconnected)" in text
     assert text.rstrip().endswith("every outage explained, none hub/network-side")
+
+
+def test_a_page_long_in_the_background_or_ended_by_the_hub_stays_unknown():
+    # It worked hidden for 39 minutes: hiding did not end it. An error of the hub is never the phone's.
+    for why, hidden_ms in (("ICE disconnected", 2340000), ("rtc error", 45000), ("write error", 45000)):
+        text = hidden_end(why, hidden_ms)
+        assert f"no page report, page hidden {hidden_ms / 1000:.1f} s before its end; hub: {why}" in text
+        assert "phone 0, network 0, hub 0, left 0, unknown 1" in text
+        assert "every outage explained" not in text

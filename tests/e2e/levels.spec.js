@@ -584,7 +584,9 @@ for (const [how, code] of [
     await page.goto("/");
     await expect(page.locator('[data-role="strip"]')).toHaveCount(NAMES.length);
     await page.evaluate(() => (document.body.dataset.old = "1"));
+    const told = page.waitForRequest((r) => r.url().endsWith("/api/page-trap") && r.method() === "POST");
     await page.evaluate(`{ ${code}; } void 0`);
+    expect((await told).postDataJSON()).toEqual({ message: expect.stringMatching(/unreachable/i), reloading: true });
     await expect(page.locator("body[data-old]")).toHaveCount(0);
     await expect(page.locator('[data-role="strip"]')).toHaveCount(NAMES.length);
   });
@@ -600,6 +602,9 @@ test("a page that traps on every load stops reloading after three (every engine)
   });
   await page.goto("/");
   await expect.poll(() => loads).toBe(4);
+  await expect(page.locator('[data-role="trap"]')).toHaveText(
+    "Stránka v prehliadači opakovane padá. Zavri okno a otvor ho znova.",
+  );
   await page.waitForTimeout(1500);
   expect(loads).toBe(4);
 });
