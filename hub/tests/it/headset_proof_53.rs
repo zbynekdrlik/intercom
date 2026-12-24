@@ -506,33 +506,37 @@ fn the_tick_judges_each_camera_from_its_own_mix_53() {
 }
 
 /// intercom#125: a camera whose name does not resolve and whose microphone is muted is never
-/// heard, but its headset report proves that it is here: its link is `on`, the other's `off`.
+/// heard, and its headset reports are refused (no address to check them against). They still prove
+/// that it is here and gets no mix: its link is `on` with that fault, the silent camera's `off`.
 #[test]
 fn a_camera_that_reports_is_never_an_off_link_125() {
     let m = matrix();
-    let p = Proofs::from_matrix(&m, table(&m));
+    let addrs = Arc::new(Mutex::new(ReturnAddrs::from_matrix(&m, |_| None)));
+    let p = Proofs::from_matrix(&m, addrs.clone());
     let mut snap = HubState::snapshot(&m, "t", &[]);
-    let at = |name: &str| {
-        let i = snap.participants.iter().position(|x| x.name == name);
-        i.unwrap()
-    };
-    let nowhere = intercom_hub::return_addr::ReturnAddrState {
-        addr: None,
-        source: intercom_hub::return_addr::ReturnSource::Unresolved,
-    };
-    let rows = vec![(at("cam1"), nowhere.clone()), (at("cam2"), nowhere)];
-    snap.attach_return_addrs(rows);
+    snap.attach_return_addrs(addrs.lock().unwrap().states());
     let t0 = Instant::now();
-    p.take_text(from(CAM1), &packet("cam1", 0, &report(Some(-120.0))), t0);
-    p.tick(&snap, t0);
-    let board = StatusBoard::with_run_id("r".into()).with_headset(p);
-    let v = serde_json::to_value(board.status(&snap, t0)).unwrap();
-    let state = |id: &str| {
+    let board = StatusBoard::with_run_id("r".into()).with_headset(p.clone());
+    let link = |id: &str| {
+        let v = serde_json::to_value(board.status(&snap, t0)).unwrap();
         let links = v["links"].as_array().unwrap();
-        links.iter().find(|l| l["id"] == id).unwrap()["state"].clone()
+        links.iter().find(|l| l["id"] == id).unwrap().clone()
     };
-    assert_eq!(state("cam1"), "on");
-    assert_eq!(state("cam2"), "off");
+    assert_eq!(link("cam1")["state"], "off", "nothing came yet");
+
+    let packet = packet("cam1", 0, &report(Some(-120.0)));
+    let taken = p.take_text(from(CAM1), &packet, t0);
+    assert!(matches!(taken, TextOutcome::Rejected(_)), "{taken:?}");
+    let cam1 = link("cam1");
+    assert_eq!(cam1["state"], "on");
+    assert_eq!(cam1["health"], "warn");
+    assert_eq!(
+        cam1["problems"],
+        serde_json::json!(["no address to send cam1's mix to"])
+    );
+    let cam2 = link("cam2");
+    assert_eq!(cam2["state"], "off");
+    assert_eq!(cam2["health"], "ok");
 }
 
 /// A grey camera changes nothing on its link (camera-box point 2: never an alarm).
