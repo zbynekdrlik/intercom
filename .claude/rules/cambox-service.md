@@ -37,7 +37,8 @@ value with it first.
   `Event::RemoteMute` per id within `COMMAND_REPEAT_WINDOW` (2 s; the hub sends 3 copies). The
   receive thread applies it AFTER the lock (`receiver::apply` -> `Mute::remote`): an open mic is
   muted with `Cause::Cutter` (`mute_reason` `cutter`, healthy), a muted one is left alone. It does
-  NOT move the epoch: a fault's epoch bump makes the button reader close and re-open its devices,
+  NOT move the epoch (but for an open mic that is off because the button's reader is stuck, intercom#119:
+  there a waiting press was his own mute and is voided): a fault's epoch bump makes the button reader close and re-open its devices,
   and the next single press must unmute exactly as after his own mute. Accepted race: a press
   decided in the same instant as the command toggles from the muted state (it unmutes); the
   cutter sees the mic live again and can press again. Never add an unmute command (owner: off

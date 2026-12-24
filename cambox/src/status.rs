@@ -378,7 +378,7 @@ impl StatusBuilder {
     }
 
     pub fn build(&mut self, shared: &Shared, button: &ButtonShared, now: Instant) -> Status {
-        let (muted, reason) = shared.mute.status();
+        let (muted, reason, cause) = shared.mute.snapshot();
         let (v, unconfigured, unconfigured_packets, foreign_packets, received_peak) = {
             let mut hub = lock(&shared.hub);
             (
@@ -570,10 +570,9 @@ impl StatusBuilder {
             )
         });
 
-        let cause = shared.mute.cause();
         let mut reasons = reasons(&card, &button, &hub, v.gate, &unconfigured_sources);
-        if let (true, Cause::Fault(code)) = (muted, cause) {
-            reasons.insert(0, format!("mute_fault:{code}"));
+        if muted && matches!(cause, Cause::Fault(_) | Cause::Stuck) {
+            reasons.insert(0, format!("mute_fault:{}", cause.code()));
         }
         self.previous = Some(current);
         Status {

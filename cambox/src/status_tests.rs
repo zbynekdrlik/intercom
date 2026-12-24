@@ -252,7 +252,6 @@ fn a_fault_mute_is_unhealthy_with_its_code_and_a_user_mute_is_not() {
         "no_clock_monotonic",
         "button_lost",
         "button_device_changed",
-        "button_stuck",
     ] {
         f.shared.mute.press(f.shared.mute.epoch());
         assert_eq!(state(&mut f), (true, "user", vec![]), "unmuted");
@@ -261,6 +260,14 @@ fn a_fault_mute_is_unhealthy_with_its_code_and_a_user_mute_is_not() {
         assert_eq!((healthy, reason), (false, code));
         assert_eq!(codes, [format!("mute_fault:{code}")]);
     }
+    // A stuck reader's mute is unhealthy too, and ends with it.
+    f.shared.mute.press(f.shared.mute.epoch());
+    f.shared.mute.stuck(1);
+    let codes = vec!["mute_fault:button_stuck".to_string()];
+    assert_eq!(state(&mut f), (false, "button_stuck", codes));
+    f.shared.mute.runs_again(2);
+    assert_eq!(state(&mut f), (true, "user", vec![]));
+    f.shared.mute.fault("card_error", "a fault");
     // The cameraman unmutes and mutes himself: healthy.
     f.shared.mute.press(f.shared.mute.epoch());
     f.shared.mute.press(f.shared.mute.epoch());

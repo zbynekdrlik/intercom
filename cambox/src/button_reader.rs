@@ -69,7 +69,12 @@ impl ButtonShared {
 
     pub fn status(&self) -> ButtonStatus {
         let status = self.status.lock();
-        status.unwrap_or_else(PoisonError::into_inner).clone()
+        let status = status.unwrap_or_else(PoisonError::into_inner).clone();
+        // Devices that are open and that nobody reads.
+        if matches!(status, ButtonStatus::Readable(_)) && self.last_pass_age() > READER_STUCK {
+            return ButtonStatus::Unusable("its reader is stuck".to_string());
+        }
+        status
     }
 
     fn set(&self, new: ButtonStatus) {
@@ -311,6 +316,10 @@ fn read_until_loss(
                 }
             }
         }
+        // Everything that waited is read and decided: he left the mic open (intercom#119).
+        if drained && classifier.idle() && mute.runs_again(now) {
+            tracing::info!("power button: its reader runs again; the mic is open as before");
+        }
         if now.saturating_sub(last_scan) >= RESCAN.as_micros() as u64 {
             last_scan = now;
             if source.present() != open.present {
@@ -346,14 +355,13 @@ fn open_code(reason: &str) -> &'static str {
     }
 }
 
-/// Mute when the reader has not run for a while: the cameraman could not mute any more.
+/// Mute while the reader has not run for a while: the cameraman cannot mute himself.
 pub const READER_STUCK: Duration = Duration::from_secs(3);
 
 pub fn mute_if_stuck(mute: &Mute, shared: &ButtonShared) {
     let stuck = shared.status() != ButtonStatus::Off && shared.last_pass_age() > READER_STUCK;
-    if stuck && !mute.is_muted() {
-        mute.fault("button_stuck", "power button: its reader is stuck");
-        tracing::error!("power button: its reader is stuck; the mic is muted");
+    if stuck && mute.stuck(monotonic_us()) {
+        tracing::error!("power button: its reader is stuck; the mic is muted until it runs again");
     }
 }
 
@@ -389,6 +397,16 @@ mod tests {
         opens: usize,
     }
 
+    fn raw_event(time_us: u64, kind: u16, code: u16, value: i32) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend(((time_us / 1_000_000) as i64).to_ne_bytes());
+        raw.extend(((time_us % 1_000_000) as i64).to_ne_bytes());
+        raw.extend(kind.to_ne_bytes());
+        raw.extend(code.to_ne_bytes());
+        raw.extend(value.to_ne_bytes());
+        raw
+    }
+
     impl Pipes {
         fn new(numbers: &[u32]) -> Self {
             Pipes(Arc::new(Mutex::new(Fake {
@@ -408,12 +426,7 @@ mod tests {
         }
 
         fn send(&self, device: u32, time_us: u64, kind: u16, code: u16, value: i32) {
-            let mut raw = Vec::new();
-            raw.extend(((time_us / 1_000_000) as i64).to_ne_bytes());
-            raw.extend(((time_us % 1_000_000) as i64).to_ne_bytes());
-            raw.extend(kind.to_ne_bytes());
-            raw.extend(code.to_ne_bytes());
-            raw.extend(value.to_ne_bytes());
+            let raw = raw_event(time_us, kind, code, value);
             let mut fake = self.0.lock().unwrap();
             let writer = fake.writers.iter_mut().find(|(n, _)| *n == device);
             writer.unwrap().1.write_all(&raw).unwrap();
@@ -669,6 +682,97 @@ mod tests {
         shared.last_pass_us.store(old, Ordering::Relaxed);
         mute_if_stuck(&mute, &shared);
         assert!(mute.is_muted());
-        assert_eq!(mute.cause(), Cause::Fault("button_stuck"));
+        assert_eq!(mute.cause().code(), "button_stuck");
+    }
+
+    /// Stands still for real: its look at the list of devices waits for the lock this holds.
+    /// `meanwhile` writes to device 0 as the kernel would, and sees the mic muted.
+    fn stand_still(r: &Reader, meanwhile: impl FnOnce(&mut File)) {
+        let mut fake = r.pipes.0.lock().unwrap();
+        until("the stuck reader mutes", || {
+            mute_if_stuck(&r.mute, &r.shared);
+            r.mute.is_muted()
+        });
+        assert_eq!(r.mute.cause().code(), "button_stuck");
+        meanwhile(&mut fake.writers[0].1);
+    }
+
+    /// cam5, 23.12.2026: the box stood still for 3.5 s, and the mic stayed off for 12 hours.
+    #[test]
+    fn an_open_mic_is_open_again_when_the_stuck_reader_runs_119() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        stand_still(&r, |_| {});
+        until("the mic is open again", || !r.mute.is_muted());
+        assert_eq!(r.mute.cause(), Cause::User);
+        assert_eq!(r.pipes.opens(), 1, "nothing was lost");
+        r.pipes.press(0);
+        until("the next press mutes", || r.mute.is_muted());
+    }
+
+    /// He knew it open, so his press means off, whatever the watchdog did meanwhile.
+    #[test]
+    fn a_press_while_the_reader_stood_still_mutes_119() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        stand_still(&r, |device| {
+            let press = raw_event(monotonic_us(), EV_KEY, KEY_POWER, 1);
+            device.write_all(&press).unwrap();
+        });
+        until("the press counts", || r.mute.cause() == Cause::User);
+        assert!(r.mute.is_muted());
+        decided();
+        assert!(r.mute.is_muted());
+    }
+
+    /// Both switched it off: his press must not open what the cutter closed.
+    #[test]
+    fn his_press_and_the_cutters_mute_in_one_stall_leave_it_muted_119() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        stand_still(&r, |device| {
+            let press = raw_event(monotonic_us(), EV_KEY, KEY_POWER, 1);
+            device.write_all(&press).unwrap();
+            r.mute.remote();
+        });
+        for _ in 0..200 {
+            assert!(r.mute.is_muted());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(r.mute.cause(), Cause::Cutter);
+        r.ready(2);
+        r.unmute();
+    }
+
+    /// Whoever muted it: a button nobody reads is a fault to see.
+    #[test]
+    fn the_status_says_that_the_reader_is_stuck_119() {
+        let shared = ButtonShared::new(true);
+        shared.set(ButtonStatus::Readable(vec![0]));
+        assert_eq!(shared.status(), ButtonStatus::Readable(vec![0]));
+        let old = monotonic_us() - 4_000_000;
+        shared.last_pass_us.store(old, Ordering::Relaxed);
+        let stuck = ButtonStatus::Unusable("its reader is stuck".to_string());
+        assert_eq!(shared.status(), stuck);
+    }
+
+    #[test]
+    fn events_lost_while_the_reader_stood_still_keep_the_mic_muted_119() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        stand_still(&r, |device| {
+            let lost = raw_event(monotonic_us(), EV_SYN, SYN_DROPPED, 0);
+            device.write_all(&lost).unwrap();
+        });
+        until("the loss takes over", || {
+            r.mute.cause() == Cause::Fault("button_lost")
+        });
+        r.ready(2);
+        assert!(r.mute.is_muted());
+        r.unmute();
     }
 }
