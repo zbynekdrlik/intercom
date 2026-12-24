@@ -84,8 +84,8 @@ pub struct Link {
     /// `vban` / `dante` / `alsa` / `pipewire` / `webrtc`.
     pub kind: String,
     pub direction: Direction,
-    /// `off` = nobody uses the leg now: a camera that is not at this venue (intercom#125). A leg
-    /// that is used and broken stays `on` with its health.
+    /// `off` = a camera that is not at this venue: no address here and no packet from it since the
+    /// start (intercom#125). Every other leg is `on`, a broken one with its health.
     pub state: ServiceState,
     pub health: Health,
     pub problems: Vec<String>,
@@ -510,6 +510,11 @@ fn dante_links(p: &ParticipantState, base: Link) -> Vec<Link> {
         .collect()
 }
 
+/// The problem of a leg that is used and has no address.
+fn no_address(name: &str) -> String {
+    format!("no address to send {name}'s mix to")
+}
+
 fn participant_link(
     p: &ParticipantState,
     direction: Direction,
@@ -578,11 +583,14 @@ fn participant_link(
             // (no steady source to learn it from) gets no mix: a fault, as on any other output.
             let unaddressed =
                 p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none());
-            let absent = unaddressed && p.role == CAMBOX_ROLE && p.last_rx_age_ms.is_none();
+            let absent = unaddressed
+                && p.role == CAMBOX_ROLE
+                && p.last_rx_age_ms.is_none()
+                && p.decode_rejects.unwrap_or(0) == 0;
             if absent {
                 state = ServiceState::Off;
             } else if unaddressed {
-                j.warn(format!("no address to send {name}'s mix to"));
+                j.warn(no_address(name));
             }
             let addr = p
                 .return_addr
@@ -864,11 +872,19 @@ impl StatusBoard {
 /// A camera's headset proof on its link (intercom#53): `silent_while_fed` = `warn` with the
 /// `headset ...` problem; every camera that reported names its state in the detail (also
 /// `reports_stopped`, which never warns the link: a camera switched off after an event is no
-/// fault) and is here, so its link is `on` (intercom#125: a muted camera without an address is
-/// never heard, but its report arrives). A grey `no_proof` camera (an in-program one) changes
-/// nothing (camera-box: never red, never an alarm).
+/// fault). A grey `no_proof` camera (an in-program one) changes nothing (camera-box: never red,
+/// never an alarm).
+///
+/// An `off` link whose camera sent a report turns `on` with the missing address as its problem
+/// (intercom#125): a muted camera is never heard, and without an address its reports are refused,
+/// but they prove that it is here and gets no mix.
 pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
     for link in links.iter_mut() {
+        if link.state == ServiceState::Off && proofs.sent_a_report(&link.id) {
+            link.state = ServiceState::On;
+            link.health = link.health.max(Health::Warn);
+            link.problems.push(no_address(&link.id));
+        }
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
             continue;
         };
@@ -879,7 +895,6 @@ pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
             }
         }
         if state != ProofState::NoProof {
-            link.state = ServiceState::On;
             link.detail
                 .push_str(&format!(" · headset {}", state.code()));
         }
