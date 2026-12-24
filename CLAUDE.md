@@ -10,6 +10,7 @@ VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA's own files (`web/`: 
 - One workspace version (`Cargo.toml` `[workspace.package]`); every dev->main merge tags `vX.Y.Z`.
   After every merge the FIRST dev commit bumps it (CI's version gate fails otherwise), in three
   files: root `Cargo.toml`, `tray/Cargo.toml` and `tray/Cargo.lock` (the tray is its own workspace).
+  A fix raises the last number, a new function the middle one, a big rebuild the first (intercom#123).
 - That tag pins camera-box's `intercom-vban` git dependency and the hub release
   `intercom-hub-linux-amd64.tar.gz` (+ `.sha256`): binary, `intercom-hub.service`, the four TOMLs,
   `intercom-tray`, `intercom-picture` + `intercom-picture.service`. Beside it

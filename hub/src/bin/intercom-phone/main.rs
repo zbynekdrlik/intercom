@@ -19,6 +19,7 @@ use hub::Hub;
 
 #[derive(Parser)]
 #[command(
+    name = "intercom-phone",
     version,
     about = "Phones for the intercom hub without a browser: they load it as the crew does",
     after_help = "Ends with 0 after --seconds or on TERM when each phone has had a picture, with 1 at \
