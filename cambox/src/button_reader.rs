@@ -722,6 +722,38 @@ mod tests {
         assert!(r.mute.is_muted());
     }
 
+    /// Both switched it off: his press must not open what the cutter closed.
+    #[test]
+    fn his_press_and_the_cutters_mute_in_one_stall_leave_it_muted_119() {
+        let r = Reader::start(Pipes::new(&[0]));
+        r.ready(1);
+        r.unmute();
+        stand_still(&r, |device| {
+            let press = raw_event(monotonic_us(), EV_KEY, KEY_POWER, 1);
+            device.write_all(&press).unwrap();
+            r.mute.remote();
+        });
+        for _ in 0..200 {
+            assert!(r.mute.is_muted());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(r.mute.cause(), Cause::Cutter);
+        r.ready(2);
+        r.unmute();
+    }
+
+    /// Whoever muted it: a button nobody reads is a fault to see.
+    #[test]
+    fn the_status_says_that_the_reader_is_stuck_119() {
+        let shared = ButtonShared::new(true);
+        shared.set(ButtonStatus::Readable(vec![0]));
+        assert_eq!(shared.status(), ButtonStatus::Readable(vec![0]));
+        let old = monotonic_us() - 4_000_000;
+        shared.last_pass_us.store(old, Ordering::Relaxed);
+        let stuck = ButtonStatus::Unusable("its reader is stuck".to_string());
+        assert_eq!(shared.status(), stuck);
+    }
+
     #[test]
     fn events_lost_while_the_reader_stood_still_keep_the_mic_muted_119() {
         let r = Reader::start(Pipes::new(&[0]));
