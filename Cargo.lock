@@ -878,8 +878,8 @@ dependencies = [
 
 [[package]]
 name = "dlink"
-version = "0.6.332"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.332#d06c2f3ee0d4b3492ecf9a545fe5e7a7f05db73f"
+version = "1.0.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.0.0#23f32ba3b192b3e254177ec25391fffce40431a5"
 dependencies = [
  "dstack",
  "dstack-audio-io",
@@ -890,8 +890,8 @@ dependencies = [
 
 [[package]]
 name = "dstack"
-version = "0.6.332"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.332#d06c2f3ee0d4b3492ecf9a545fe5e7a7f05db73f"
+version = "1.0.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.0.0#23f32ba3b192b3e254177ec25391fffce40431a5"
 dependencies = [
  "dstack-audio-io",
  "dsync-ptp",
@@ -914,13 +914,13 @@ dependencies = [
 
 [[package]]
 name = "dstack-audio-io"
-version = "0.6.332"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.332#d06c2f3ee0d4b3492ecf9a545fe5e7a7f05db73f"
+version = "1.0.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.0.0#23f32ba3b192b3e254177ec25391fffce40431a5"
 
 [[package]]
 name = "dstack-resample"
-version = "0.6.332"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.332#d06c2f3ee0d4b3492ecf9a545fe5e7a7f05db73f"
+version = "1.0.0"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.0.0#23f32ba3b192b3e254177ec25391fffce40431a5"
 dependencies = [
  "rubato",
 ]
@@ -1503,14 +1503,14 @@ dependencies = [
 
 [[package]]
 name = "intercom-audio"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "intercom-cambox"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "alsa",
  "anyhow",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-hub"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-picture"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "anyhow",
  "card-encode",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-rig"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "libc",
  "serde",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-vban"
-version = "1.9.82"
+version = "2.0.0"
 dependencies = [
  "anyhow",
 ]
@@ -1731,7 +1731,7 @@ dependencies = [
 [[package]]
 name = "mdns-sd"
 version = "0.21.6"
-source = "git+https://github.com/zbynekdrlik/dstack?tag=v0.6.332#d06c2f3ee0d4b3492ecf9a545fe5e7a7f05db73f"
+source = "git+https://github.com/zbynekdrlik/dstack?tag=v1.0.0#23f32ba3b192b3e254177ec25391fffce40431a5"
 dependencies = [
  "fastrand",
  "flume",
