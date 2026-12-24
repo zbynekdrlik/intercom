@@ -888,7 +888,7 @@ pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
             link.state = ServiceState::On;
             link.health = link.health.max(Health::Warn);
             link.problems.push(no_address(&link.id));
-            link.detail = link.detail.replacen(NEVER_HEARD, "its reports arrive", 1);
+            link.detail = link.detail.replacen(NEVER_HEARD, "it has sent reports", 1);
         }
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
             continue;

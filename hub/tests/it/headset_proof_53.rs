@@ -536,7 +536,7 @@ fn a_camera_that_reports_is_never_an_off_link_125() {
     );
     let detail = cam1["detail"].as_str().unwrap();
     assert!(
-        detail.starts_with("cam1.lan has no address here, its reports arrive"),
+        detail.starts_with("cam1.lan has no address here, it has sent reports"),
         "{detail}"
     );
     let cam2 = link("cam2");
