@@ -510,6 +510,9 @@ fn dante_links(p: &ParticipantState, base: Link) -> Vec<Link> {
         .collect()
 }
 
+/// The end of an absent camera's detail; [`apply_headset`] replaces it when the camera reports.
+const NEVER_HEARD: &str = "never heard";
+
 /// The problem of a leg that is used and has no address.
 fn no_address(name: &str) -> String {
     format!("no address to send {name}'s mix to")
@@ -586,7 +589,8 @@ fn participant_link(
             let absent = unaddressed
                 && p.role == CAMBOX_ROLE
                 && p.last_rx_age_ms.is_none()
-                && p.decode_rejects.unwrap_or(0) == 0;
+                && p.decode_rejects.unwrap_or(0) == 0
+                && p.rate_rejects.unwrap_or(0) == 0;
             if absent {
                 state = ServiceState::Off;
             } else if unaddressed {
@@ -601,7 +605,7 @@ fn participant_link(
                 .unwrap_or_else(|| "any sender".to_string());
             let line = format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s));
             match idle {
-                _ if absent => format!("{addr} has no address here, never heard"),
+                _ if absent => format!("{addr} has no address here, {NEVER_HEARD}"),
                 Some(i) => format!("{line}, {i}"),
                 None => line,
             }
@@ -884,6 +888,7 @@ pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
             link.state = ServiceState::On;
             link.health = link.health.max(Health::Warn);
             link.problems.push(no_address(&link.id));
+            link.detail = link.detail.replacen(NEVER_HEARD, "its reports arrive", 1);
         }
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
             continue;
