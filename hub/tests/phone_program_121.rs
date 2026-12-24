@@ -16,6 +16,10 @@ mod webrtc_phone;
 use picture_source::{until, Source};
 use webrtc_phone::{start_hub_picture, Hub};
 
+/// One test at a time: each one is a hub, a picture and the program in a debug build, and side by side
+/// they wait for a core, which the hub takes for a weak line and sends the small picture.
+static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn hub(socket: &Path, access: Option<PhoneAccess>) -> Hub {
     // three calls, and no more: a call again must take the place of the one before
     let rate = RateLimiter::new(3.0, 0.0);
@@ -93,6 +97,7 @@ impl Ended {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_program_takes_the_large_picture_on_every_phone_and_leaves() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let _source = Source::start(&socket);
@@ -123,6 +128,7 @@ async fn the_phone_program_takes_the_large_picture_on_every_phone_and_leaves() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_program_fails_when_no_picture_comes() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     // a hub that offers a picture, and nobody makes one
     let hub = hub(&dir.path().join("p.sock"), None).await;
@@ -142,6 +148,7 @@ async fn the_phone_program_fails_when_no_picture_comes() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_program_fails_when_it_is_stopped_before_a_picture() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let hub = hub(&dir.path().join("p.sock"), None).await;
     let ended = Program::start(&hub, &dir.path().join("key"), 1, 2)
@@ -166,6 +173,7 @@ async fn the_phone_program_fails_when_it_is_stopped_before_a_picture() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hub_that_refuses_is_named_and_not_flooded() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let key = dir.path().join("key");
     // a file that broke: no key in it
@@ -184,6 +192,7 @@ async fn a_hub_that_refuses_is_named_and_not_flooded() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_phone_program_is_approved_once_calls_again_and_ends_on_term() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let _source = Source::start(&socket);
