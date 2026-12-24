@@ -505,6 +505,36 @@ fn the_tick_judges_each_camera_from_its_own_mix_53() {
     );
 }
 
+/// intercom#125: a camera whose name does not resolve and whose microphone is muted is never
+/// heard, but its headset report proves that it is here: its link is `on`, the other's `off`.
+#[test]
+fn a_camera_that_reports_is_never_an_off_link_125() {
+    let m = matrix();
+    let p = Proofs::from_matrix(&m, table(&m));
+    let mut snap = HubState::snapshot(&m, "t", &[]);
+    let at = |name: &str| {
+        let i = snap.participants.iter().position(|x| x.name == name);
+        i.unwrap()
+    };
+    let nowhere = intercom_hub::return_addr::ReturnAddrState {
+        addr: None,
+        source: intercom_hub::return_addr::ReturnSource::Unresolved,
+    };
+    let rows = vec![(at("cam1"), nowhere.clone()), (at("cam2"), nowhere)];
+    snap.attach_return_addrs(rows);
+    let t0 = Instant::now();
+    p.take_text(from(CAM1), &packet("cam1", 0, &report(Some(-120.0))), t0);
+    p.tick(&snap, t0);
+    let board = StatusBoard::with_run_id("r".into()).with_headset(p);
+    let v = serde_json::to_value(board.status(&snap, t0)).unwrap();
+    let state = |id: &str| {
+        let links = v["links"].as_array().unwrap();
+        links.iter().find(|l| l["id"] == id).unwrap()["state"].clone()
+    };
+    assert_eq!(state("cam1"), "on");
+    assert_eq!(state("cam2"), "off");
+}
+
 /// A grey camera changes nothing on its link (camera-box point 2: never an alarm).
 #[test]
 fn a_grey_camera_leaves_its_link_alone_53() {
