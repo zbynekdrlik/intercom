@@ -1,5 +1,6 @@
 # The coverage job runs the tests through nextest, all binaries at once. The phones of picture_103
-# must not wait for a core, or the hub rightly takes that for a weak line (see the test's header).
+# and phone_program_121 must not wait for a core, or the hub rightly takes that for a weak line (see
+# the test's header).
 [[profile.default.overrides]]
-filter = 'binary(picture_103)'
+filter = 'binary(picture_103) | binary(phone_program_121)'
 threads-required = "num-test-threads"

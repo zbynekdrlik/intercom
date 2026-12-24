@@ -12,7 +12,8 @@ VBAN codec (`vban/`, crate `intercom-vban`), the phone PWA's own files (`web/`: 
   files: root `Cargo.toml`, `tray/Cargo.toml` and `tray/Cargo.lock` (the tray is its own workspace).
 - That tag pins camera-box's `intercom-vban` git dependency and the hub release
   `intercom-hub-linux-amd64.tar.gz` (+ `.sha256`): binary, `intercom-hub.service`, the four TOMLs,
-  `intercom-tray`, `intercom-picture` + `intercom-picture.service`.
+  `intercom-tray`, `intercom-picture` + `intercom-picture.service`. Beside it
+  `intercom-phone-linux-amd64.tar.gz`: the phones' load for the rig's release test.
 - camera-box provisions the boxes (`setup-strih`, `verify-strih` and their `scripts/lib` glue).
   Never change the cambox VBAN wire format, hub UDP 6980 vs OBS 6981 or the `/api/state` fields
   without telling camera-box first.

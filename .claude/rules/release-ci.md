@@ -24,13 +24,14 @@ paths:
   `intercom-picture` (0755) and `intercom-picture.service` (intercom#103). A new
   TOML must be added to the shipped list in `release.yml` (the release fails when the repo's TOMLs
   differ from it).
+- The third, `intercom-phone-linux-amd64.tar.gz` + `.sha256` (intercom#121): one program, for stream-snv.
 - The second package, `intercom-cambox-linux-amd64.tar.gz` + `.sha256` (intercom#55): the `rust` job
   builds and packages it on EVERY push (`scripts/package_cambox.sh`) as the workflow artifact
   `intercom-cambox-linux-amd64` (30 days), so camera-box can test a dev build. `release.yml`
   publishes the package its own main run built, after it checked its sha256, members and
   `--version` (version AND commit). See `cambox-service.md`.
 - Neither binary is built in a container: the `ubuntu-24.04` runner (glibc 2.39) builds both.
-- Published assets never change: all four present = left alone, some = fail, none = publish
+- Published assets never change: all six present = left alone, some = fail, none = publish
   (`overwrite_files: false` as a backstop). Only gh's literal `release not found` means "no
   release"; any other gh error fails the step.
 - CI pins rustc (`toolchain:` on `dtolnay/rust-toolchain`, SHA-pinned) and the coverage gate

@@ -7,6 +7,8 @@ name: Release
 #   intercom-hub-linux-amd64.tar.gz.sha256  `sha256sum` of the tarball
 #   intercom-cambox-linux-amd64.tar.gz      the cambox service (scripts/package_cambox.sh, intercom#55)
 #   intercom-cambox-linux-amd64.tar.gz.sha256
+#   intercom-phone-linux-amd64.tar.gz       the phones' load for the rig's release test (intercom#121)
+#   intercom-phone-linux-amd64.tar.gz.sha256
 # camera-box fetches these by exact tag, never "latest" (issue 1467: a stale hub dropped the FOH).
 #
 # One way in: workflow_call from ci.yml after release-tag pushed the tag on a main commit that passed
@@ -61,6 +63,12 @@ jobs:
           name: intercom-picture-linux-amd64
           path: target/release
 
+      - name: Download the caller run's intercom-phone build
+        uses: actions/download-artifact@v4
+        with:
+          name: intercom-phone-linux-amd64
+          path: target/release
+
       # intercom#39: intercom-tray links WebKitGTK 4.1 (its mix window), which the runner image
       # lacks, so its `--version` below would not even start without it. The runtime package only,
       # with the tray job's apt retry.
@@ -103,6 +111,13 @@ jobs:
             echo "::error::intercom-picture for ${TAG} reports ${picture} -- refusing to publish it"
             exit 1
           fi
+          chmod +x target/release/intercom-phone
+          phone="$(target/release/intercom-phone --version | awk '{print $NF}')"
+          echo "tag ${TAG}, intercom-phone --version ${phone}"
+          if [ "v${phone}" != "${TAG}" ]; then
+            echo "::error::intercom-phone for ${TAG} reports ${phone} -- refusing to publish it"
+            exit 1
+          fi
           # The shipped list is fixed (camera-box installs exactly these); a new TOML must be added here.
           shipped="intercom.stream-pp.toml intercom.stream-snv.toml intercom.strih-pp.toml intercom.strih-snv.toml"
           [ "$(ls intercom.*.toml | sort | tr '\n' ' ')" = "${shipped} " ] || {
@@ -135,6 +150,15 @@ jobs:
           grep -q '^-rwx' picture-entry.txt || { echo "::error::intercom-picture is not executable in the tarball"; exit 1; }
           sha256sum intercom-hub-linux-amd64.tar.gz > intercom-hub-linux-amd64.tar.gz.sha256
           cat intercom-hub-linux-amd64.tar.gz.sha256
+
+      # intercom#121: the phones' load for the rig's release test. A file of its own: it never goes
+      # onto a strih.
+      - name: Create the phone program's tarball and its sha256
+        run: |
+          set -euo pipefail
+          tar --owner=0 --group=0 --mode=0755 -czvf intercom-phone-linux-amd64.tar.gz -C target/release intercom-phone
+          sha256sum intercom-phone-linux-amd64.tar.gz > intercom-phone-linux-amd64.tar.gz.sha256
+          cat intercom-phone-linux-amd64.tar.gz.sha256
 
       # intercom#55: the package the caller run built and tested, published as it is.
       - name: Download the caller run's cambox package
@@ -174,6 +198,8 @@ jobs:
             intercom-hub-linux-amd64.tar.gz.sha256
             intercom-cambox-linux-amd64.tar.gz
             intercom-cambox-linux-amd64.tar.gz.sha256
+            intercom-phone-linux-amd64.tar.gz
+            intercom-phone-linux-amd64.tar.gz.sha256
 
   publish:
     name: Create the GitHub Release
@@ -206,13 +232,13 @@ jobs:
             names=""
           fi
           n=0
-          for a in intercom-{hub,cambox}-linux-amd64.tar.gz{,.sha256}; do
+          for a in intercom-{hub,cambox,phone}-linux-amd64.tar.gz{,.sha256}; do
             if grep -qxF -- "$a" <<<"$names"; then n=$((n + 1)); fi
           done
           case "$n" in
-            4) echo "${TAG} already carries all four assets: left unchanged"; echo "publish=no" >> "$GITHUB_OUTPUT" ;;
+            6) echo "${TAG} already carries all six assets: left unchanged"; echo "publish=no" >> "$GITHUB_OUTPUT" ;;
             0) echo "publish=yes" >> "$GITHUB_OUTPUT" ;;
-            *) echo "::error::${TAG} carries only ${n} of its four assets: fix it by hand, never overwrite"; exit 1 ;;
+            *) echo "::error::${TAG} carries only ${n} of its six assets: fix it by hand, never overwrite"; exit 1 ;;
           esac
 
       - name: Create Release
@@ -228,4 +254,6 @@ jobs:
             artifacts/intercom-hub-linux-amd64.tar.gz.sha256
             artifacts/intercom-cambox-linux-amd64.tar.gz
             artifacts/intercom-cambox-linux-amd64.tar.gz.sha256
+            artifacts/intercom-phone-linux-amd64.tar.gz
+            artifacts/intercom-phone-linux-amd64.tar.gz.sha256
           generate_release_notes: true

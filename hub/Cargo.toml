@@ -8,6 +8,7 @@ description = "strih-snv intercom mix-minus (N-1) hub — VBAN to the camboxes +
 # `intercom-vban` stays MIT; camera-box links only that crate.
 license = "GPL-3.0-or-later"
 repository = "https://github.com/zbynekdrlik/intercom"
+default-run = "intercom-hub"
 
 [lib]
 name = "intercom_hub"
@@ -16,6 +17,12 @@ path = "src/lib.rs"
 [[bin]]
 name = "intercom-hub"
 path = "src/main.rs"
+
+# The phones' load for the rig's release test, a program of its own (intercom#121). It shares the
+# hub's dependencies and uses nothing of its library.
+[[bin]]
+name = "intercom-phone"
+path = "src/bin/intercom-phone/main.rs"
 
 [dependencies]
 # The ONE shared VBAN codec (byte-identical to the appliance's src/vban.rs re-export).
