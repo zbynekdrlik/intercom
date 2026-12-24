@@ -115,11 +115,14 @@ impl Call<'_> {
             );
             self.count.call_ended();
             self.count.reconnects += 1;
-            if let Some(id) = self.id.take() {
-                let hub = self.hub.clone();
-                tokio::spawn(async move { hub.leave(&id).await });
-            }
-            tokio::time::sleep(wait).await;
+            // a stop meanwhile still finds the id
+            let leave = async {
+                if let Some(id) = &self.id {
+                    self.hub.leave(id).await;
+                }
+            };
+            tokio::join!(leave, tokio::time::sleep(wait));
+            self.id = None;
         }
     }
 

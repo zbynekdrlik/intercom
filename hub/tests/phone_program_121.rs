@@ -174,8 +174,9 @@ async fn a_hub_that_refuses_is_named_and_not_flooded() {
     let hub = start_hub_picture(4, Some(RateLimiter::new(0.0, 0.0)), Some(access), None).await;
     let ended = Program::start(&hub, &key, 1, 60).end().await;
     assert_eq!(ended.code, Some(1), "{ended:?}");
-    assert!(ended.after < Duration::from_secs(8), "{ended:?}");
-    assert!(ended.log.contains("429"), "{ended:?}");
+    assert!(ended.after < Duration::from_secs(6), "{ended:?}");
+    let (_, why) = ended.log.split_once("Error: ").unwrap();
+    assert!(why.contains("429"), "{ended:?}");
     let refused = hub.shared.offers_refused.load(Ordering::Relaxed);
     assert!((2..=5).contains(&refused), "{refused} offers");
     assert_eq!(std::fs::read_to_string(&key).unwrap().trim().len(), 64);

@@ -68,12 +68,16 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    let mut hub = Hub::new(args.hub, &args.key_file).await?;
-    tokio::select! {
-        joined = hub.join(&args.name, &args.key_file, APPROVAL) => joined?,
+    let join = async {
+        let mut hub = Hub::new(args.hub, &args.key_file).await?;
+        hub.join(&args.name, &args.key_file, APPROVAL).await?;
+        anyhow::Ok(hub)
+    };
+    let hub = tokio::select! {
+        joined = join => joined?,
         _ = term.recv() => bail!("stopped before the cutter approved it"),
         _ = int.recv() => bail!("stopped before the cutter approved it"),
-    }
+    };
 
     let (stop, stopped) = watch::channel(false);
     let mut phones = tokio::task::JoinSet::new();

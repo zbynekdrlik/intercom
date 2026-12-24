@@ -33,7 +33,8 @@ impl Hub {
     pub async fn new(base: Url, key_file: &Path) -> anyhow::Result<Self> {
         let key = match std::fs::read_to_string(key_file) {
             Ok(key) => Some(key.trim().to_string()).filter(|k| {
-                let whole = k.len() == 64 && k.bytes().all(|b| b.is_ascii_hexdigit());
+                let whole =
+                    k.len() == 64 && k.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
                 if !whole {
                     tracing::warn!("{} holds no key: a new one", key_file.display());
                 }
