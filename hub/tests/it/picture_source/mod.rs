@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use intercom_picture::server::PictureServer;
 use intercom_picture::wire::{Picture, Status, Stream};
 
+/// One test at a time: each one is a hub, its phones and a picture in a debug build, and side by side
+/// they wait for a core, which the hub takes for a weak line and sends the small picture.
+pub static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub const RATES: [u32; 2] = [4_000_000, 600_000];
 
 /// A picture as an encoder writes it: a NAL of the right kind, the stream and the number in it.

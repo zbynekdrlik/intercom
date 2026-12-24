@@ -13,12 +13,8 @@ use intercom_hub::webrtc_signal::RateLimiter;
 mod picture_source;
 #[path = "it/webrtc_phone/mod.rs"]
 mod webrtc_phone;
-use picture_source::{until, Source};
+use picture_source::{until, Source, ALONE};
 use webrtc_phone::{start_hub_picture, Hub};
-
-/// One test at a time: each one is a hub, a picture and the program in a debug build, and side by side
-/// they wait for a core, which the hub takes for a weak line and sends the small picture.
-static ALONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn hub(socket: &Path, access: Option<PhoneAccess>) -> Hub {
     // three calls, and no more: a call again must take the place of the one before

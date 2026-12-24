@@ -18,7 +18,7 @@ use intercom_picture::wire::Stream;
 mod picture_source;
 #[path = "it/webrtc_phone/mod.rs"]
 mod webrtc_phone;
-use picture_source::{read, until, Source, RATES};
+use picture_source::{read, until, Source, ALONE, RATES};
 use webrtc_phone::{run_client_with, start_hub_picture, ClientOpts, Hub, Pictures};
 
 /// The sound of a phone.
@@ -106,6 +106,7 @@ async fn hub(socket: &Path) -> (Hub, Arc<PictureShared>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn every_phone_gets_the_large_picture_from_a_key_picture_on_without_a_gap() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let source = Source::start(&socket);
@@ -140,6 +141,7 @@ async fn every_phone_gets_the_large_picture_from_a_key_picture_on_without_a_gap(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_weak_line_gets_the_small_picture_and_keeps_its_sound() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let _source = Source::start(&socket);
@@ -176,6 +178,7 @@ async fn a_weak_line_gets_the_small_picture_and_keeps_its_sound() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_line_that_carries_no_picture_still_carries_the_sound() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let _source = Source::start(&socket);
@@ -200,6 +203,7 @@ async fn a_line_that_carries_no_picture_still_carries_the_sound() {
 /// fill its queue, in which the sound waits too.
 #[tokio::test(flavor = "multi_thread")]
 async fn probing_a_weak_line_does_not_delay_its_sound() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let _source = Source::start(&socket);
@@ -216,6 +220,7 @@ async fn probing_a_weak_line_does_not_delay_its_sound() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sound_goes_on_while_the_picture_program_is_gone_and_the_picture_returns() {
+    let _alone = ALONE.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("p.sock");
     let (hub, shared) = hub(&socket).await;
