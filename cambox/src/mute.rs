@@ -1,5 +1,5 @@
-//! Whether the mic is muted, and why. It starts muted. Only a button press unmutes it, and every
-//! fault mutes it.
+//! Whether the mic is muted, and why. It starts muted, and every fault mutes it. Only a button press
+//! unmutes it, but for the one mute that ends by itself (below).
 //!
 //! Each fault also moves the epoch on. A press is applied only in the epoch it was read in, so a
 //! press from before a fault can never unmute after it.
@@ -60,6 +60,8 @@ struct State {
     reason: String,
     cause: Cause,
     epoch: u64,
+    /// When [`Mute::stuck`] muted it, on the reader's clock.
+    stuck_at_us: u64,
 }
 
 impl State {
@@ -78,6 +80,7 @@ impl Default for Mute {
                 reason: "muted since the start".to_string(),
                 cause: Cause::Start,
                 epoch: 0,
+                stuck_at_us: 0,
             }),
         }
     }
@@ -94,8 +97,14 @@ impl Mute {
 
     /// Muted or not, and why.
     pub fn status(&self) -> (bool, String) {
+        let (muted, reason, _) = self.snapshot();
+        (muted, reason)
+    }
+
+    /// [`Mute::status`] and [`Mute::cause`] of the same moment.
+    pub fn snapshot(&self) -> (bool, String, Cause) {
         let state = self.lock();
-        (state.muted, state.reason.clone())
+        (state.muted, state.reason.clone(), state.cause)
     }
 
     pub fn cause(&self) -> Cause {
@@ -120,11 +129,15 @@ impl Mute {
 
     /// The cutter's remote mute (intercom#80): mute an open mic with cause `cutter`. `false` when
     /// it was muted already (nothing changes, not even the cause). The epoch stays, so a press read
-    /// before still counts: it toggles the mic from what it is NOW, i.e. unmutes it.
+    /// before still counts: it toggles the mic from what it is NOW, i.e. unmutes it. Not so while the
+    /// button's reader stands still: a press that waits there was his own mute, so it is voided.
     pub fn remote(&self) -> bool {
         let mut state = self.lock();
         if state.stays_muted() {
             return false;
+        }
+        if state.cause == Cause::Stuck {
+            state.epoch += 1;
         }
         state.muted = true;
         state.cause = Cause::Cutter;
@@ -135,22 +148,24 @@ impl Mute {
 
     /// The button's reader stands still: an open mic is off until [`Mute::runs_again`]. `false` when
     /// it was muted already. The epoch stays: no press is lost.
-    pub fn stuck(&self) -> bool {
+    pub fn stuck(&self, now_us: u64) -> bool {
         let mut state = self.lock();
         if state.muted {
             return false;
         }
         state.muted = true;
         state.cause = Cause::Stuck;
+        state.stuck_at_us = now_us;
         "power button: its reader is stuck".clone_into(&mut state.reason);
         self.muted.store(true, Ordering::SeqCst);
         true
     }
 
-    /// The reader runs again and has read everything that waited. `true` when this opened the mic.
-    pub fn runs_again(&self) -> bool {
+    /// The reader has read everything that waited, in a pass that began at `pass_us`. `true` when
+    /// this opened the mic. Not when it stood still within that pass: a press may wait again.
+    pub fn runs_again(&self, pass_us: u64) -> bool {
         let mut state = self.lock();
-        if state.cause != Cause::Stuck {
+        if state.cause != Cause::Stuck || state.stuck_at_us > pass_us {
             return false;
         }
         state.muted = false;
@@ -255,34 +270,36 @@ mod tests {
     fn a_stuck_readers_mute_ends_with_it_and_any_other_mute_takes_over_119() {
         let mute = Mute::default();
         let epoch = mute.epoch();
-        assert!(!mute.stuck(), "muted already");
-        assert!(!mute.runs_again());
+        assert!(!mute.stuck(1), "muted already");
+        assert!(!mute.runs_again(2));
         assert_eq!(mute.cause(), Cause::Start);
 
         mute.press(epoch);
-        assert!(mute.stuck());
+        assert!(mute.stuck(1));
         assert!(mute.is_muted());
         assert_eq!(mute.epoch(), epoch, "no press is lost");
-        assert!(mute.runs_again());
+        assert!(!mute.runs_again(0), "that pass began before the stall");
+        assert!(mute.runs_again(2));
         assert!(!mute.is_muted());
         assert_eq!(mute.cause(), Cause::User);
 
         // he pressed meanwhile: from the open mic he knew
-        mute.stuck();
+        mute.stuck(1);
         assert_eq!(mute.press(epoch), Some(true));
-        assert!(!mute.runs_again());
+        assert!(!mute.runs_again(2));
         assert!(mute.is_muted());
 
         mute.press(epoch);
-        mute.stuck();
+        mute.stuck(1);
         assert!(mute.remote(), "the cutter's mute stays");
-        assert!(!mute.runs_again());
+        assert!(!mute.runs_again(2));
         assert_eq!((mute.is_muted(), mute.cause()), (true, Cause::Cutter));
+        assert_eq!(mute.press(epoch), None, "a press that waited is void");
 
-        mute.press(epoch);
-        mute.stuck();
+        mute.press(mute.epoch());
+        mute.stuck(1);
         mute.fault("card_error", "the card is gone");
-        assert!(!mute.runs_again());
+        assert!(!mute.runs_again(2));
         assert_eq!(mute.status(), (true, "the card is gone".into()));
         assert_eq!(mute.cause(), Cause::Fault("card_error"));
     }

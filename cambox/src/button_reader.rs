@@ -69,7 +69,12 @@ impl ButtonShared {
 
     pub fn status(&self) -> ButtonStatus {
         let status = self.status.lock();
-        status.unwrap_or_else(PoisonError::into_inner).clone()
+        let status = status.unwrap_or_else(PoisonError::into_inner).clone();
+        // Devices that are open and that nobody reads.
+        if matches!(status, ButtonStatus::Readable(_)) && self.last_pass_age() > READER_STUCK {
+            return ButtonStatus::Unusable("its reader is stuck".to_string());
+        }
+        status
     }
 
     fn set(&self, new: ButtonStatus) {
@@ -312,7 +317,7 @@ fn read_until_loss(
             }
         }
         // Everything that waited is read and decided: he left the mic open (intercom#119).
-        if drained && classifier.idle() && mute.runs_again() {
+        if drained && classifier.idle() && mute.runs_again(now) {
             tracing::info!("power button: its reader runs again; the mic is open as before");
         }
         if now.saturating_sub(last_scan) >= RESCAN.as_micros() as u64 {
@@ -355,7 +360,7 @@ pub const READER_STUCK: Duration = Duration::from_secs(3);
 
 pub fn mute_if_stuck(mute: &Mute, shared: &ButtonShared) {
     let stuck = shared.status() != ButtonStatus::Off && shared.last_pass_age() > READER_STUCK;
-    if stuck && mute.stuck() {
+    if stuck && mute.stuck(monotonic_us()) {
         tracing::error!("power button: its reader is stuck; the mic is muted until it runs again");
     }
 }

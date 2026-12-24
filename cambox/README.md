@@ -57,7 +57,7 @@ configured one is therefore silent in the headset and gets no microphone audio.
 ## What else to know
 
 - **Mute.** It starts muted. A single press of the power button toggles it. Every fault mutes it:
-  lost button events, a changed or unusable button device, a stuck button reader, and whenever the
+  lost button events, a changed or unusable button device, a stuck button reader (until it runs), and whenever the
   audio stops or the card or its playback is opened again. With `button = false` it stays muted.
 - **The cutter can switch the mic OFF remotely** (intercom#80, the level page's "Vypnúť mikrofón").
   The hub sends a VBAN TEXT packet (sub-protocol 0x40, UTF-8 body `mute`, the frame counter = the
