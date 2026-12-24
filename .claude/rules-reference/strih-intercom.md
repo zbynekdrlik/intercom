@@ -52,7 +52,7 @@ dcontroller's Map reads every rig service's `GET /api/status` (airuleset `rules/
   was flowing warns. **A cambox leg without an address** (its name does not resolve and it was never
   heard since the start = the camera is at the other venue) is `ok` too, `detail` `cam1.lan has
   no address here, never heard` (2026-12-17, dcontroller's Map showed the healthy SNV hub as
-  "4 parts down"); a camera that IS heard and any other VBAN output without an address still warn. A rising counter
+  "4 parts down") and the only link with `state: "off"` (intercom#125; a headset report since the start makes it `on`; every other link is always `on`); a camera that IS heard and any other VBAN output without an address still warn. A rising counter
   (underruns, resyncs, tx_dropped, rate/decode rejects, xruns, pipe refills, pw-cat exits, a phone's
   lost frames) or a connecting phone is `warn`.
 - **"Rising" = rose within `RISE_WINDOW` (60 s)** by the process's own `StatusWatch` (last value,

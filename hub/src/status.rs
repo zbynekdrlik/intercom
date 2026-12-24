@@ -84,6 +84,9 @@ pub struct Link {
     /// `vban` / `dante` / `alsa` / `pipewire` / `webrtc`.
     pub kind: String,
     pub direction: Direction,
+    /// `off` = nobody uses the leg now: a camera that is not at this venue (intercom#125). A leg
+    /// that is used and broken stays `on` with its health.
+    pub state: ServiceState,
     pub health: Health,
     pub problems: Vec<String>,
     /// One short line for the edge's tooltip (address, rates, device, level, a phone's loss).
@@ -550,6 +553,7 @@ fn participant_link(
         }
     }
 
+    let mut state = ServiceState::On;
     let detail = match p.adapter.as_str() {
         ADAPTER_VBAN => {
             // Idle is not a fault (2026-12-10, the owner rejects amber on a rig where nothing is
@@ -575,7 +579,9 @@ fn participant_link(
             let unaddressed =
                 p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none());
             let absent = unaddressed && p.role == CAMBOX_ROLE && p.last_rx_age_ms.is_none();
-            if unaddressed && !absent {
+            if absent {
+                state = ServiceState::Off;
+            } else if unaddressed {
                 j.warn(format!("no address to send {name}'s mix to"));
             }
             let addr = p
@@ -665,6 +671,7 @@ fn participant_link(
         to: p.map_node.clone().unwrap_or_else(|| name.clone()),
         kind: link_kind(&p.adapter).to_string(),
         direction,
+        state,
         health: j.health(),
         problems: j.problems,
         detail: join_detail(detail, leg_level(p, true)),
@@ -701,6 +708,7 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
         to,
         kind: ADAPTER_WEBRTC.to_string(),
         direction: Direction::Both,
+        state: ServiceState::On,
         health: j.health(),
         problems: j.problems,
         detail: join_detail(
@@ -856,8 +864,9 @@ impl StatusBoard {
 /// A camera's headset proof on its link (intercom#53): `silent_while_fed` = `warn` with the
 /// `headset ...` problem; every camera that reported names its state in the detail (also
 /// `reports_stopped`, which never warns the link: a camera switched off after an event is no
-/// fault). A grey `no_proof` camera (an in-program one) changes nothing (camera-box: never red,
-/// never an alarm).
+/// fault) and is here, so its link is `on` (intercom#125: a muted camera without an address is
+/// never heard, but its report arrives). A grey `no_proof` camera (an in-program one) changes
+/// nothing (camera-box: never red, never an alarm).
 pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
     for link in links.iter_mut() {
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
@@ -870,6 +879,7 @@ pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
             }
         }
         if state != ProofState::NoProof {
+            link.state = ServiceState::On;
             link.detail
                 .push_str(&format!(" · headset {}", state.code()));
         }
