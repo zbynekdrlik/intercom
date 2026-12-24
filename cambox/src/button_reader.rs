@@ -311,6 +311,10 @@ fn read_until_loss(
                 }
             }
         }
+        // Everything that waited is read and decided: he left the mic open (intercom#119).
+        if drained && classifier.idle() && mute.runs_again() {
+            tracing::info!("power button: its reader runs again; the mic is open as before");
+        }
         if now.saturating_sub(last_scan) >= RESCAN.as_micros() as u64 {
             last_scan = now;
             if source.present() != open.present {
@@ -346,14 +350,13 @@ fn open_code(reason: &str) -> &'static str {
     }
 }
 
-/// Mute when the reader has not run for a while: the cameraman could not mute any more.
+/// Mute while the reader has not run for a while: the cameraman cannot mute himself.
 pub const READER_STUCK: Duration = Duration::from_secs(3);
 
 pub fn mute_if_stuck(mute: &Mute, shared: &ButtonShared) {
     let stuck = shared.status() != ButtonStatus::Off && shared.last_pass_age() > READER_STUCK;
-    if stuck && !mute.is_muted() {
-        mute.fault("button_stuck", "power button: its reader is stuck");
-        tracing::error!("power button: its reader is stuck; the mic is muted");
+    if stuck && mute.stuck() {
+        tracing::error!("power button: its reader is stuck; the mic is muted until it runs again");
     }
 }
 

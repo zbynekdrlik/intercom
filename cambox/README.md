@@ -186,7 +186,8 @@ audio runs on and the same port is tried again every 10 s. Every counter starts 
   `audio_restart`, `playback_reopened`, `button_unreadable`, `no_clock_monotonic`, `button_lost`
   (SYN_DROPPED, a late event, a read error), `button_device_changed`, `button_stuck`. A fault on a
   mic that is muted already keeps its cause; the fault shows in `card` or `button`. A fault mute
-  lasts until the next press. `status-sample.json` is an example.
+  lasts until the next press, except `button_stuck` (the button's reader did not run for 3 s): it ends
+  when the reader runs again, with the mic as he left it (intercom#119). `status-sample.json` is an example.
 - `card.output_level_dbfs` is what was written to the card. It does not prove sound in the headset.
 - `card.playback_queue_frames` is the lead after a write (the sidetone's latency in frames, about
   384 by default: the lead plus one 128-frame write). `card.playback_lead_target_frames` is the lead held before each write, the

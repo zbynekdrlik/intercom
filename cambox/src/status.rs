@@ -572,8 +572,8 @@ impl StatusBuilder {
 
         let cause = shared.mute.cause();
         let mut reasons = reasons(&card, &button, &hub, v.gate, &unconfigured_sources);
-        if let (true, Cause::Fault(code)) = (muted, cause) {
-            reasons.insert(0, format!("mute_fault:{code}"));
+        if muted && matches!(cause, Cause::Fault(_) | Cause::Stuck) {
+            reasons.insert(0, format!("mute_fault:{}", cause.code()));
         }
         self.previous = Some(current);
         Status {
