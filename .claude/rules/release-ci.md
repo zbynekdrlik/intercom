@@ -24,6 +24,7 @@ paths:
   `intercom-picture` (0755) and `intercom-picture.service` (intercom#103). A new
   TOML must be added to the shipped list in `release.yml` (the release fails when the repo's TOMLs
   differ from it).
+- The third, `intercom-phone-linux-amd64.tar.gz` + `.sha256` (intercom#121): one program, for stream-snv.
 - The second package, `intercom-cambox-linux-amd64.tar.gz` + `.sha256` (intercom#55): the `rust` job
   builds and packages it on EVERY push (`scripts/package_cambox.sh`) as the workflow artifact
   `intercom-cambox-linux-amd64` (30 days), so camera-box can test a dev build. `release.yml`

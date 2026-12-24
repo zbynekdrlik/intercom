@@ -5,6 +5,8 @@ paths:
   - "hub/src/picture_gate.rs"
   - "hub/src/webrtc_leg.rs"
   - "hub/tests/picture_103.rs"
+  - "hub/tests/phone_program_121.rs"
+  - "hub/src/bin/intercom-phone/**"
   - "ui/src/phone/picture.rs"
   - "tests/e2e/picture*"
   - "systemd/intercom-picture.service"
@@ -22,8 +24,14 @@ each phone's call. No NDI, no MJPEG, no second path: going back = an older hub r
 - **Access**: the group `video` opens the share and the socket (camera-box#1656). A drop-in on the hub
   that sets `User=` keeps `SupplementaryGroups=video` from the unit.
 
+- **`intercom-phone`** (intercom#121) loads the hub as the crew's phones do, for the rig's release test
+  from stream-snv: `intercom-phone --hub http://strih-snv.lan:8790 --phones 4 --seconds 900`. All its
+  phones share one key (`~/.local/state/intercom-phone/key`), so the cutter approves the machine once.
+
 ## Tests
 
+- On a machine short of CPU (dev1 often is) the phones' tests fail: the hub takes the late packets for a
+  weak line. CI decides.
 - A machine may have more cards: strih-snv has an Intel one that encodes H.264 too and comes first. Only
   the NVIDIA one is taken; dev1 has one card, so its tests do not show this.
 - The card: `picture/tests/card.rs` needs an NVIDIA card and its Vulkan driver, CI has neither:

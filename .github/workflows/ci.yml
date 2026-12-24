@@ -171,6 +171,14 @@ jobs:
           if-no-files-found: error
           path: target/release/intercom-hub
 
+      # intercom#121: built with the hub above (`--bins`).
+      - name: Upload intercom-phone binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: intercom-phone-linux-amd64
+          if-no-files-found: error
+          path: target/release/intercom-phone
+
       - name: Upload the intercom-picture binaries
         uses: actions/upload-artifact@v4
         with:
