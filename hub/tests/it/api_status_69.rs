@@ -529,12 +529,16 @@ fn only_a_camera_that_is_not_here_is_an_off_link_125() {
     assert_eq!(l["state"], "on");
     assert_eq!(l["health"], "warn");
 
-    // Its packets arrive but none decodes: it is here, and broken.
+    // Its packets arrive but none is usable: it is here, and broken.
     let mut garbled = s.clone();
     garbled.participants[0].decode_rejects = Some(3);
-    let l = link_json(&garbled, "cam7");
-    assert_eq!(l["state"], "on");
-    assert_eq!(l["health"], "warn");
+    let mut other_rate = s.clone();
+    other_rate.participants[0].rate_rejects = Some(3);
+    for s in [garbled, other_rate] {
+        let l = link_json(&s, "cam7");
+        assert_eq!(l["state"], "on");
+        assert_eq!(l["health"], "warn");
+    }
 
     // Another output without an address is a fault, never off.
     let mut other = s.clone();

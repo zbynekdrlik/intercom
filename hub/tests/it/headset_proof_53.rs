@@ -534,6 +534,11 @@ fn a_camera_that_reports_is_never_an_off_link_125() {
         cam1["problems"],
         serde_json::json!(["no address to send cam1's mix to"])
     );
+    let detail = cam1["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("cam1.lan has no address here, its reports arrive"),
+        "{detail}"
+    );
     let cam2 = link("cam2");
     assert_eq!(cam2["state"], "off");
     assert_eq!(cam2["health"], "ok");
