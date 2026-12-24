@@ -31,6 +31,75 @@ opt-level = 3
 [profile.dev.package.dstack-resample]
 opt-level = 3
 
+# The phones' calls: their encryption in pure Rust takes 4 times the CPU unoptimised, and the
+# tests' phones then miss their deadlines on CI's runner (24.12.2026: the DTLS handshake of 16 phones,
+# the large picture taken for a weak line).
+[profile.dev.package.str0m]
+opt-level = 3
+
+[profile.dev.package.str0m-proto]
+opt-level = 3
+
+[profile.dev.package.str0m-rust-crypto]
+opt-level = 3
+
+[profile.dev.package.is]
+opt-level = 3
+
+[profile.dev.package.dimpl]
+opt-level = 3
+
+[profile.dev.package.p256]
+opt-level = 3
+
+[profile.dev.package.elliptic-curve]
+opt-level = 3
+
+[profile.dev.package.primeorder]
+opt-level = 3
+
+[profile.dev.package.primefield]
+opt-level = 3
+
+[profile.dev.package.crypto-bigint]
+opt-level = 3
+
+[profile.dev.package.ecdsa]
+opt-level = 3
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.ghash]
+opt-level = 3
+
+[profile.dev.package.polyval]
+opt-level = 3
+
+[profile.dev.package.ctr]
+opt-level = 3
+
+[profile.dev.package.cipher]
+opt-level = 3
+
+[profile.dev.package.hybrid-array]
+opt-level = 3
+
+[profile.dev.package.sha1]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.digest]
+opt-level = 3
+
 # The same release profile the hub was built with inside the camera-box workspace.
 [profile.release]
 lto = true
