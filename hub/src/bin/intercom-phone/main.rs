@@ -7,9 +7,9 @@ mod count;
 mod hub;
 
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use anyhow::Context;
+use anyhow::{bail, Context};
 use clap::Parser;
 use tokio::signal::unix::{signal, SignalKind};
 use tokio::sync::watch;
@@ -21,8 +21,10 @@ use hub::Hub;
 #[command(
     version,
     about = "Phones for the intercom hub without a browser: they load it as the crew does",
-    after_help = "Ends with 1 at once when a phone has no picture 5 s after the start, else with 0 \
-                  after --seconds or on TERM. One line for each phone on stdout, the log on stderr."
+    after_help = "Ends with 0 after --seconds or on TERM when each phone has had a picture, with 1 at \
+                  once when a phone has none 5 s after its start. One line for each phone on stdout, \
+                  the log on stderr. lost_packets: lost on the wire, also those sent again; skipped: \
+                  times the picture had a hole."
 )]
 struct Args {
     /// The hub, for example http://strih-snv.lan:8790
@@ -33,7 +35,7 @@ struct Args {
     phones: u8,
     #[arg(long, default_value_t = 900)]
     seconds: u64,
-    /// What the cutter reads on the strih; the phones are "<name> 1", "<name> 2", ...
+    /// What the cutter reads on the strih
     #[arg(long, default_value = "test")]
     name: String,
     /// Keeps this machine's key, so that the cutter approves it once.
@@ -41,15 +43,15 @@ struct Args {
     key_file: PathBuf,
 }
 
-/// As a phone the crew would call broken.
-const FIRST_PICTURE: Duration = Duration::from_secs(5);
+/// Between the phones' starts: the hub lets at most 4 calls of one address wait to connect.
+const NEXT_PHONE: Duration = Duration::from_millis(250);
 const APPROVAL: Duration = Duration::from_secs(60);
 
 fn key_file() -> PathBuf {
     let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from);
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state"));
     state
-        .or(home)
+        .filter(|s| s.is_absolute())
+        .or_else(|| std::env::home_dir().map(|h| h.join(".local/state")))
         .unwrap_or_default()
         .join("intercom-phone/key")
 }
@@ -66,23 +68,23 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let mut term = signal(SignalKind::terminate())?;
     let mut int = signal(SignalKind::interrupt())?;
-    let mut hub = Hub::new(args.hub, &args.key_file)?;
+    let mut hub = Hub::new(args.hub, &args.key_file).await?;
     tokio::select! {
         joined = hub.join(&args.name, &args.key_file, APPROVAL) => joined?,
-        _ = term.recv() => return Ok(()),
-        _ = int.recv() => return Ok(()),
+        _ = term.recv() => bail!("stopped before the cutter approved it"),
+        _ = int.recv() => bail!("stopped before the cutter approved it"),
     }
 
     let (stop, stopped) = watch::channel(false);
     let mut phones = tokio::task::JoinSet::new();
     for n in 1..=usize::from(args.phones) {
         let (hub, stopped) = (hub.clone(), stopped.clone());
-        let name = format!("{} {n}", args.name);
+        let name = args.name.clone();
         phones.spawn(async move {
             let mut count = Count::default();
-            let ended = call::phone(hub, name, FIRST_PICTURE, stopped, &mut count).await;
-            count.pause(Instant::now());
-            (n, count.line(n, Instant::now()), ended)
+            let start = NEXT_PHONE * (n as u32 - 1);
+            let ended = call::phone(hub, n, name, start, stopped, &mut count).await;
+            (n, count.line(n), ended)
         });
     }
     let mut lines = Vec::new();
@@ -93,8 +95,10 @@ async fn main() -> anyhow::Result<()> {
     while !phones.is_empty() {
         tokio::select! {
             Some(phone) = phones.join_next() => {
-                let (n, line, ended) = phone.context("a phone's task broke")?;
-                lines.push((n, line));
+                let ended = phone.context("a phone's task broke").and_then(|(n, line, ended)| {
+                    lines.push((n, line));
+                    ended
+                });
                 if let Err(why) = ended {
                     failed.get_or_insert(why);
                     running = false;

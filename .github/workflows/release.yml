@@ -7,6 +7,8 @@ name: Release
 #   intercom-hub-linux-amd64.tar.gz.sha256  `sha256sum` of the tarball
 #   intercom-cambox-linux-amd64.tar.gz      the cambox service (scripts/package_cambox.sh, intercom#55)
 #   intercom-cambox-linux-amd64.tar.gz.sha256
+#   intercom-phone-linux-amd64.tar.gz       the phones' load for the rig's release test (intercom#121)
+#   intercom-phone-linux-amd64.tar.gz.sha256
 # camera-box fetches these by exact tag, never "latest" (issue 1467: a stale hub dropped the FOH).
 #
 # One way in: workflow_call from ci.yml after release-tag pushed the tag on a main commit that passed

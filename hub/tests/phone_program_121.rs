@@ -2,10 +2,12 @@
 //! own, for the reason in `picture_103.rs`.
 
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use intercom_hub::phone_access::{now_s, Access, DeviceKey, PhoneAccess};
 use intercom_hub::picture_leg::start_picture;
+use intercom_hub::webrtc_signal::RateLimiter;
 
 #[path = "it/picture_source/mod.rs"]
 mod picture_source;
@@ -15,7 +17,15 @@ use picture_source::{until, Source};
 use webrtc_phone::{start_hub_picture, Hub};
 
 async fn hub(socket: &Path, access: Option<PhoneAccess>) -> Hub {
-    start_hub_picture(4, None, access, Some(start_picture(socket.to_path_buf()))).await
+    // three calls, and no more: a call again must take the place of the one before
+    let rate = RateLimiter::new(3.0, 0.0);
+    start_hub_picture(
+        4,
+        Some(rate),
+        access,
+        Some(start_picture(socket.to_path_buf())),
+    )
+    .await
 }
 
 /// `intercom-phone` as the rig's test starts it (intercom#121).
@@ -124,6 +134,51 @@ async fn the_phone_program_fails_when_no_picture_comes() {
     assert_eq!(ended.lines.len(), 2, "{ended:?}");
     assert_eq!(ended.figure(0, "pictures"), 0);
     assert!(ended.figure(0, "sound") > 100, "{ended:?}");
+    until("their places are free", 2, || {
+        hub.shared.phones().is_empty()
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_phone_program_fails_when_it_is_stopped_before_a_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let hub = hub(&dir.path().join("p.sock"), None).await;
+    let ended = Program::start(&hub, &dir.path().join("key"), 1, 2)
+        .end()
+        .await;
+    assert_eq!((ended.code, ended.lines.len()), (Some(1), 1), "{ended:?}");
+    assert!(ended.log.contains("stopped before the first picture"));
+
+    // a cutter who does not answer
+    let access = PhoneAccess::load(dir.path().join("phones.json"), None);
+    let asked = self::hub(&dir.path().join("p.sock"), Some(access.clone())).await;
+    let program = Program::start(&asked, &dir.path().join("key"), 1, 60);
+    until("the cutter is asked", 5, || {
+        !access.view(now_s()).waiting.is_empty()
+    })
+    .await;
+    program.term();
+    let ended = program.end().await;
+    assert_eq!(ended.code, Some(1), "{ended:?}");
+    assert!(ended.log.contains("stopped before the cutter approved it"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hub_that_refuses_is_named_and_not_flooded() {
+    let dir = tempfile::tempdir().unwrap();
+    let key = dir.path().join("key");
+    // a file that broke: no key in it
+    std::fs::write(&key, "").unwrap();
+    let access = PhoneAccess::load(dir.path().join("phones.json"), Some(i64::MAX));
+    let hub = start_hub_picture(4, Some(RateLimiter::new(0.0, 0.0)), Some(access), None).await;
+    let ended = Program::start(&hub, &key, 1, 60).end().await;
+    assert_eq!(ended.code, Some(1), "{ended:?}");
+    assert!(ended.after < Duration::from_secs(8), "{ended:?}");
+    assert!(ended.log.contains("429"), "{ended:?}");
+    let refused = hub.shared.offers_refused.load(Ordering::Relaxed);
+    assert!((2..=5).contains(&refused), "{refused} offers");
+    assert_eq!(std::fs::read_to_string(&key).unwrap().trim().len(), 64);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -134,6 +189,7 @@ async fn the_phone_program_is_approved_once_calls_again_and_ends_on_term() {
     let access = PhoneAccess::load(dir.path().join("phones.json"), None);
     let hub = hub(&socket, Some(access.clone())).await;
     let key_file = dir.path().join("key");
+    std::fs::write(&key_file, "broken").unwrap();
     let approve = || {
         let asked = access.view(now_s()).waiting;
         let yes = asked

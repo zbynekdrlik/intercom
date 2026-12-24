@@ -37,6 +37,7 @@ pub struct Count {
     longest_pause: Duration,
     pictures_from: Option<Instant>,
     last_picture: Option<Instant>,
+    end: Option<Instant>,
     packets: u64,
     /// Of calls that are over.
     lost: u64,
@@ -76,8 +77,13 @@ impl Count {
         self.last_picture = Some(at);
     }
 
-    /// The pause since the last picture, which at the end of the run has no picture after it.
-    pub fn pause(&mut self, now: Instant) {
+    /// The end of the run; the pause up to it has no picture after it.
+    pub fn end(&mut self, now: Instant) {
+        self.pause(now);
+        self.end = Some(now);
+    }
+
+    fn pause(&mut self, now: Instant) {
         if let Some(last) = self.last_picture {
             self.longest_pause = self.longest_pause.max(now - last);
         }
@@ -88,11 +94,12 @@ impl Count {
         self.lost += self.streams.drain().map(|(_, n)| n.lost()).sum::<u64>();
     }
 
-    /// The phone's line. `now` = the end of the run.
-    pub fn line(&self, phone: usize, now: Instant) -> String {
-        let seconds = self
-            .pictures_from
-            .map_or(0.0, |from| (now - from).as_secs_f64());
+    /// The phone's line, after [`Count::end`].
+    pub fn line(&self, phone: usize) -> String {
+        let seconds = match (self.pictures_from, self.end) {
+            (Some(from), Some(end)) => (end - from).as_secs_f64(),
+            _ => 0.0,
+        };
         let kbps = match seconds {
             s if s > 0.0 => (self.video_bytes as f64 * 8.0 / 1000.0 / s).round(),
             _ => 0.0,
@@ -145,9 +152,7 @@ mod tests {
         count.call_ended();
         count.datagram(&rtp(1, 40_000));
         count.datagram(&rtp(1, 40_002));
-        assert!(count
-            .line(1, Instant::now())
-            .contains(" lost_packets=2 packets=6 "));
+        assert!(count.line(1).contains(" lost_packets=2 packets=6 "));
     }
 
     #[test]
@@ -168,14 +173,18 @@ mod tests {
         for ms in [0, 33, 66, 500, 533] {
             count.picture(at(ms), 50_000, ms != 500);
         }
+        count.end(at(1000));
         assert_eq!(
-            count.line(3, at(1000)),
-            "phone=3 pictures=5 skipped=1 longest_pause_ms=434 video_kbps=2000 lost_packets=0 \
+            count.line(3),
+            "phone=3 pictures=5 skipped=1 longest_pause_ms=467 video_kbps=2000 lost_packets=0 \
              packets=0 sound=0 reconnects=0"
         );
-        count.pause(at(1000));
-        assert!(count.line(3, at(1000)).contains(" longest_pause_ms=467 "));
-        let none = Count::default().line(1, at(0));
+        count.picture(at(1010), 1, true);
+        count.end(at(1020));
+        assert!(count.line(3).contains(" longest_pause_ms=477 "));
+        let mut none = Count::default();
+        none.end(at(0));
+        let none = none.line(1);
         assert!(none.contains(" pictures=0 ") && none.contains(" video_kbps=0 "));
     }
 }
