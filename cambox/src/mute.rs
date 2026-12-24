@@ -151,6 +151,10 @@ impl Mute {
     pub fn stuck(&self, now_us: u64) -> bool {
         let mut state = self.lock();
         if state.muted {
+            // It still stands still, or does again: a pass from before now has not read everything.
+            if state.cause == Cause::Stuck {
+                state.stuck_at_us = now_us;
+            }
             return false;
         }
         state.muted = true;
@@ -279,7 +283,9 @@ mod tests {
         assert!(mute.is_muted());
         assert_eq!(mute.epoch(), epoch, "no press is lost");
         assert!(!mute.runs_again(0), "that pass began before the stall");
-        assert!(mute.runs_again(2));
+        assert!(!mute.stuck(5), "off already");
+        assert!(!mute.runs_again(4), "it stood still again within that pass");
+        assert!(mute.runs_again(6));
         assert!(!mute.is_muted());
         assert_eq!(mute.cause(), Cause::User);
 
