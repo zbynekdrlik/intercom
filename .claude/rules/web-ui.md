@@ -65,7 +65,7 @@ untouched by the port), `manifest.webmanifest`, the icons + `gen-icons.py`, `fav
 - **A WASM trap kills the module, so its recovery is plain script in `ui/head/levels.html`
   (intercom#111):** an uncaught `WebAssembly.RuntimeError` (a Rust panic too) reloads the level page,
   for at most 3 traps in 60 s (counted in `history.state`: WebKit can lose the session storage), after it told the hub (`POST /api/page-trap`, a WARN in its log).
-  A reload that fails is tried again every 3 s. After the third trap the page has its own button: closing the tray's window only hides it. Not on the phone page: a reload there drops the audio until the next tap.
+  A reload that fails is tried again every 3 s. At the fourth trap the page stops and shows its own button (not in the usage log, whose listener died with the module): closing the tray's window only hides it. Not on the phone page: a reload there drops the audio until the next tap.
 
 ## Embedding (`hub/build.rs` + `hub/build_ui.rs`)
 
