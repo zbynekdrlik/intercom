@@ -1503,14 +1503,14 @@ dependencies = [
 
 [[package]]
 name = "intercom-audio"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "intercom-cambox"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "alsa",
  "anyhow",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-hub"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "anyhow",
  "axum",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-picture"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "anyhow",
  "card-encode",
@@ -1582,7 +1582,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-rig"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "libc",
  "serde",
@@ -1591,7 +1591,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-vban"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "anyhow",
 ]
