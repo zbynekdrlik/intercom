@@ -13,12 +13,11 @@
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ message: `${error}\n${error.stack}`.slice(0, 2000), reloading }),
         }).catch(() => {});
-      const KEY = "intercom-trap-reloads";
       let done = false;
       const recover = (error) => {
         if (done || !(error instanceof WebAssembly.RuntimeError)) return;
         const now = Date.now();
-        const recent = JSON.parse(sessionStorage.getItem(KEY) || "[]").filter((t) => now - t < 60000);
+        const recent = (history.state?.trapReloads ?? []).filter((t) => now - t < 60000);
         done = true;
         tell(error, recent.length < 3);
         if (recent.length >= 3) {
@@ -30,8 +29,11 @@
           document.body.prepend(p);
           return;
         }
-        sessionStorage.setItem(KEY, JSON.stringify([...recent, now]));
+        // Not the session storage: WebKit loses it in the same internal error that makes a reload fail.
+        history.replaceState({ trapReloads: [...recent, now] }, "");
         location.reload();
+        // A reload that fails (WebKit's "internal error") leaves this page here: ask again until it is gone.
+        setInterval(() => location.reload(), 3000);
       };
       addEventListener("error", (e) => recover(e.error));
       addEventListener("unhandledrejection", (e) => recover(e.reason));
