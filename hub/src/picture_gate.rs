@@ -148,12 +148,14 @@ impl PictureGate {
         self.stream
     }
 
-    /// The stream its line has to carry: the one it gets, or the one it is probed for.
+    /// The stream str0m looks for on its line: the one it gets, or the one it is probed for. None
+    /// while a probing waits for its answer: a burst of str0m's own for the small stream would
+    /// measure less than the line carries, and the average would fall.
     pub fn aim(&self) -> Option<Stream> {
-        if self.probing() {
-            Some(above(self.stream))
-        } else {
-            self.stream
+        match self.probing {
+            Some(p) if p.pads => Some(above(self.stream)),
+            Some(_) => None,
+            None => self.stream,
         }
     }
 
