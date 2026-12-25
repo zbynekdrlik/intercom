@@ -598,10 +598,12 @@ test("a page that traps on every load stops reloading after three (every engine)
   // evaluate that meets the reload is dropped; the next load's own one follows.
   page.on("load", () => {
     loads++;
-    page.evaluate(`setTimeout(() => { ${TRAP} }, 0); void 0`).catch(() => {});
+    // WebKit's "internal error" takes the session storage with it: the count must not live there.
+    page.evaluate(`sessionStorage.clear(); setTimeout(() => { ${TRAP} }, 0); void 0`).catch(() => {});
   });
   await page.goto("/");
-  await expect.poll(() => loads).toBe(4);
+  // Room for a reload that fails and is tried again 3 s later.
+  await expect.poll(() => loads, { timeout: 15000 }).toBe(4);
   await expect(page.locator('[data-role="trap"]')).toHaveText(
     "Stránka v prehliadači opakovane padá. Zavri okno a otvor ho znova.",
   );
