@@ -540,10 +540,29 @@ mod tests {
         r.line(2_900_000);
         r.play(Duration::from_millis(2_100));
         assert!(!r.gate.probing(), "no padding while it waits");
-        assert_eq!(r.gate.aim(), Some(Small));
+        assert_eq!(r.gate.aim(), None, "no burst of str0m's own either");
         r.play(Duration::from_millis(900));
         r.line(4_600_000);
         assert_eq!(r.play(STEP), [Change::Up(Large)]);
+    }
+
+    /// The estimate falls while the probing waits for its answer: this line has shown its limit.
+    #[test]
+    fn a_fall_ends_the_waiting() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(1));
+        r.line(1_500_000);
+        r.play(Duration::from_millis(2_100));
+        r.line(1_400_000);
+        r.play(STEP);
+        assert_eq!(r.gate.aim(), Some(Small));
+        r.line(4_600_000);
+        assert_eq!(r.play(s(1)), []);
     }
 
     /// A good estimate long after a probing is no answer to it: the line is probed again first.
