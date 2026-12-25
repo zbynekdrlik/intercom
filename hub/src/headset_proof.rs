@@ -676,6 +676,15 @@ impl Proofs {
             .collect()
     }
 
+    /// Whether a TEXT packet came on the camera's stream since the start, accepted or refused.
+    pub fn sent_a_report(&self, name: &str) -> bool {
+        let index = self.cameras.iter().position(|c| c.name == name);
+        index.is_some_and(|i| {
+            let cam = &self.lock()[i];
+            cam.latest.is_some() || cam.rejected > 0
+        })
+    }
+
     /// The camera's state and its problem while red (for `/api/status`).
     pub fn state_of(&self, name: &str) -> Option<(ProofState, u32)> {
         let index = self.cameras.iter().position(|c| c.name == name)?;

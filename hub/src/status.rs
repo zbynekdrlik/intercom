@@ -84,6 +84,9 @@ pub struct Link {
     /// `vban` / `dante` / `alsa` / `pipewire` / `webrtc`.
     pub kind: String,
     pub direction: Direction,
+    /// `off` = a camera that is not at this venue: no address here and no packet from it since the
+    /// start (intercom#125). Every other leg is `on`, a broken one with its health.
+    pub state: ServiceState,
     pub health: Health,
     pub problems: Vec<String>,
     /// One short line for the edge's tooltip (address, rates, device, level, a phone's loss).
@@ -507,6 +510,14 @@ fn dante_links(p: &ParticipantState, base: Link) -> Vec<Link> {
         .collect()
 }
 
+/// The end of an absent camera's detail; [`apply_headset`] replaces it when the camera reports.
+const NEVER_HEARD: &str = "never heard";
+
+/// The problem of a leg that is used and has no address.
+fn no_address(name: &str) -> String {
+    format!("no address to send {name}'s mix to")
+}
+
 fn participant_link(
     p: &ParticipantState,
     direction: Direction,
@@ -550,6 +561,7 @@ fn participant_link(
         }
     }
 
+    let mut state = ServiceState::On;
     let detail = match p.adapter.as_str() {
         ADAPTER_VBAN => {
             // Idle is not a fault (2026-12-10, the owner rejects amber on a rig where nothing is
@@ -574,9 +586,15 @@ fn participant_link(
             // (no steady source to learn it from) gets no mix: a fault, as on any other output.
             let unaddressed =
                 p.out_channels > 0 && p.return_addr.as_ref().is_some_and(|r| r.addr.is_none());
-            let absent = unaddressed && p.role == CAMBOX_ROLE && p.last_rx_age_ms.is_none();
-            if unaddressed && !absent {
-                j.warn(format!("no address to send {name}'s mix to"));
+            let absent = unaddressed
+                && p.role == CAMBOX_ROLE
+                && p.last_rx_age_ms.is_none()
+                && p.decode_rejects.unwrap_or(0) == 0
+                && p.rate_rejects.unwrap_or(0) == 0;
+            if absent {
+                state = ServiceState::Off;
+            } else if unaddressed {
+                j.warn(no_address(name));
             }
             let addr = p
                 .return_addr
@@ -587,7 +605,7 @@ fn participant_link(
                 .unwrap_or_else(|| "any sender".to_string());
             let line = format!("{addr} rx {}/s tx {}/s", rate(rx.per_s), rate(tx.per_s));
             match idle {
-                _ if absent => format!("{addr} has no address here, never heard"),
+                _ if absent => format!("{addr} has no address here, {NEVER_HEARD}"),
                 Some(i) => format!("{line}, {i}"),
                 None => line,
             }
@@ -665,6 +683,7 @@ fn participant_link(
         to: p.map_node.clone().unwrap_or_else(|| name.clone()),
         kind: link_kind(&p.adapter).to_string(),
         direction,
+        state,
         health: j.health(),
         problems: j.problems,
         detail: join_detail(detail, leg_level(p, true)),
@@ -701,6 +720,7 @@ fn phone_link(phone: &PhoneFacet, watch: &mut StatusWatch, now: Instant) -> Link
         to,
         kind: ADAPTER_WEBRTC.to_string(),
         direction: Direction::Both,
+        state: ServiceState::On,
         health: j.health(),
         problems: j.problems,
         detail: join_detail(
@@ -858,8 +878,18 @@ impl StatusBoard {
 /// `reports_stopped`, which never warns the link: a camera switched off after an event is no
 /// fault). A grey `no_proof` camera (an in-program one) changes nothing (camera-box: never red,
 /// never an alarm).
+///
+/// An `off` link whose camera sent a report turns `on` with the missing address as its problem
+/// (intercom#125): a muted camera is never heard, and without an address its reports are refused,
+/// but they prove that it is here and gets no mix.
 pub fn apply_headset(links: &mut [Link], proofs: &Proofs) {
     for link in links.iter_mut() {
+        if link.state == ServiceState::Off && proofs.sent_a_report(&link.id) {
+            link.state = ServiceState::On;
+            link.health = link.health.max(Health::Warn);
+            link.problems.push(no_address(&link.id));
+            link.detail = link.detail.replacen(NEVER_HEARD, "it has sent reports", 1);
+        }
         let Some((state, silent_s)) = proofs.state_of(&link.id) else {
             continue;
         };

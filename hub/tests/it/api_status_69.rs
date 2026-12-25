@@ -494,6 +494,60 @@ fn a_camera_at_the_other_venue_is_no_fault() {
     );
 }
 
+/// The link `id` as `/api/status` writes it.
+fn link_json(s: &HubState, id: &str) -> serde_json::Value {
+    let v = serde_json::to_value(status(s)).unwrap();
+    let links = v["links"].as_array().unwrap();
+    links.iter().find(|l| l["id"] == id).unwrap().clone()
+}
+
+/// intercom#125: the contract's `links[].state`. `off` = what the leg reaches is not at this venue.
+#[test]
+fn only_a_camera_that_is_not_here_is_an_off_link_125() {
+    // At the other venue: no address, never heard.
+    let mut s = healthy();
+    s.participants[0].last_rx_age_ms = None;
+    let s = without_an_address(s);
+    assert_eq!(link_json(&s, "cam7")["state"], "off");
+    assert_eq!(link_json(&s, "fohabl")["state"], "on", "a program feed");
+
+    // It got an address: on again, although its microphone never sent.
+    let mut here = s.clone();
+    here.attach_return_addrs(vec![(
+        0,
+        intercom_hub::return_addr::ReturnAddrState {
+            addr: Some("10.77.9.67:6980".parse().unwrap()),
+            source: intercom_hub::return_addr::ReturnSource::Configured,
+        },
+    )]);
+    assert_eq!(link_json(&here, "cam7")["state"], "on");
+
+    // Heard once and silent for ten minutes, even without an address: on, with its real health.
+    let mut silent = healthy();
+    silent.participants[0].last_rx_age_ms = Some(600_000);
+    let l = link_json(&without_an_address(silent), "cam7");
+    assert_eq!(l["state"], "on");
+    assert_eq!(l["health"], "warn");
+
+    // Its packets arrive but none is usable: it is here, and broken.
+    let mut garbled = s.clone();
+    garbled.participants[0].decode_rejects = Some(3);
+    let mut other_rate = s.clone();
+    other_rate.participants[0].rate_rejects = Some(3);
+    for s in [garbled, other_rate] {
+        let l = link_json(&s, "cam7");
+        assert_eq!(l["state"], "on");
+        assert_eq!(l["health"], "warn");
+    }
+
+    // Another output without an address is a fault, never off.
+    let mut other = s.clone();
+    other.participants[0].role = "program_ref".to_string();
+    let l = link_json(&other, "cam7");
+    assert_eq!(l["state"], "on");
+    assert_eq!(l["health"], "warn");
+}
+
 #[test]
 fn a_heard_camera_without_an_address_warns() {
     // Its packets arrive (an address is learned only from a steady source), so it is here and gets
