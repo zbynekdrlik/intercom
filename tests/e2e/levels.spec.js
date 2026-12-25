@@ -605,10 +605,14 @@ test("a page that traps on every load stops reloading after three (every engine)
   // Room for a reload that fails and is tried again 3 s later.
   await expect.poll(() => loads, { timeout: 15000 }).toBe(4);
   await expect(page.locator('[data-role="trap"]')).toHaveText(
-    "Stránka v prehliadači opakovane padá. Zavri okno a otvor ho znova.",
+    "Stránka v prehliadači opakovane padá.",
   );
-  await page.waitForTimeout(1500);
+  // Longer than the 3 s after which a reload that failed is tried again.
+  await page.waitForTimeout(4000);
   expect(loads).toBe(4);
+  // The tray only hides its window on close, so the way out is on the page itself, and it counts anew.
+  await page.locator('[data-role="trap-reload"]').click();
+  await expect.poll(() => loads, { timeout: 15000 }).toBe(8);
 });
 
 // intercom#111: in WebKit the reload itself once ended in "WebKit encountered an internal error" (dev
