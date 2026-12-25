@@ -20,15 +20,19 @@ pub const MAX_BEHIND: Duration = Duration::from_secs(1);
 pub const FIRST_PAUSE: Duration = Duration::from_secs(5);
 pub const LONGEST_PAUSE: Duration = Duration::from_secs(40);
 pub const STEADY: Duration = Duration::from_secs(60);
-/// How long the probing of a line may take. str0m's two short bursts tell at once, unless a busy
+/// How long a line may be padded while it is probed. str0m's two short bursts tell at once, unless a busy
 /// phone takes them in late; then the estimate climbs with the padding, by a sixth each second.
 pub const PROBE_FOR: Duration = Duration::from_secs(10);
-/// The probing ends early when the line shows its limit, before the padding fills its queue, in which
+/// The padding ends early when the line shows its limit, before it fills the line's queue, in which
 /// the sound waits too: the estimate falls, or it does not climb for [`PROBE_STALLS`]. The first
 /// [`PROBE_SETTLES`] do not count, the estimate still has older values in it.
 pub const PROBE_SETTLES: Duration = Duration::from_secs(1);
 pub const PROBE_STALLS: Duration = Duration::from_secs(2);
 const PROBE_FALLS: f64 = 0.95;
+/// How long after its last climb an estimate can still answer the probing. str0m tells the average of
+/// the different values of the last 3 s, so after a jump it stands still, too low, until the older
+/// ones are gone.
+pub const PROBE_ANSWERS: Duration = Duration::from_millis(3_250);
 /// str0m tells a new estimate only when it differs by a twentieth, so this much of a stream's rate is
 /// enough to say that the line carries it.
 const ENOUGH: f64 = 0.95;
@@ -76,6 +80,8 @@ struct Probing {
     /// The highest estimate and its time.
     best: u64,
     best_at: Instant,
+    /// The line is filled up with padding; without it the probing only waits for its answer.
+    pads: bool,
 }
 
 impl Probing {
@@ -87,12 +93,14 @@ impl Probing {
         }
     }
 
-    fn over(&self, now: Instant, line: u64) -> bool {
+    /// Move the time on; whether the probing is over without a step up.
+    fn over(&mut self, now: Instant, line: u64) -> bool {
         let took = now.saturating_duration_since(self.since);
-        took >= PROBE_FOR
-            || (line as f64) < self.best as f64 * PROBE_FALLS
-            || (took >= PROBE_SETTLES
-                && now.saturating_duration_since(self.best_at) >= PROBE_STALLS)
+        let stands = now.saturating_duration_since(self.best_at);
+        if took >= PROBE_FOR || (took >= PROBE_SETTLES && stands >= PROBE_STALLS) {
+            self.pads = false;
+        }
+        (line as f64) < self.best as f64 * PROBE_FALLS || (!self.pads && stands >= PROBE_ANSWERS)
     }
 }
 
@@ -140,17 +148,20 @@ impl PictureGate {
         self.stream
     }
 
-    /// The stream its line has to carry: the one it gets, or the one it is probed for.
+    /// The stream str0m looks for on its line: the one it gets, or the one it is probed for. None
+    /// while a probing waits for its answer: a burst of str0m's own for the small stream would
+    /// measure less than the line carries, and the average would fall.
     pub fn aim(&self) -> Option<Stream> {
         match self.probing {
-            Some(_) => Some(above(self.stream)),
+            Some(p) if p.pads => Some(above(self.stream)),
+            Some(_) => None,
             None => self.stream,
         }
     }
 
-    /// Whether its line is probed for the next step up.
+    /// Whether its line is filled up now, to see if it carries the next step up.
     pub fn probing(&self) -> bool {
-        self.probing.is_some()
+        self.probing.is_some_and(|p| p.pads)
     }
 
     /// Whether its pictures come.
@@ -235,7 +246,7 @@ impl PictureGate {
             }
         }
         let next = above(self.stream);
-        if let Some(probing) = self.probing {
+        if let Some(probing) = &mut self.probing {
             if line as f64 >= f64::from(rates[next.index()]) * ENOUGH {
                 self.take(Some(next));
                 self.probing = None;
@@ -252,6 +263,7 @@ impl PictureGate {
                 since: now,
                 best: 0,
                 best_at: now,
+                pads: true,
             });
             return Some(Change::Probe(next));
         }
@@ -514,6 +526,60 @@ mod tests {
             );
             assert_eq!(r.gate.name(), "small");
         }
+    }
+
+    /// As str0m told it on a good line (25.12.2026): its average climbs, stands still while the old
+    /// values are in it, and shows the line three seconds after the last climb.
+    #[test]
+    fn the_answer_that_comes_after_the_padding_still_counts() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(1));
+        r.line(2_900_000);
+        r.play(Duration::from_millis(2_100));
+        assert!(!r.gate.probing(), "no padding while it waits");
+        assert_eq!(r.gate.aim(), None, "no burst of str0m's own either");
+        r.play(Duration::from_millis(900));
+        r.line(4_600_000);
+        assert_eq!(r.play(STEP), [Change::Up(Large)]);
+    }
+
+    /// The estimate falls while the probing waits for its answer: this line has shown its limit.
+    #[test]
+    fn a_fall_ends_the_waiting() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(1));
+        r.line(1_500_000);
+        r.play(Duration::from_millis(2_100));
+        r.line(1_400_000);
+        r.play(STEP);
+        assert_eq!(r.gate.aim(), Some(Small));
+        r.line(4_600_000);
+        assert_eq!(r.play(s(1)), []);
+    }
+
+    /// A good estimate long after a probing is no answer to it: the line is probed again first.
+    #[test]
+    fn a_late_estimate_is_no_answer() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(6));
+        r.line(4_600_000);
+        assert_eq!(r.play(s(1)), []);
+        assert_eq!(r.play(s(10)), [Change::Probe(Large), Change::Up(Large)]);
     }
 
     #[test]
