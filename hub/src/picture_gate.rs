@@ -516,6 +516,41 @@ mod tests {
         }
     }
 
+    /// As str0m told it on a good line (25.12.2026): its average climbs, stands still while the old
+    /// values are in it, and shows the line three seconds after the last climb.
+    #[test]
+    fn the_answer_that_comes_after_the_padding_still_counts() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(1));
+        r.line(2_900_000);
+        r.play(Duration::from_millis(2_100));
+        assert!(!r.gate.probing(), "no padding while it waits");
+        assert_eq!(r.gate.aim(), Some(Small));
+        r.play(Duration::from_millis(900));
+        r.line(4_600_000);
+        assert_eq!(r.play(STEP), [Change::Up(Large)]);
+    }
+
+    /// A good estimate long after a probing is no answer to it: the line is probed again first.
+    #[test]
+    fn a_late_estimate_is_no_answer() {
+        let mut r = rig(Large);
+        r.line(2_000_000);
+        r.play(s(2));
+        while !r.gate.probing() {
+            r.play(STEP);
+        }
+        r.play(s(6));
+        r.line(4_600_000);
+        assert_eq!(r.play(s(1)), []);
+        assert_eq!(r.play(s(10)), [Change::Probe(Large), Change::Up(Large)]);
+    }
+
     #[test]
     fn after_a_steady_minute_the_pause_is_short_again() {
         let mut r = rig(Large);
