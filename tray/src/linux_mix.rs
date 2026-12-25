@@ -18,7 +18,7 @@ use intercom_tray::mix_window::{
     error_page, load_state, open_action, place, save_state, state_path, OpenAction, Rect,
     RetryGate, RETRY, WINDOW_TITLE,
 };
-use intercom_tray::{icon_rgba, ICON_SIZE};
+use intercom_tray::{icon_pixel, ICON_SIZE};
 
 /// How long after the last move or resize the state is written.
 const SAVE_DELAY: Duration = Duration::from_secs(1);
@@ -255,6 +255,10 @@ pub fn monitors() -> Vec<Rect> {
 /// The tray's headphones (drawn as up) as the window's and its taskbar entry's icon.
 fn window_icon() -> Pixbuf {
     let n = ICON_SIZE as i32;
-    let bytes = glib::Bytes::from_owned(icon_rgba(true));
-    Pixbuf::from_bytes(&bytes, Colorspace::Rgb, true, 8, n, n, n * 4)
+    let pixbuf = Pixbuf::new(Colorspace::Rgb, true, 8, n, n).expect("memory for a small picture");
+    for (x, y) in (0..ICON_SIZE).flat_map(|y| (0..ICON_SIZE).map(move |x| (x, y))) {
+        let ([r, g, b], a) = icon_pixel(true, x, y).map_or(([0; 3], 0), |rgb| (rgb, 255));
+        pixbuf.put_pixel(x, y, r, g, b, a);
+    }
+    pixbuf
 }

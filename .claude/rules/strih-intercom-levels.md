@@ -382,9 +382,12 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
 
 ## The tray icon `intercom-tray` (owner 19.11.2026: "ikonka na otvorenie dole v bare")
 
-- **What:** `tray/` (its own Cargo workspace, see `.claude/rules/release-ci.md`), dstack's dtray
-  pattern: `tray-icon` =0.21.2 without default features + `gtk` =0.18.2 / `glib` =0.18.5, plus the
-  mix window's `wry` / `webkit2gtk` (below). The strih
+- **What:** `tray/` (its own Cargo workspace, see `.claude/rules/release-ci.md`), on wstack's
+  shared icon (`wstack-tray` by its tag, intercom#131): the session lock, the icon, its menu, the 2 s
+  poll thread, the clipboard and the browser are its; a fault there goes to wstack's issues. Ours are
+  the mix window and the question; both are made before `Tray::run` and shown only from GTK's loop,
+  which a second tray never gets to. `gtk` / `glib` are the versions wstack uses, `wry` / `webkit2gtk`
+  (below) must be on the same `gtk`. The strih
   boxes run Xorg + openbox with tint2's systray, where dtray's icon already shows (camera-box
   19.11.2026). AppIndicator gives no click on the icon itself, so the page opens from the menu.
 - **Menu:** the status line (`Hub v<x> beží` / `Hub nedostupný (<why>)`, read from the control
@@ -394,8 +397,8 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
 - **Open = the tray's own mix window (intercom#39, owner 20.11.2026: "ten firefox v okne so
   zalozkami je poriadny hnus").** `src/linux_mix.rs`: a plain `gtk::Window` titled `Interkom — mix`
   (the headphone icon, WM_CLASS `intercom-tray`, a normal window = its own taskbar entry) holding
-  wry's WebKitGTK 4.1 WebView (`wry =0.57.1` without default features + `os-webview`,
-  `webkit2gtk =2.0.2`, both on gtk 0.18) built with `build_gtk` into the tray's own GTK loop: no
+  wry's WebKitGTK 4.1 WebView (`wry` 0.58 without default features + `os-webview`,
+  `webkit2gtk` 3, both on gtk 0.19) built with `build_gtk` into the tray's own GTK loop: no
   tao, no second loop or thread (design comment 7038134606). No tabs, no address bar.
   - A second Open raises the same window (`present`, deiconify; a hidden one is moved back to its
     last place first). Closing it (`delete-event`) only hides it; the tray keeps running.
@@ -415,8 +418,8 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
     loads again), no reload while the window is hidden, the parked retry runs when Open raises it.
     Tests: `tray/tests/tray_39_retry.rs`.
   - Fallback: the WebView fails to build -> one error line and the old browser launch
-    (`lib::choose_launch`: Firefox `--new-window`, the snap `/snap/bin/firefox` even off `PATH`, then
-    Chrome / Chromium `--app=`, then `xdg-open`) from then on (`mix_window::open_action`). Limit: the
+    (`wstack_tray::open`: Firefox `--new-window`, the snap `/snap/bin/firefox` even off `PATH`, else
+    `xdg-open`) from then on (`mix_window::open_action`). Limit: the
     binary LINKS `libwebkit2gtk-4.1.so.0` (+ soup 3, JSC 4.1) like GTK, so a box without
     `libwebkit2gtk-4.1-0` cannot start the tray at all; strih-snv has 2.52.6 (read 20.11.2026).
   - `--open` shows the window at start too (the smoke run uses it).
@@ -427,16 +430,18 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
     `XDG_RUNTIME_DIR` / `XDG_STATE_HOME` in a scratch dir, a `python3 -m http.server` page started
     late (the retry), `xdotool windowmove/windowsize`, close with `windowactivate` + `key alt+F4`
     (openbox sends WM_DELETE; `xdotool windowclose` DESTROYS the window instead), then a restart.
-    WebKit's `libEGL warning: ... DRI3` lines under Xvfb are noise. No systray host under Xvfb, so
-    the menu's second Open (the raise) is checked live only.
+    WebKit's `libEGL warning: ... DRI3` lines under Xvfb are noise. There is no systray
+    host under Xvfb, but under `dbus-run-session` the menu answers: `gdbus call --session -d <:1.x> -o
+    /org/ayatana/NotificationItem/<id>/Menu -m com.canonical.dbusmenu.GetLayout -- 0 -1 '[]'`, then
+    `….Event <item> clicked '<int32 0>' 0` clicks it.
 - **Usage (intercom#75):** each menu item posts its click (`tray` / `open`, `copy-url`, `exit`) to
   the control listener's `/api/ui-usage` (`.claude/rules/ui-usage.md`).
 - **URL:** `--url` (default `http://127.0.0.1:8791/`), refused unless `http://<loopback>:<port>`.
   One tray per session (`$XDG_RUNTIME_DIR/intercom-tray.lock`).
 - **Ships** in the hub tarball; camera-box installs and starts it as a session app like
   `dtray.service` (its `strih-session-apps.sh`).
-- **Tests:** `tray/tests/tray_34.rs` (the URL, the browser order on the boxes' real layout, the
-  status read against a local listener, the icon, the lock path, the version equal to the root's);
+- **Tests:** `tray/tests/tray_34.rs` (the URL, the
+  status read against a local listener, the icon, the version equal to the root's);
   `tray/tests/tray_39.rs` (the window title, the state path / text / file round trip and failures,
   the placement on monitors, raise vs create vs browser, the Slovak error page and its escaping).
 
