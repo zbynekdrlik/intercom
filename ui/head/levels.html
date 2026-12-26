@@ -3,7 +3,7 @@
   <link rel="stylesheet" href="/levels.css" />
   <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
   <!-- A trap kills the WASM module and leaves the page without its faders (intercom#111, WebKit),
-       so the recovery lives outside it: reload, at most 3 times in 60 s, and leave the trap in the hub's log. The levels are the hub's. -->
+       so the recovery lives outside it: reload, for at most 3 traps in 60 s, and leave the trap in the hub's log. The levels are the hub's. -->
   <script>
     (() => {
       const tell = (error, reloading) =>
@@ -13,12 +13,11 @@
           headers: { "content-type": "application/json" },
           body: JSON.stringify({ message: `${error}\n${error.stack}`.slice(0, 2000), reloading }),
         }).catch(() => {});
-      const KEY = "intercom-trap-reloads";
       let done = false;
       const recover = (error) => {
         if (done || !(error instanceof WebAssembly.RuntimeError)) return;
         const now = Date.now();
-        const recent = JSON.parse(sessionStorage.getItem(KEY) || "[]").filter((t) => now - t < 60000);
+        const recent = (history.state?.trapReloads ?? []).filter((t) => now - t < 60000);
         done = true;
         tell(error, recent.length < 3);
         if (recent.length >= 3) {
@@ -26,12 +25,23 @@
           p.className = "status";
           p.dataset.role = "trap";
           p.dataset.state = "bad";
-          p.textContent = "Stránka v prehliadači opakovane padá. Zavri okno a otvor ho znova.";
-          document.body.prepend(p);
+          p.textContent = "Stránka v prehliadači opakovane padá.";
+          // Closing the tray's window only hides it, so the way out is here.
+          const b = document.createElement("button");
+          b.dataset.role = "trap-reload";
+          b.textContent = "Načítať znova";
+          b.onclick = () => {
+            history.replaceState(null, "");
+            location.reload();
+          };
+          document.body.prepend(p, b);
           return;
         }
-        sessionStorage.setItem(KEY, JSON.stringify([...recent, now]));
+        // Not the session storage: WebKit loses it in the same internal error that makes a reload fail.
+        history.replaceState({ trapReloads: [...recent, now] }, "");
         location.reload();
+        // A reload that fails (WebKit's "internal error") leaves this page here: ask again until it is gone.
+        setInterval(() => location.reload(), 3000);
       };
       addEventListener("error", (e) => recover(e.error));
       addEventListener("unhandledrejection", (e) => recover(e.reason));

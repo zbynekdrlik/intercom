@@ -265,7 +265,7 @@ h1 { font-size: 1.4rem; margin: 0; }
 .phones li.is-waiting { border-color: var(--warn); }
 .phone-name { font-weight: 600; overflow-wrap: anywhere; }
 .phone-day { flex: 1; color: var(--muted); font-size: 0.85rem; }
-.phones button {
+.phones button, [data-role="trap-reload"] {
   padding: 6px 12px;
   border: 1px solid var(--line);
   border-radius: 8px;
