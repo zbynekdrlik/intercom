@@ -42,10 +42,10 @@ pub fn goertzel_db(x: &[i16], freq: f64) -> f64 {
     20.0 * (amp / 32768.0).max(1e-12).log10()
 }
 
-/// The level of `freq` in a live phone's sound: the median over 50 ms pieces. One [`goertzel_db`]
-/// over a long stretch adds the tone up in phase, so sound that skipped (a starved CI runner makes
-/// the room skip) can cancel a tone that plays at full level all the time.
-pub fn steady_db(x: &[i16], freq: f64) -> f64 {
+/// The levels of `freq` in the 50 ms pieces of a live phone's sound, quietest first. One
+/// [`goertzel_db`] over a long stretch adds the tone up in phase, so sound that skipped (a starved
+/// CI runner makes the room skip) can cancel a tone that plays at full level all the time.
+fn piece_levels(x: &[i16], freq: f64) -> Vec<f64> {
     let mut db: Vec<f64> = x
         .as_chunks::<2400>()
         .0
@@ -54,7 +54,19 @@ pub fn steady_db(x: &[i16], freq: f64) -> f64 {
         .collect();
     assert!(!db.is_empty(), "less than 50 ms of sound");
     db.sort_by(f64::total_cmp);
-    db[db.len() / 2]
+    db
+}
+
+/// The level four fifths of the pieces reach: a tone that is there all the time.
+pub fn steady_db(x: &[i16], freq: f64) -> f64 {
+    let db = piece_levels(x, freq);
+    db[db.len() / 5]
+}
+
+/// The loudest piece: a tone that came through for a moment. The click of a skip in another tone
+/// reads up to about -45 dB here.
+pub fn loudest_db(x: &[i16], freq: f64) -> f64 {
+    piece_levels(x, freq)[x.len() / 2400 - 1]
 }
 
 /// What the phone heard, for a failed assertion: per half second the bus tone's level and the plain

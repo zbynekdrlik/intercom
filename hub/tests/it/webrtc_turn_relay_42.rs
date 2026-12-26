@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::coturn::{self, Coturn};
-use crate::webrtc_phone::{goertzel_db, heard_report, steady_db, tone, BUS_HZ};
+use crate::webrtc_phone::{goertzel_db, heard_report, loudest_db, steady_db, tone, BUS_HZ};
 use intercom_hub::dante_guard::DanteGuard;
 use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::vban_io::JitterBuffer;
@@ -300,8 +300,10 @@ async fn a_phone_reaches_the_hub_only_through_the_hubs_relay_and_the_tone_round_
         heard_report(&run.received)
     );
     assert!(
-        steady_db(tail, PHONE_HZ) < -50.0,
-        "the phone never hears itself"
+        goertzel_db(tail, PHONE_HZ) < -50.0 && loudest_db(tail, PHONE_HZ) < -35.0,
+        "the phone never hears itself: {:.1} dB, for a moment {:.1} dB",
+        goertzel_db(tail, PHONE_HZ),
+        loudest_db(tail, PHONE_HZ)
     );
     // The phone's tone reached the hub's phones input.
     let heard = {
