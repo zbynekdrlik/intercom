@@ -16,6 +16,20 @@ use intercom_hub::webrtc_signal::RateLimiter;
 use str0m::media::{Direction, MediaKind};
 use str0m::Rtc;
 
+/// Sound that skips 160 ms (half a period of the bus tone, whole periods apart) plays on at full
+/// level, silence and another tone do not count as the bus.
+#[test]
+fn a_skip_in_the_sound_does_not_hide_the_tone_and_silence_is_not_a_tone() {
+    let mut skipped = tone(BUS_HZ, 8000.0, 0, 24_000);
+    skipped.extend(tone(BUS_HZ, 8000.0, 24_000 + 7_680, 24_000));
+    assert!(goertzel_db(&skipped, BUS_HZ) < -30.0);
+    let db = steady_db(&skipped, BUS_HZ);
+    assert!((db + 12.2).abs() < 0.5, "{db:.1} dB");
+    let foreign = steady_db(&skipped, CLIENT_HZ);
+    assert!(foreign < -80.0, "{foreign:.1} dB");
+    assert!(steady_db(&[0; 48_000], BUS_HZ) < -100.0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_str0m_phone_hears_the_bus_and_the_hub_hears_the_phone() {
     let hub = start_hub(2).await;
@@ -47,9 +61,13 @@ async fn a_str0m_phone_hears_the_bus_and_the_hub_hears_the_phone() {
         run.received.len()
     );
     let tail = &run.received[run.received.len() - 48_000..];
-    assert!(goertzel_db(tail, BUS_HZ) > -30.0, "the phone hears the bus");
     assert!(
-        goertzel_db(tail, CLIENT_HZ) < -50.0,
+        steady_db(tail, BUS_HZ) > -30.0,
+        "the phone hears the bus: {}",
+        heard_report(&run.received)
+    );
+    assert!(
+        steady_db(tail, CLIENT_HZ) < -50.0,
         "the phone never hears itself"
     );
 

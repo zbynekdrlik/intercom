@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::coturn::{self, Coturn};
+use crate::webrtc_phone::{goertzel_db, heard_report, steady_db, tone, BUS_HZ};
 use intercom_hub::dante_guard::DanteGuard;
 use intercom_hub::phone_pacing::{PacedRing, FRAME_48K, RING_CAP_FRAMES, RING_TARGET_FRAMES};
 use intercom_hub::vban_io::JitterBuffer;
@@ -24,31 +25,7 @@ use str0m::media::{Direction, Frequency, MediaKind, MediaTime};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, Input, Output, Rtc, RtcConfig};
 
-const RATE: f64 = 48_000.0;
-const BUS_HZ: f64 = 997.0;
 const PHONE_HZ: f64 = 1559.0;
-
-fn goertzel_db(x: &[i16], freq: f64) -> f64 {
-    let w = 2.0 * std::f64::consts::PI * freq / RATE;
-    let coeff = 2.0 * w.cos();
-    let (mut s1, mut s2) = (0.0f64, 0.0f64);
-    let len = x.len() as f64;
-    for (i, &v) in x.iter().enumerate() {
-        let hann = 1.0 - (2.0 * std::f64::consts::PI * i as f64 / len).cos();
-        let s0 = f64::from(v) * hann + coeff * s1 - s2;
-        s2 = s1;
-        s1 = s0;
-    }
-    let power = s1 * s1 + s2 * s2 - coeff * s1 * s2;
-    let amp = 2.0 * power.max(0.0).sqrt() / len;
-    20.0 * (amp / 32768.0).max(1e-12).log10()
-}
-
-fn tone(freq: f64, amp: f64, start: usize, n: usize) -> Vec<i16> {
-    (start..start + n)
-        .map(|i| (amp * (2.0 * std::f64::consts::PI * freq * i as f64 / RATE).sin()).round() as i16)
-        .collect()
-}
 
 struct Hub {
     base: String,
@@ -316,10 +293,14 @@ async fn a_phone_reaches_the_hub_only_through_the_hubs_relay_and_the_tone_round_
         "{} samples",
         run.received.len()
     );
-    let tail = &run.received[run.received.len() - 24_000..];
-    assert!(goertzel_db(tail, BUS_HZ) > -30.0, "bus tone at the phone");
+    let tail = &run.received[run.received.len() - 48_000..];
     assert!(
-        goertzel_db(tail, PHONE_HZ) < -50.0,
+        steady_db(tail, BUS_HZ) > -30.0,
+        "bus tone at the phone: {}",
+        heard_report(&run.received)
+    );
+    assert!(
+        steady_db(tail, PHONE_HZ) < -50.0,
         "the phone never hears itself"
     );
     // The phone's tone reached the hub's phones input.

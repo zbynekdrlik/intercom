@@ -42,6 +42,36 @@ pub fn goertzel_db(x: &[i16], freq: f64) -> f64 {
     20.0 * (amp / 32768.0).max(1e-12).log10()
 }
 
+/// The level of `freq` in a live phone's sound: the median over 50 ms pieces. One [`goertzel_db`]
+/// over a long stretch adds the tone up in phase, so sound that skipped (a starved CI runner makes
+/// the room skip) can cancel a tone that plays at full level all the time.
+pub fn steady_db(x: &[i16], freq: f64) -> f64 {
+    let mut db: Vec<f64> = x
+        .as_chunks::<2400>()
+        .0
+        .iter()
+        .map(|piece| goertzel_db(piece, freq))
+        .collect();
+    assert!(!db.is_empty(), "less than 50 ms of sound");
+    db.sort_by(f64::total_cmp);
+    db[db.len() / 2]
+}
+
+/// What the phone heard, for a failed assertion: per half second the bus tone's level and the plain
+/// level of the sound.
+pub fn heard_report(x: &[i16]) -> String {
+    let mut out = format!("{} samples;", x.len());
+    for w in x.as_chunks::<24_000>().0 {
+        let power = w.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / w.len() as f64;
+        out += &format!(
+            " [tone {:.1} rms {:.1} dB]",
+            steady_db(w, BUS_HZ),
+            10.0 * (power / 32768.0f64.powi(2)).max(1e-12).log10(),
+        );
+    }
+    out
+}
+
 pub fn tone(freq: f64, amp: f64, start: usize, n: usize) -> Vec<i16> {
     (start..start + n)
         .map(|i| (amp * (2.0 * std::f64::consts::PI * freq * i as f64 / RATE).sin()).round() as i16)
