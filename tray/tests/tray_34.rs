@@ -1,10 +1,8 @@
-//! intercom#34: the tray's pure parts — the page's address, the browser it opens, the hub's status
-//! read from `/api/version` (against a real local listener), the icon and the lock's path.
+//! intercom#34: the tray's pure parts — the page's address, the hub's status read from
+//! `/api/version` (against a real local listener) and the icon.
 
-use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use intercom_tray::*;
@@ -33,66 +31,6 @@ fn a_url_off_loopback_or_without_http_or_a_numeric_port_is_refused() {
     );
 }
 
-fn launch_with(present: &[&str], path: &str) -> Launch {
-    let present: Vec<PathBuf> = present.iter().map(PathBuf::from).collect();
-    let path = OsString::from(path);
-    choose_launch(Some(&path), DEFAULT_URL, |p: &Path| {
-        present.iter().any(|q| q == p)
-    })
-}
-
-#[test]
-fn the_strih_boxes_snap_firefox_opens_a_new_window_even_off_path() {
-    // camera-box 19.11.2026: the only browser is /snap/bin/firefox, and the unit's PATH may lack it.
-    let l = launch_with(&["/snap/bin/firefox", "/usr/bin/xdg-open"], "/usr/bin:/bin");
-    assert_eq!(l.program, PathBuf::from("/snap/bin/firefox"));
-    assert_eq!(l.args, ["--new-window", "http://127.0.0.1:8791/"]);
-}
-
-#[test]
-fn firefox_on_path_wins_over_chromium() {
-    let l = launch_with(&["/usr/bin/firefox", "/usr/bin/chromium"], "/usr/bin");
-    assert_eq!(l.program, PathBuf::from("/usr/bin/firefox"));
-}
-
-#[test]
-fn without_firefox_chrome_or_chromium_opens_an_app_window() {
-    let l = launch_with(&["/opt/x/chromium-browser"], "/usr/bin:/opt/x");
-    assert_eq!(l.program, PathBuf::from("/opt/x/chromium-browser"));
-    assert_eq!(l.args, ["--app=http://127.0.0.1:8791/"]);
-    let l = launch_with(&["/usr/bin/google-chrome", "/usr/bin/chromium"], "/usr/bin");
-    assert_eq!(l.program, PathBuf::from("/usr/bin/google-chrome"));
-}
-
-#[test]
-fn no_browser_falls_back_to_xdg_open() {
-    let l = launch_with(&["/usr/bin/xdg-open"], "/usr/bin");
-    assert_eq!(l.program, PathBuf::from("/usr/bin/xdg-open"));
-    assert_eq!(l.args, ["http://127.0.0.1:8791/"]);
-    let l = launch_with(&[], "/usr/bin");
-    assert_eq!(
-        l.program,
-        PathBuf::from("xdg-open"),
-        "the bare name, so the spawn error names it"
-    );
-}
-
-#[test]
-fn only_an_executable_file_counts() {
-    use std::os::unix::fs::PermissionsExt;
-    let dir = std::env::temp_dir().join(format!("intercom-tray-exec-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let f = dir.join("firefox");
-    std::fs::write(&f, "#!/bin/sh\n").unwrap();
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!is_executable(&f));
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(is_executable(&f));
-    assert!(!is_executable(&dir), "a directory is not a browser");
-    assert!(!is_executable(&dir.join("missing")));
-    std::fs::remove_dir_all(&dir).unwrap();
-}
-
 #[test]
 fn the_status_lines_say_what_the_cutter_needs() {
     assert_eq!(HubStatus::Unknown.line(), "Hub: zisťujem…");
@@ -100,7 +38,6 @@ fn the_status_lines_say_what_the_cutter_needs() {
     assert_eq!(up, HubStatus::Up("1.9.26".into()));
     assert_eq!(up.line(), "Hub v1.9.26 beží");
     assert!(up.is_up());
-    assert!(up.tooltip().contains("Hub v1.9.26 beží"));
     let down = status_from(Err("127.0.0.1:8791: Connection refused".into()));
     assert_eq!(
         down.line(),
@@ -168,27 +105,29 @@ fn a_refused_connection_is_a_down_status_naming_the_address() {
 }
 
 #[test]
-fn the_icon_is_a_full_rgba_square_green_when_up_grey_when_down() {
-    let n = (ICON_SIZE * ICON_SIZE * 4) as usize;
-    let up = icon_rgba(true);
-    let down = icon_rgba(false);
-    assert_eq!((up.len(), down.len()), (n, n));
-    let lit = |px: &[u8]| px.chunks(4).filter(|p| p[3] == 255).count();
-    assert!(lit(&up) > 60, "the headphones are drawn");
-    assert_eq!(lit(&up), lit(&down), "the same shape both ways");
-    assert!(up.chunks(4).any(|p| p[3] == 0), "a clear ground");
-    let first_lit = |px: &[u8]| px.chunks(4).find(|p| p[3] == 255).unwrap().to_vec();
-    assert_eq!(&first_lit(&up)[..3], &[46, 160, 67]);
-    assert_eq!(&first_lit(&down)[..3], &[128, 128, 128]);
+fn the_icon_is_headphones_on_a_clear_ground_green_when_up_grey_when_down() {
+    let all = || (0..ICON_SIZE).flat_map(|y| (0..ICON_SIZE).map(move |x| (x, y)));
+    let lit = |up| {
+        all()
+            .filter(|&(x, y)| icon_pixel(up, x, y).is_some())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(lit(true), lit(false), "the same shape both ways");
+    // The picture as it was before intercom#131: its size, the band's top, both cups, the clear middle.
+    assert_eq!(lit(true).len(), 162);
+    for (x, y) in [(16, 5), (3, 16), (29, 16)] {
+        assert_eq!(icon_pixel(true, x, y), Some([46, 160, 67]), "{x} {y}");
+        assert_eq!(icon_pixel(false, x, y), Some([128, 128, 128]), "{x} {y}");
+    }
+    for (x, y) in [(0, 0), (16, 18), (31, 31)] {
+        assert_eq!(icon_pixel(true, x, y), None, "{x} {y}");
+    }
 }
 
 #[test]
-fn the_lock_lives_in_the_sessions_runtime_dir() {
-    assert_eq!(
-        lock_path(Some(Path::new("/run/user/1000"))),
-        Some(PathBuf::from("/run/user/1000/intercom-tray.lock"))
-    );
-    assert_eq!(lock_path(None), None);
+fn an_old_and_a_new_tray_share_the_sessions_lock() {
+    // The trays up to 2.0.6 locked intercom-tray.lock.
+    assert_eq!(NAME, "intercom-tray");
 }
 
 #[test]

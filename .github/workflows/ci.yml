@@ -251,7 +251,7 @@ jobs:
         with:
           workspaces: tray
 
-      # tray-icon's GTK backend (dstack's dtray installs the same two -dev packages) and, since
+      # wstack-tray's GTK backend (intercom#131) and, since
       # intercom#39, wry's WebKitGTK 4.1 for the mix window (its -dev package pulls libsoup-3.0-dev
       # and libjavascriptcoregtk-4.1-dev). apt retries a failed fetch: on 19.11.2026
       # security.ubuntu.com answered 503 for two mesa .debs and the whole job failed on them

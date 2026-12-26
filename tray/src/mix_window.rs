@@ -202,7 +202,7 @@ pub enum OpenAction {
     Create,
     /// The window exists (maybe hidden or minimised): show it, raise it, focus it.
     Raise,
-    /// The WebView could not be built: the browser (`choose_launch`), from then on.
+    /// The WebView could not be built: the browser (`wstack_tray::open`), from then on.
     Browser,
 }
 

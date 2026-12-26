@@ -1,5 +1,5 @@
 //! `intercom-tray`: the tray icon that opens the cutters' level page (intercom#34). The pure parts
-//! are the library; on Linux `linux.rs` is the GTK + tray-icon shell. Its log goes to stderr (the
+//! are the library; on Linux `linux.rs` is the shell on wstack's icon. Its log goes to stderr (the
 //! session unit's journal).
 
 #[cfg(target_os = "linux")]

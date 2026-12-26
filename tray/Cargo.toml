@@ -1,7 +1,7 @@
 [package]
 name = "intercom-tray"
 # Kept equal to the root [workspace.package] version (CI checks it; the release ships both).
-version = "2.0.6"
+version = "2.0.7"
 edition = "2021"
 publish = false
 description = "The strih notebook's tray icon for the intercom hub: its status and the cutters' level page (intercom#34)"
@@ -21,21 +21,18 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# The tray icon and its menu: dstack's dtray pins (crates/dtray/Cargo.toml), which show in the
-# strih boxes' tint2 systray today. Without the default libxdo (muda's predefined Copy/Paste
-# items, unused here). tray-icon 0.21.2 published 2025-10-20.
-tray-icon = { version = "=0.21.2", default-features = false }
-# GTK's main loop, its timeouts and the clipboard: the versions tray-icon 0.21.2 uses. Builds
-# against libgtk-3-dev; the icon needs libayatana-appindicator3 at run time.
-gtk = "=0.18.2"
-glib = "=0.18.5"
-# The tray's own mix window (intercom#39): wry's WebKitGTK 4.1 WebView inside a plain gtk::Window,
-# in the tray's GTK loop (`build_gtk`, so no tao loop and no x11 child-window feature). wry 0.57.1
-# published 2026-10-23 uses gtk 0.18 like tray-icon; webkit2gtk is the exact version it pins, used
+# The icon, its menu, the session lock, the clipboard and the browser, shared by our applications
+# (intercom#131). It needs libayatana-appindicator3 at run time. A fault in it goes to wstack.
+wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.3.0" }
+# The windows live in its GTK loop, so `gtk` is the one it uses, and `glib` the one of that `gtk`. Builds against libgtk-3-dev.
+gtk = "0.19"
+glib = "0.22"
+# The tray's own mix window (intercom#39): wry's WebKitGTK 4.1 WebView inside a plain gtk::Window
+# (`build_gtk`, so no tao loop and no x11 child-window feature). webkit2gtk is the version wry uses,
 # for the page's `load-failed` signal. Builds against libwebkit2gtk-4.1-dev; the boxes run
 # libwebkit2gtk-4.1-0.
-wry = { version = "=0.57.1", default-features = false, features = ["os-webview"] }
-webkit2gtk = { version = "=2.0.2", features = ["v2_40"] }
+wry = { version = "0.58.2", default-features = false, features = ["os-webview"] }
+webkit2gtk = { version = "3", features = ["v2_40"] }
 
 # Its own workspace (see the root Cargo.toml `exclude`): the hub's lockfile never sees GTK.
 [workspace]

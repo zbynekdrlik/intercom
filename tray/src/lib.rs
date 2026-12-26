@@ -2,19 +2,20 @@
 //! tale ikonka na otvorenie dole v bare"). The cutter opens the hub's level page from it instead of
 //! typing a URL; it also shows whether the hub answers.
 //!
-//! This library is the pure part, tested without a desktop: the page's address, the browser it
-//! opens, the hub's status read from `/api/version`, the icon's pixels and the session lock's path.
-//! `src/linux.rs` is the thin GTK + `tray-icon` shell around it (dstack's dtray pattern, which the
-//! strih boxes' tint2 systray already shows).
+//! This library is the pure part, tested without a desktop: the page's address, the hub's status
+//! read from `/api/version`, the waiting phones, the usage log and the icon's pixels. The icon itself,
+//! its menu, the session lock, the clipboard and the browser are wstack's (`wstack-tray`,
+//! intercom#131); `src/linux.rs` puts them together with the tray's own windows.
 
 pub mod mix_window;
 
-use std::ffi::OsStr;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+/// The session's lock (`$XDG_RUNTIME_DIR/<name>.lock`, one tray per session, also across versions) and
+/// the X class of the windows, by which the taskbar groups them.
+pub const NAME: &str = "intercom-tray";
 /// The hub's loopback control listener (`[hub] control_bind`), where the level page lives.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8791/";
 /// How long one status read may take, connect and answer each.
@@ -53,58 +54,6 @@ pub fn parse_url(url: &str) -> Result<ControlUrl, String> {
     })
 }
 
-/// A program to start and its arguments.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Launch {
-    pub program: PathBuf,
-    pub args: Vec<String>,
-}
-
-/// Directories searched after `PATH`: the strih boxes' only browser is the snap Firefox
-/// (camera-box 19.11.2026), and a session unit's `PATH` may lack `/snap/bin`.
-pub const EXTRA_DIRS: &[&str] = &["/snap/bin"];
-
-/// The browser for `url`, the first found of: Firefox in a new window (the strih boxes), a
-/// Chrome or Chromium app window (no address bar), else `xdg-open`. `exists` says whether a path is
-/// an executable file (the real one checks the file system; tests pass a list).
-pub fn choose_launch(
-    path_var: Option<&OsStr>,
-    url: &str,
-    exists: impl Fn(&Path) -> bool,
-) -> Launch {
-    let mut dirs: Vec<PathBuf> = path_var
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-    dirs.extend(EXTRA_DIRS.iter().map(PathBuf::from));
-    let find = |name: &str| dirs.iter().map(|d| d.join(name)).find(|p| exists(p));
-    if let Some(p) = find("firefox") {
-        return Launch {
-            program: p,
-            args: vec!["--new-window".into(), url.into()],
-        };
-    }
-    for name in ["google-chrome", "chromium", "chromium-browser"] {
-        if let Some(p) = find(name) {
-            return Launch {
-                program: p,
-                args: vec![format!("--app={url}")],
-            };
-        }
-    }
-    Launch {
-        program: find("xdg-open").unwrap_or_else(|| PathBuf::from("xdg-open")),
-        args: vec![url.into()],
-    }
-}
-
-/// Whether `p` is a file with an execute bit (what `choose_launch` is given at run time).
-pub fn is_executable(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
-}
-
 /// What the tray shows about the hub.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubStatus {
@@ -124,11 +73,6 @@ impl HubStatus {
             HubStatus::Up(v) => format!("Hub v{v} beží"),
             HubStatus::Down(why) => format!("Hub nedostupný ({why})"),
         }
-    }
-
-    /// The icon's tooltip.
-    pub fn tooltip(&self) -> String {
-        format!("Interkom: hlasitosti strihača — {}", self.line())
     }
 
     /// Whether the icon is drawn as up.
@@ -353,30 +297,16 @@ pub fn parse_version_answer(raw: &[u8]) -> Result<String, String> {
 /// The icon's width and height, pixels.
 pub const ICON_SIZE: u32 = 32;
 
-/// The icon: a headphone band and two ear cups, green while the hub answers, grey otherwise, on a
-/// clear ground. RGBA row by row, [`ICON_SIZE`] × [`ICON_SIZE`]; made in code, no image file.
-pub fn icon_rgba(up: bool) -> Vec<u8> {
-    let rgb: [u8; 3] = if up { [46, 160, 67] } else { [128, 128, 128] };
+/// The icon's colour at `x`, `y`, nothing where it is clear: a headphone band and two ear cups, green
+/// while the hub answers, grey otherwise. Made in code, no image file.
+pub fn icon_pixel(up: bool, x: u32, y: u32) -> Option<[u8; 3]> {
+    let (x, y) = (x as i32, y as i32);
     let n = ICON_SIZE as i32;
     let (cx, cy) = (n / 2, n / 2 + 2);
-    let mut out = Vec::with_capacity((ICON_SIZE * ICON_SIZE * 4) as usize);
-    for y in 0..n {
-        for x in 0..n {
-            let (dx, dy) = (x - cx, y - cy);
-            let d2 = dx * dx + dy * dy;
-            // The band: an upper half ring of radius 11..14.
-            let band = dy <= 0 && (11 * 11..=14 * 14).contains(&d2);
-            // The cups: two blocks at the ring's ends, below its centre line.
-            let cup = (2..=8).contains(&(y - cy + 6))
-                && ((x - (cx - 13)).abs() <= 2 || (x - (cx + 13)).abs() <= 2);
-            let on = band || cup;
-            out.extend_from_slice(&[rgb[0], rgb[1], rgb[2], if on { 255 } else { 0 }]);
-        }
-    }
-    out
-}
-
-/// The session's single-instance lock file: one tray per desktop session.
-pub fn lock_path(runtime_dir: Option<&Path>) -> Option<PathBuf> {
-    runtime_dir.map(|d| d.join("intercom-tray.lock"))
+    let (dx, dy) = (x - cx, y - cy);
+    // The band: an upper half ring of radius 11..14.
+    let band = dy <= 0 && (11 * 11..=14 * 14).contains(&(dx * dx + dy * dy));
+    // The cups: two blocks at the ring's ends, below its centre line.
+    let cup = (2..=8).contains(&(dy + 6)) && ((dx + 13).abs() <= 2 || (dx - 13).abs() <= 2);
+    (band || cup).then_some(if up { [46, 160, 67] } else { [128, 128, 128] })
 }
