@@ -37,7 +37,7 @@ paths:
 - CI pins rustc (`toolchain:` on `dtolnay/rust-toolchain`, SHA-pinned) and the coverage gate
   (`--fail-under-lines 67`, measured 69.48 % on 2026-11-01; ratchet up only).
 - **`tray/` is its own Cargo workspace** (root `exclude = ["tray"]`, its own `Cargo.lock`): its GTK
-  tree (glib-macros -> proc-macro-crate) pins `toml_datetime =0.6.3`, which in one lockfile pulled
+  tree (proc-macro-crate, system-deps) pins `toml_datetime =0.6.3`, which in one lockfile pulled
   the hub's `toml` from 0.8.23 down to 0.8.2. Every bump changes three files: the root
   `Cargo.toml`, `tray/Cargo.toml` and the `intercom-tray` entry in `tray/Cargo.lock` (the tray job
   builds `--locked`); its test `the_tray_version_equals_the_workspace_version` and the release both

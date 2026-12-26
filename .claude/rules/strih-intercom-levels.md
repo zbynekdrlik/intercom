@@ -386,7 +386,7 @@ every LISTENER's ear every 10 s, so silence of the pip = the path to that ear is
   shared icon (`wstack-tray` by its tag, intercom#131): the session lock, the icon, its menu, the 2 s
   poll thread, the clipboard and the browser are its; a fault there goes to wstack's issues. Ours are
   the mix window and the question; both are made before `Tray::run` and shown only from GTK's loop,
-  which a second tray never gets to. `gtk` / `glib` are the versions wstack uses, `wry` / `webkit2gtk`
+  which a second tray never gets to. `gtk` is the version wstack uses and `glib` the one of that `gtk`; `wry` / `webkit2gtk`
   (below) must be on the same `gtk`. The strih
   boxes run Xorg + openbox with tint2's systray, where dtray's icon already shows (camera-box
   19.11.2026). AppIndicator gives no click on the icon itself, so the page opens from the menu.

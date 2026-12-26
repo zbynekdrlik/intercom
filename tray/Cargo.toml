@@ -24,7 +24,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # The icon, its menu, the session lock, the clipboard and the browser, shared by our applications
 # (intercom#131). It needs libayatana-appindicator3 at run time. A fault in it goes to wstack.
 wstack-tray = { git = "https://github.com/zbynekdrlik/wstack", tag = "v0.3.0" }
-# The windows live in its GTK loop, so these are the versions it uses. Builds against libgtk-3-dev.
+# The windows live in its GTK loop, so `gtk` is the one it uses, and `glib` the one of that `gtk`. Builds against libgtk-3-dev.
 gtk = "0.19"
 glib = "0.22"
 # The tray's own mix window (intercom#39): wry's WebKitGTK 4.1 WebView inside a plain gtk::Window

@@ -12,15 +12,12 @@ use wstack_tray::{copy, open, Ended, Picture, Shown, Tray};
 
 use intercom_tray::{
     fetch_newcomers, fetch_version, icon_pixel, now_ms, record_use, record_use_now, status_from,
-    ControlUrl, HubStatus, Newcomer, ICON_SIZE, POLL_TIMEOUT, USAGE_COPY_URL, USAGE_EXIT,
+    ControlUrl, HubStatus, Newcomer, ICON_SIZE, NAME, POLL_TIMEOUT, USAGE_COPY_URL, USAGE_EXIT,
     USAGE_OPEN,
 };
 
 /// How often GTK looks whether a phone waits.
 const TICK: Duration = Duration::from_millis(200);
-/// The lock's name in `XDG_RUNTIME_DIR` and the X class of the windows (the taskbar groups by it).
-const NAME: &str = "intercom-tray";
-
 fn shown(status: &HubStatus) -> Shown {
     let up = status.is_up();
     Shown {
@@ -30,16 +27,9 @@ fn shown(status: &HubStatus) -> Shown {
 }
 
 /// What the icon asks every two seconds, on its own thread: the hub's version, and the phones that
-/// wait for the cutter's yes.
-fn look(control: &ControlUrl, newcomers: &Mutex<Vec<Newcomer>>, before: &mut HubStatus) -> Shown {
+/// wait for the cutter's yes. wstack logs each change of the line.
+fn look(control: &ControlUrl, newcomers: &Mutex<Vec<Newcomer>>) -> Shown {
     let now = status_from(fetch_version(control.addr, POLL_TIMEOUT));
-    if now != *before {
-        match &now {
-            HubStatus::Up(v) => tracing::info!(version = %v, "hub answers"),
-            HubStatus::Down(why) => tracing::warn!(reason = %why, "hub does not answer"),
-            HubStatus::Unknown => {}
-        }
-    }
     // A failed read keeps the open question; the status line shows a hub that is down.
     if now.is_up() {
         match fetch_newcomers(control.addr, POLL_TIMEOUT) {
@@ -47,9 +37,7 @@ fn look(control: &ControlUrl, newcomers: &Mutex<Vec<Newcomer>>, before: &mut Hub
             Err(e) => tracing::debug!(error = %e, "the waiting phones were not read"),
         }
     }
-    let answer = shown(&now);
-    *before = now;
-    answer
+    shown(&now)
 }
 
 pub fn run(control: ControlUrl, open_at_start: bool) -> Result<(), String> {
@@ -90,19 +78,14 @@ pub fn run(control: ControlUrl, open_at_start: bool) -> Result<(), String> {
         })
         .gap()
         .end("Ukončiť ikonu (hub beží ďalej)");
-    let mut before = HubStatus::Unknown;
-    let ended = tray.run(move || look(&control, &newcomers, &mut before));
+    let ended = tray.run(move || look(&control, &newcomers));
     match ended {
         Ok(Ended::ByHand) => {
-            tracing::info!("exit from the menu (the hub keeps running)");
             record_use_now(addr, USAGE_EXIT, now_ms());
             mix.save();
             Ok(())
         }
-        Ok(Ended::ThereIsOne) => {
-            tracing::info!("another intercom-tray runs in this session; leaving");
-            Ok(())
-        }
+        Ok(Ended::ThereIsOne) => Ok(()),
         Err(e) => {
             mix.save();
             Err(format!("the tray icon: {e}"))

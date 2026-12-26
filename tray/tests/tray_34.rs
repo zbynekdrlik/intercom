@@ -125,6 +125,12 @@ fn the_icon_is_headphones_on_a_clear_ground_green_when_up_grey_when_down() {
 }
 
 #[test]
+fn an_old_and_a_new_tray_share_the_sessions_lock() {
+    // The trays up to 2.0.6 locked intercom-tray.lock.
+    assert_eq!(NAME, "intercom-tray");
+}
+
+#[test]
 fn the_tray_version_equals_the_workspace_version() {
     // The release ships both binaries from one tag; the tray is its own workspace (no inheritance).
     let root =

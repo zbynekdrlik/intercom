@@ -13,6 +13,9 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
+/// The session's lock (`$XDG_RUNTIME_DIR/<name>.lock`, one tray per session, also across versions) and
+/// the X class of the windows, by which the taskbar groups them.
+pub const NAME: &str = "intercom-tray";
 /// The hub's loopback control listener (`[hub] control_bind`), where the level page lives.
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8791/";
 /// How long one status read may take, connect and answer each.
