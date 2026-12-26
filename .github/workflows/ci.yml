@@ -516,6 +516,10 @@ jobs:
         run: npm ci
       - name: Playwright
         working-directory: tests/e2e
+        # What the browser itself says, also when it dies ("Page crashed" alone gives no cause,
+        # intercom#103).
+        env:
+          DEBUG: pw:browser
         run: npx playwright test
       - name: Keep the failed tests' traces
         if: failure()
