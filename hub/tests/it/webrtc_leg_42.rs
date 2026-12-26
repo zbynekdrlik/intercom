@@ -16,6 +16,33 @@ use intercom_hub::webrtc_signal::RateLimiter;
 use str0m::media::{Direction, MediaKind};
 use str0m::Rtc;
 
+/// Sound that skips 160 ms (half a period of the bus tone) plays on at full level and still counts;
+/// a drop-out of 300 ms does not, and a moment of the phone's own tone is found.
+#[test]
+fn a_skip_does_not_hide_the_tone_a_drop_out_and_a_moment_of_echo_are_found() {
+    // The skip falls inside a piece, in the middle of the stretch.
+    let mut skipped = tone(BUS_HZ, 8000.0, 0, 25_000);
+    skipped.extend(tone(BUS_HZ, 8000.0, 25_000 + 7_680, 23_000));
+    assert!(goertzel_db(&skipped, BUS_HZ) < -30.0);
+    let db = steady_db(&skipped, BUS_HZ);
+    assert!((db + 12.2).abs() < 0.5, "{db:.1} dB");
+    let click = loudest_db(&skipped, CLIENT_HZ);
+    assert!(click < -40.0, "{click:.1} dB");
+
+    let mut dropped = tone(BUS_HZ, 8000.0, 0, 48_000);
+    dropped[10_000..24_400].fill(0);
+    assert!(steady_db(&dropped, BUS_HZ) < -60.0);
+
+    let mut echo = tone(BUS_HZ, 8000.0, 0, 48_000);
+    for (s, own) in echo[30_000..]
+        .iter_mut()
+        .zip(tone(CLIENT_HZ, 2000.0, 0, 4_800))
+    {
+        *s += own;
+    }
+    assert!(loudest_db(&echo, CLIENT_HZ) > -35.0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_str0m_phone_hears_the_bus_and_the_hub_hears_the_phone() {
     let hub = start_hub(2).await;
@@ -47,10 +74,16 @@ async fn a_str0m_phone_hears_the_bus_and_the_hub_hears_the_phone() {
         run.received.len()
     );
     let tail = &run.received[run.received.len() - 48_000..];
-    assert!(goertzel_db(tail, BUS_HZ) > -30.0, "the phone hears the bus");
     assert!(
-        goertzel_db(tail, CLIENT_HZ) < -50.0,
-        "the phone never hears itself"
+        steady_db(tail, BUS_HZ) > -30.0,
+        "the phone hears the bus: {}",
+        heard_report(&run.received)
+    );
+    assert!(
+        goertzel_db(tail, CLIENT_HZ) < -50.0 && loudest_db(tail, CLIENT_HZ) < -35.0,
+        "the phone never hears itself: {:.1} dB, for a moment {:.1} dB",
+        goertzel_db(tail, CLIENT_HZ),
+        loudest_db(tail, CLIENT_HZ)
     );
 
     // The phone's tone reached the hub's phones participant.
