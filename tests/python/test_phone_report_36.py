@@ -505,6 +505,15 @@ def test_a_page_that_gave_its_session_up_and_never_came_back_is_an_outage():
     assert "the page gave its session up" in ended("gave up")
     # Closed on purpose: the DELETE, or the browser's DTLS close that overtook it.
     assert "0 outage(s)" in ended("left") and "0 outage(s)" in ended("closed")
+    # Its DTLS close reached the hub first, the word that it gave up a moment later.
+    late = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="closed" age_s=600'),
+        line("09:10:00.080000", "webrtc: phone gave its session up phone=96bf6dd7"),
+    ]
+    assert "left 0, unknown 1" in pr.report(late, SINCE, UNTIL)
+    # The same page came back without a report: it was not closed.
+    assert back_after("09:10:30", None, None, why="closed", started=' reconnect_of="96bf6dd7"').side == "unknown"
     # Back later: the page's own reason still wins.
     back = back_after(
         "09:10:30", None, 'reconnect_of="96bf6dd7" cause="link_lost" away_ms=34000 reload=false',
