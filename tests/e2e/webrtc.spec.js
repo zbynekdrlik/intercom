@@ -673,3 +673,73 @@ test("a page that went offline reports the network on the reconnect", async ({ p
     );
   }
 });
+
+// intercom#36, event of 27.12.2026: a phone came back after 65 minutes with a fresh page and could
+// say nothing about how the old one ended. The old page's last sign of life now goes with the fresh
+// page's first offers, however long ago it was (up to an event day).
+async function lastPage(display, count) {
+  await expect.poll(() => hubLines(display, "webrtc: phone last page").length, { timeout: 10000 }).toBe(count);
+  return hubLines(display, "webrtc: phone last page")[count - 1];
+}
+
+test("a fresh page tells how the old one ended: just gone over an hour ago, or closed", async ({ context }) => {
+  test.setTimeout(90000);
+  const phone = async () => {
+    const page = await context.newPage();
+    const seen = watchConsole(page);
+    await preparePage(page, "Kamera S");
+    return { page, seen };
+  };
+  const first = await phone();
+  await first.page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(first.page);
+  const id1 = await idOf("Kamera S");
+  expect(hubLines("Kamera S", "webrtc: phone last page"), "a first visit has no old page").toEqual([]);
+  // The page's own record a second later: visible, online, connected, not closed.
+  await expect
+    .poll(() => first.page.evaluate(() => JSON.parse(localStorage.getItem("interkom.alive")).connected))
+    .toBe(true);
+  const alive = await first.page.evaluate(() => localStorage.getItem("interkom.alive"));
+  await first.page.goto("about:blank");
+  await expect.poll(() => idOf("Kamera S")).toBeUndefined();
+
+  // The same record as if the page had simply stopped 65 minutes ago (no pagehide).
+  const second = await phone();
+  await second.page.route("**/api/phone/offer", (route) => route.abort()); // cannot connect yet
+  await second.page.addInitScript((raw) => {
+    if (location.protocol === "about:" || sessionStorage.getItem("aged")) return;
+    sessionStorage.setItem("aged", "1");
+    const old = JSON.parse(raw);
+    old.t = Date.now() - 65 * 60 * 1000;
+    localStorage.setItem("interkom.alive", JSON.stringify(old));
+  }, alive);
+  await second.page.goto(`${hubCtl.BASE_URL}/`);
+  await second.page.waitForTimeout(1500); // its own ticks have replaced the record
+  await second.page.unroute("**/api/phone/offer");
+  await second.page.reload(); // the cameraman reloads a page that does not connect
+  await expectConnected(second.page);
+  const gone = await lastPage("Kamera S", 1);
+  expect(gone).toContain(`last_phone="${id1}"`);
+  expect(num(gone, "age_ms"), gone).toBeGreaterThanOrEqual(65 * 60 * 1000);
+  expect(num(gone, "age_ms"), gone).toBeLessThan(67 * 60 * 1000);
+  for (const want of ["online=true", "connected=true", "closed=false"]) expect(gone).toContain(want);
+  expect(gone, "it was visible").not.toContain("hidden_ms");
+  const id2 = await idOf("Kamera S");
+  await second.page.goto("about:blank"); // closed on purpose
+  await expect.poll(() => idOf("Kamera S")).toBeUndefined();
+
+  const third = await phone();
+  await third.page.goto(`${hubCtl.BASE_URL}/`);
+  await expectConnected(third.page);
+  const closed = await lastPage("Kamera S", 2);
+  for (const want of [`last_phone="${id2}"`, "connected=true", "closed=true"]) expect(closed).toContain(want);
+  expect(closed, "the browser hides a page after it is closed: not a hidden phase").not.toContain("hidden_ms");
+  expect(hubLines("Kamera S", "webrtc: phone back"), "neither is a comeback with a cause").toEqual([]);
+  expect([...first.seen, ...third.seen], "browser console must stay completely clean").toEqual([]);
+  for (const l of second.seen) {
+    expect(l, "only the browser's own lines about the refused offers").toMatch(
+      /^error: Failed to load resource: net::ERR_FAILED$/
+    );
+  }
+  await leave(third.page, "Kamera S");
+});

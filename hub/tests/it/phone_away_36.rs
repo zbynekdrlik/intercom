@@ -282,3 +282,59 @@ async fn a_hidden_page_that_never_returns_is_named_on_its_end_line() {
         );
     }
 }
+
+// A fresh page (the phone came back after an hour) says how its old page ended; the hub logs the
+// facts once, after the session connected, and a malformed object never costs the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_page_logs_how_its_old_page_ended() {
+    hub_log();
+    let hub = start_hub(4).await;
+    let come = |display: &'static str, last_page: serde_json::Value| {
+        let opts = ClientOpts {
+            base: hub.base.clone(),
+            display: display.to_string(),
+            last_page: Some(last_page),
+            run_for: Duration::from_secs(1),
+            stop: Arc::new(AtomicBool::new(false)),
+            id_out: Arc::new(Mutex::new(None)),
+            ..Default::default()
+        };
+        async move {
+            tokio::task::spawn_blocking(move || run_client_with(opts))
+                .await
+                .unwrap()
+        }
+    };
+    let (id, run) = come(
+        "Old 36",
+        json!({ "phone": "96bf6dd7", "age_ms": 3_900_000, "online": true, "connected": true, "closed": false }),
+    )
+    .await;
+    assert!(run.connected);
+    let lines = log_lines("Old 36", "webrtc: phone last page");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for want in [
+        format!("phone={} ", &id[..8]),
+        "last_phone=\"96bf6dd7\"".to_string(),
+        "online=true".to_string(),
+        "connected=true".to_string(),
+        "closed=false".to_string(),
+    ] {
+        assert!(lines[0].contains(&want), "{want} missing in {}", lines[0]);
+    }
+    assert!(!lines[0].contains("hidden_ms"), "visible: {}", lines[0]);
+    // The page's age at its offer plus the time until it connected.
+    let age: u64 = lines[0]
+        .split("age_ms=")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap();
+    assert!((3_900_000..3_915_000).contains(&age), "{age}");
+    // Facts, no conclusion: nothing claims a cause.
+    assert!(log_lines("Old 36", "webrtc: phone back").is_empty());
+
+    let (_, run) = come("Bad 36", json!({ "phone": "x why=left", "age_ms": 5 })).await;
+    assert!(run.connected);
+    assert!(log_lines("Bad 36", "webrtc: phone last page").is_empty());
+}
