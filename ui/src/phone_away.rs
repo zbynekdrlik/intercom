@@ -10,15 +10,16 @@
 //! Plain Rust, no DOM: the times are `Date.now()` ms handed in by `phone/` (host-tested in
 //! `ui/tests/it/phone_away_36.rs`).
 
-use serde::Serialize;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
 
 /// A net change (online / offline / connection type) this close before a loss counts as its cause.
 pub const NET_RECENT_MS: f64 = 15_000.0;
 /// A reload within this long after the previous page's last sign of life is a comeback (the
 /// previous page was hidden, killed by iOS, or reloaded); a later open is a fresh join.
 pub const RELOAD_WINDOW_MS: f64 = 30.0 * 60.0 * 1000.0;
-/// localStorage: the page's last sign of life and when it was hidden (the reload's evidence).
+/// A fresh page reports how its old page ended for this long: one event day.
+pub const LAST_PAGE_WINDOW_MS: f64 = 16.0 * 3600.0 * 1000.0;
+/// localStorage: the page's last sign of life ([`AliveRecord`]).
 pub const ALIVE_KEY: &str = "interkom.alive";
 
 /// The class of an absence, as the hub logs it (`hub/src/phone_away.rs` `CAUSES`).
@@ -297,6 +298,16 @@ impl Away {
         self.episode = Some(Episode { reload: true, ..e });
     }
 
+    /// The record a fresh page found: opens the episode of a comeback ([`Away::reloaded`]). A page
+    /// that was closed is a comeback only when this load is a reload, hidden or not.
+    pub fn found(&mut self, now: f64, record: &AliveRecord, nav_reload: bool) {
+        let page = &record.page;
+        if page.closed && !nav_reload {
+            return;
+        }
+        self.reloaded(now, page.t, page.hidden, nav_reload);
+    }
+
     /// The episode's report as of `now` (the open hidden / offline spans counted up to now);
     /// `None` without an episode.
     pub fn report(&self, now: f64, net_type: Option<&str>) -> Option<AwayReport> {
@@ -346,14 +357,87 @@ fn classify(e: &Episode, offline_ms: f64) -> AwayCause {
     }
 }
 
-/// The value stored under [`ALIVE_KEY`]: the last sign of life and the hidden start.
-pub fn alive_value(now: f64, hidden_since: Option<f64>) -> String {
-    serde_json::json!({ "t": now, "hidden": hidden_since }).to_string()
+/// A page's last sign of life: plain facts, no cause.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PageLife {
+    /// When (ms).
+    pub t: f64,
+    /// Since when it had been hidden; `None` = visible.
+    #[serde(default)]
+    pub hidden: Option<f64>,
+    /// The browser had a network.
+    #[serde(default)]
+    pub online: bool,
+    /// Its session was up.
+    #[serde(default)]
+    pub connected: bool,
+    /// The browser took it down in order (`pagehide`): closed, left or reloaded.
+    #[serde(default)]
+    pub closed: bool,
+    /// The short id of its last connected session; `None` = it never connected.
+    #[serde(default)]
+    pub phone: Option<String>,
 }
 
-/// Read [`ALIVE_KEY`]'s value: `(alive_at, hidden_since)`; `None` when missing or broken.
-pub fn parse_alive(raw: &str) -> Option<(f64, Option<f64>)> {
-    let v: Value = serde_json::from_str(raw).ok()?;
-    let t = v.get("t")?.as_f64()?;
-    Some((t, v.get("hidden").and_then(Value::as_f64)))
+/// The value stored under [`ALIVE_KEY`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AliveRecord {
+    #[serde(flatten)]
+    pub page: PageLife,
+    /// The old page this one found and could not report yet (it has not connected).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<PageLife>,
+}
+
+impl AliveRecord {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_default()
+    }
+
+    /// `None` when missing or broken; a record of a page before 2.0.9 has only `t` and `hidden`.
+    pub fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_str(raw).ok()
+    }
+
+    /// The page whose session the hub knew: this one, or the one it found when it never connected
+    /// itself (a second reload must not lose the first page's facts).
+    pub fn last_connected(self) -> Option<PageLife> {
+        if self.page.phone.is_some() {
+            Some(self.page)
+        } else {
+            self.last
+        }
+    }
+}
+
+/// How the old page ended, for a fresh page's offers (serialized as `last_page`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LastPageReport {
+    pub phone: String,
+    pub age_ms: u64,
+    /// How long it had been hidden at its last sign of life; `None` = visible.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hidden_ms: Option<u64>,
+    pub online: bool,
+    pub connected: bool,
+    pub closed: bool,
+}
+
+impl PageLife {
+    /// The facts as of `now`; `None` for a page that never connected, one older than
+    /// [`LAST_PAGE_WINDOW_MS`], or one from the future (the clock went back).
+    pub fn report(&self, now: f64) -> Option<LastPageReport> {
+        let age = now - self.t;
+        if !(self.t > 0.0 && (0.0..=LAST_PAGE_WINDOW_MS).contains(&age)) {
+            return None;
+        }
+        Some(LastPageReport {
+            phone: self.phone.clone()?,
+            age_ms: ms(age),
+            hidden_ms: self.hidden.map(|h| ms(self.t - h)),
+            online: self.online,
+            connected: self.connected,
+            closed: self.closed,
+        })
+    }
 }

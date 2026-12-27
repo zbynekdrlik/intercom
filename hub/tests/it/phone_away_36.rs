@@ -11,7 +11,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use intercom_hub::phone_away::{parse_away, AwayReport, MAX_AWAY_MS, MAX_COUNT};
+use intercom_hub::phone_away::{
+    parse_away, parse_last_page, AwayReport, LastPage, MAX_AWAY_MS, MAX_COUNT,
+};
 use intercom_hub::webrtc_signal::parse_offer_body;
 use serde_json::json;
 
@@ -110,6 +112,46 @@ fn the_offer_body_takes_the_report_and_a_bad_one_never_refuses_the_offer() {
         parse_offer_body(body.to_string().as_bytes()).unwrap().away,
         None
     );
+}
+
+#[test]
+fn the_old_pages_facts_are_bounded_and_a_bad_object_is_dropped_whole() {
+    let good = json!({ "phone": "96bf6dd7", "age_ms": 3_900_000.4, "hidden_ms": 1e300,
+        "online": true, "connected": false, "closed": true });
+    assert_eq!(
+        parse_last_page(Some(&good)),
+        Some(LastPage {
+            phone: "96bf6dd7".into(),
+            age_ms: 3_900_000,
+            hidden_ms: Some(MAX_AWAY_MS),
+            online: true,
+            connected: false,
+            closed: true,
+        })
+    );
+    let with = |k: &str, v: serde_json::Value| {
+        let mut o = good.clone();
+        o[k] = v;
+        parse_last_page(Some(&o))
+    };
+    assert_eq!(with("hidden_ms", json!(null)).unwrap().hidden_ms, None);
+    assert_eq!(with("age_ms", json!(-5)).unwrap().age_ms, 0);
+    for id in ["96bf6dd", "96bf6dd70", "96BF6DD7", "x\nINFO ab", ""] {
+        assert_eq!(with("phone", json!(id)), None, "{id:?}");
+    }
+    assert_eq!(with("online", json!("yes")), None);
+    assert_eq!(with("age_ms", json!(null)), None);
+    assert_eq!(parse_last_page(None), None);
+
+    // Never a refused offer, and an older page sends none.
+    for last in [json!(7), json!({ "phone": 1 }), json!(null)] {
+        let body = json!({ "sdp": "v=0\r\n", "display": "Cam 1", "last_page": last });
+        let req = parse_offer_body(body.to_string().as_bytes()).unwrap();
+        assert_eq!(req.last_page, None);
+    }
+    let body = json!({ "sdp": "v=0\r\n", "display": "Cam 1", "last_page": good });
+    let req = parse_offer_body(body.to_string().as_bytes()).unwrap();
+    assert_eq!(req.last_page.unwrap().phone, "96bf6dd7");
 }
 
 // ---- the journal lines on the real network task -------------------------------------------------

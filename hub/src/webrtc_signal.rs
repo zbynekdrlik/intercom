@@ -5,9 +5,10 @@
 //!
 //! Signalling is WHEP-like over the hub's own HTTP port (no WebSocket, no new nginx location):
 //!
-//! - `POST /api/phone/offer {sdp, display, replaces?, away?}` -> `{id, sdp}`: the phone's complete
+//! - `POST /api/phone/offer {sdp, display, replaces?, away?, last_page?}` -> `{id, sdp}`: the phone's complete
 //!   offer (sent after ICE gathering) and the hub's answer, which carries every hub candidate;
 //!   `away` = why a reconnecting phone was gone (intercom#36, `crate::phone_away`);
+//!   `last_page` = how a fresh page's old page ended;
 //! - `POST /api/phone/<id>/display {display}`: the name the phone shows;
 //! - `DELETE /api/phone/<id>`: the phone leaves;
 //! - `GET /api/phone` -> `{"transport": "webrtc"}`: the one leg the page talks to.
@@ -558,6 +559,8 @@ pub struct OfferRequest {
     pub replaces: Option<PhoneId>,
     /// Why the phone was gone, when the page says (intercom#36, `crate::phone_away`).
     pub away: Option<crate::phone_away::AwayReport>,
+    /// How a fresh page's old page ended, when it says (intercom#36).
+    pub last_page: Option<crate::phone_away::LastPage>,
 }
 
 #[derive(Deserialize)]
@@ -573,6 +576,9 @@ struct OfferBody {
     /// a malformed one is dropped, never a refused offer).
     #[serde(default)]
     away: Option<serde_json::Value>,
+    /// intercom#36: how the page before this one ended (`phone_away::parse_last_page`, same rule).
+    #[serde(default)]
+    last_page: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -601,6 +607,7 @@ pub fn parse_offer_body(body: &[u8]) -> Result<OfferRequest, SignalError> {
         // A malformed or unknown id is simply no claim: the offer is then a new phone.
         replaces: b.replaces.as_deref().and_then(PhoneId::parse),
         away: crate::phone_away::parse_away(b.away.as_ref()),
+        last_page: crate::phone_away::parse_last_page(b.last_page.as_ref()),
     })
 }
 

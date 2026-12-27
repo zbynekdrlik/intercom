@@ -14,16 +14,17 @@ It reads the `webrtc:` lines of `hub/src/webrtc_leg.rs` (keyed by `phone` = the 
 and `display`): `phone session started` (+ `reconnect_of` since 1.9.48), `ICE disconnected, keeping
 the session for the grace`, `ICE recovered`, `phone session ended` (`why`; `page_hidden_ms` since
 1.9.75: how long its page had been hidden), `phone renamed`, `phone back` (the page's own report of
-why it was gone, 1.9.48) and `phone leg listening` (a hub
+why it was gone, 1.9.48), `phone last page` (a fresh page's facts about how the old one ended, 2.0.9)
+and `phone leg listening` (a hub
 start: every open session ended at the old hub's last line). Sessions are chained per PHONE: a
-reconnect follows the id it names; a fresh join (a reload, a restarted hub) follows the session of
-the same name that ended last. Per phone it prints the connected time, every outage (start,
+reconnect follows the id it names, a fresh page the id its old page had; any other fresh join (a
+restarted hub, an older page) follows the session of the same name that ended last. Per phone it prints the connected time, every outage (start,
 length, cause side, how it healed) and a summary line; then one summary line for the whole event.
 
 Cause sides: `phone` (the page was hidden / the screen locked, froze, or was reloaded), `network`
 (offline or a connection change, or the media path broke while the page stayed visible), `hub` (the
 page could not reach the hub, or the hub restarted), `left` (the page was closed), `unknown` (an
-older page or no report).
+older page, no report, or a page that just stopped: its last sign of life is then shown as it is).
 
 Stdlib only.
 """
@@ -56,6 +57,7 @@ MESSAGES = {
     "recovered": "webrtc: ICE recovered",
     "renamed": "webrtc: phone renamed",
     "back": "webrtc: phone back",
+    "last_page": "webrtc: phone last page",
     "listening": "webrtc: phone leg listening",
 }
 # The field the hub logs right after the free-text `display` of each line (tracing keeps the
@@ -67,6 +69,7 @@ AFTER_DISPLAY = {
     "grace": "grace_ms",
     "recovered": "after_ms",
     "back": "cause",
+    "last_page": "last_phone",
 }
 RECONNECT_OF_TAIL = re.compile(r' reconnect_of="?([0-9a-f]{8})"?$')
 
@@ -84,7 +87,7 @@ HUB_RESTART = "hub restart"
 # The hub's own reason (hub/src/webrtc_leg.rs) when a phone just went quiet.
 ICE_DISCONNECTED = "ICE disconnected"
 HEALED = "healed within the grace"
-# A fresh join (no reconnect_of: a reload, an app reopened, a restarted hub) continues the phone
+# A fresh join that names no earlier session (an older page, a restarted hub) continues the phone
 # whose session of the same name ended last, within this long.
 RELINK_S = 30 * 60
 
@@ -102,6 +105,41 @@ class Event:
 
 
 @dataclass
+class LastPage:
+    """A fresh page's facts about the page before it (hub/src/phone_away.rs `LastPage`)."""
+
+    phone: str  # the session that page had
+    alive: datetime  # its last sign of life
+    hidden_since: datetime | None
+    online: bool
+    connected: bool
+    closed: bool
+
+    @classmethod
+    def from_event(cls, e: Event) -> LastPage:
+        f = e.fields
+        alive = e.at - timedelta(milliseconds=int(f.get("age_ms", "0") or 0))
+        hidden = timedelta(milliseconds=int(f["hidden_ms"])) if "hidden_ms" in f else None
+        return cls(
+            phone=f.get("last_phone", ""),
+            alive=alive,
+            hidden_since=None if hidden is None else alive - hidden,
+            online=f.get("online") == "true",
+            connected=f.get("connected") == "true",
+            closed=f.get("closed") == "true",
+        )
+
+    def text(self) -> str:
+        bits = [
+            f"page last alive {local(self.alive)}",
+            f"hidden since {local(self.hidden_since)}" if self.hidden_since else "visible",
+            "online" if self.online else "offline",
+            "connected" if self.connected else "not connected",
+        ]
+        return ", ".join(bits + ["closed"] * self.closed)
+
+
+@dataclass
 class Session:
     phone: str
     display: str
@@ -112,6 +150,7 @@ class Session:
     hidden_ms: int | None = None  # its page was hidden this long when the session ended
     grace_ms: int = 0  # the ICE grace that ran out before that end
     back: dict[str, str] | None = None
+    last_page: LastPage | None = None
     healed: list[tuple[datetime, float]] = field(default_factory=list)
     linked: bool = False  # a later session of the same phone continues this one
 
@@ -214,6 +253,8 @@ def sessions_from(events: list[Event]) -> list[Session]:
             open_by_phone[ph] = Session(ph, f.get("display", "?"), e.at, f.get("reconnect_of"))
         elif e.kind == "back" and ph in open_by_phone:
             open_by_phone[ph].back = f
+        elif e.kind == "last_page" and ph in open_by_phone:
+            open_by_phone[ph].last_page = LastPage.from_event(e)
         elif e.kind == "renamed" and ph in open_by_phone:
             open_by_phone[ph].display = f.get("new", open_by_phone[ph].display)
         elif e.kind == "grace":
@@ -238,16 +279,20 @@ def sessions_from(events: list[Event]) -> list[Session]:
 
 def link(sessions: list[Session]) -> list[list[Session]]:
     """Chain the sessions per phone: a reconnect follows the session it names (`reconnect_of`);
-    a fresh join follows the session of the same name that ended last within RELINK_S and that
-    nothing continues yet. Two phones of one name stay apart while both are on."""
+    a fresh page follows the ended session its old page had, however long ago and under any name;
+    any other fresh join follows the session of the same name that ended last within RELINK_S and
+    that nothing continues yet. Two phones of one name stay apart while both are on."""
     by_id: dict[str, Session] = {}
     chains: list[list[Session]] = []
     chain_of: dict[int, int] = {}
     for s in sorted(sessions, key=lambda s: s.start):
         prev = None
         named = by_id.get(s.reconnect_of or "")
+        old = by_id.get(s.last_page.phone) if s.last_page else None
         if named is not None and not named.linked:
             prev = named
+        elif old is not None and not old.linked and old.end is not None and old.end <= s.start:
+            prev = old  # still on = another tab of that phone, not its return
         else:
             ended = [
                 c[-1]
@@ -291,13 +336,20 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         return SIDE_OF_CAUSE.get(cause, "unknown"), ", ".join(bits)
     if prev.why == "left":
         return "left", "page closed"
-    if prev.hidden_ms is not None:
-        hidden = f"page hidden {prev.hidden_ms / 1000:.1f} s before its end"
-        before_loss_ms = prev.hidden_ms - prev.grace_ms  # negative: hidden after the loss
-        if prev.why == ICE_DISCONNECTED and 0 <= before_loss_ms <= HIDDEN_LOSS_S * 1000:
-            return "phone", hidden
-        return "unknown", f"no page report, {hidden}"
-    return "unknown", "no page report"
+    last = nxt.last_page if nxt and nxt.last_page and nxt.last_page.phone == prev.phone else None
+    bits = [last.text()] if last else []
+    hidden_ms = prev.hidden_ms
+    if hidden_ms is not None:
+        bits.append(f"page hidden {hidden_ms / 1000:.1f} s before its end")
+    elif last and last.hidden_since and prev.end:
+        hidden_ms = (prev.end - last.hidden_since).total_seconds() * 1000
+    if prev.why == ICE_DISCONNECTED:
+        if last and last.closed and last.connected and prev.end and last.alive <= prev.end:
+            return "left", ", ".join(bits)  # closed on purpose, its goodbye never reached the hub
+        # Negative: hidden after the loss.
+        if hidden_ms is not None and 0 <= hidden_ms - prev.grace_ms <= HIDDEN_LOSS_S * 1000:
+            return "phone", ", ".join(bits)
+    return "unknown", ", ".join(bits if last else ["no page report", *bits])
 
 
 def why_line(detail: str, why: str | None) -> str:

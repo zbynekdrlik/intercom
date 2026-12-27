@@ -2,9 +2,10 @@
 //! gone. The away episode's decisions (`intercom_ui::phone_away`) on the host.
 
 use intercom_ui::phone_away::{
-    alive_value, parse_alive, Away, AwayCause, Trigger, NET_RECENT_MS, RELOAD_WINDOW_MS,
+    AliveRecord, Away, AwayCause, PageLife, Trigger, LAST_PAGE_WINDOW_MS, NET_RECENT_MS,
+    RELOAD_WINDOW_MS,
 };
-use intercom_ui::phone_logic::offer_body_with_away;
+use intercom_ui::phone_logic::offer_body_with_reports;
 
 #[test]
 fn no_episode_no_report() {
@@ -178,32 +179,129 @@ fn an_old_or_future_previous_page_is_a_fresh_join() {
     assert!(!a.open());
 }
 
+fn page(t: f64) -> PageLife {
+    PageLife {
+        t,
+        hidden: None,
+        online: true,
+        connected: true,
+        closed: false,
+        phone: Some("96bf6dd7".into()),
+    }
+}
+
+fn record(page: PageLife) -> AliveRecord {
+    AliveRecord { page, last: None }
+}
+
 #[test]
-fn the_alive_value_round_trips_and_broken_values_are_none() {
+fn the_alive_record_round_trips_and_broken_values_are_none() {
+    let r = AliveRecord {
+        page: PageLife {
+            hidden: Some(1000.0),
+            closed: true,
+            ..page(1234.0)
+        },
+        last: Some(page(99.0)),
+    };
+    assert_eq!(AliveRecord::parse(&r.to_json()), Some(r));
+    for bad in ["", "{\"hidden\":1}", "nope"] {
+        assert_eq!(AliveRecord::parse(bad), None);
+    }
+}
+
+#[test]
+fn a_record_of_an_older_page_still_opens_a_comeback_and_claims_nothing_else() {
+    let r = AliveRecord::parse("{\"t\":160000,\"hidden\":100000}").unwrap();
+    let mut a = Away::default();
+    a.found(400_000.0, &r, false);
+    assert_eq!(a.report(401_000.0, None).unwrap().cause, "hidden");
+    assert_eq!(r.last_connected(), None); // no session id: nothing the hub could tie
+}
+
+#[test]
+fn a_visible_page_gone_for_an_hour_is_reported_as_plain_facts() {
+    let mut a = Away::default();
+    let r = record(page(1000.0));
+    let now = 1000.0 + 65.0 * 60_000.0;
+    a.found(now, &r, true);
+    assert!(!a.open(), "no cause is claimed");
+    let last = r.last_connected().unwrap().report(now).unwrap();
+    assert_eq!((last.phone.as_str(), last.age_ms), ("96bf6dd7", 3_900_000));
+    assert_eq!(last.hidden_ms, None);
+    assert!(last.online && last.connected && !last.closed);
+
+    let body = offer_body_with_reports("v=0", "Simon", None, None, Some(&last));
+    let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(
-        parse_alive(&alive_value(1234.0, None)),
-        Some((1234.0, None))
+        v["last_page"],
+        serde_json::json!({ "phone": "96bf6dd7", "age_ms": 3_900_000, "online": true,
+            "connected": true, "closed": false })
     );
-    assert_eq!(
-        parse_alive(&alive_value(1234.0, Some(1000.0))),
-        Some((1234.0, Some(1000.0)))
-    );
-    assert_eq!(parse_alive(""), None);
-    assert_eq!(parse_alive("{\"hidden\":1}"), None);
-    assert_eq!(parse_alive("nope"), None);
+}
+
+#[test]
+fn the_facts_reach_back_one_event_day_and_never_into_the_future() {
+    let p = page(1000.0);
+    assert!(p.report(1000.0 + LAST_PAGE_WINDOW_MS).is_some());
+    assert_eq!(p.report(1001.0 + LAST_PAGE_WINDOW_MS), None);
+    assert_eq!(p.report(999.0), None);
+    assert_eq!(page(0.0).report(1000.0), None);
+    let hidden = PageLife {
+        hidden: Some(400.0),
+        ..p
+    };
+    assert_eq!(hidden.report(5000.0).unwrap().hidden_ms, Some(600));
+}
+
+#[test]
+fn a_page_that_never_connected_passes_on_what_it_found() {
+    let unconnected = PageLife {
+        phone: None,
+        connected: false,
+        ..page(9000.0)
+    };
+    let r = AliveRecord {
+        page: unconnected.clone(),
+        last: Some(page(1000.0)),
+    };
+    assert_eq!(r.last_connected(), Some(page(1000.0)));
+    assert_eq!(record(unconnected).last_connected(), None);
+    // Once connected itself, its own end is the one that matters.
+    let r = AliveRecord {
+        page: page(9000.0),
+        last: Some(page(1000.0)),
+    };
+    assert_eq!(r.last_connected(), Some(page(9000.0)));
+}
+
+#[test]
+fn a_closed_page_is_a_comeback_only_on_a_reload_even_if_it_was_hidden() {
+    for hidden in [None, Some(7000.0)] {
+        let r = record(PageLife {
+            hidden,
+            closed: true,
+            ..page(8000.0)
+        });
+        let mut a = Away::default();
+        a.found(10_000.0, &r, false);
+        assert!(!a.open(), "closed and opened again: a fresh join");
+        a.found(10_000.0, &r, true);
+        assert!(a.report(11_000.0, None).unwrap().reload);
+    }
 }
 
 #[test]
 fn the_offer_body_carries_the_report_only_when_there_is_one() {
-    let plain = offer_body_with_away("v=0", "Cam 1", Some("ab"), None);
+    let plain = offer_body_with_reports("v=0", "Cam 1", Some("ab"), None, None);
     let v: serde_json::Value = serde_json::from_str(&plain).unwrap();
-    assert!(v.get("away").is_none());
+    assert!(v.get("away").is_none() && v.get("last_page").is_none());
 
     let mut a = Away::default();
     a.hidden(0.0);
     a.lost(1.0, Trigger::PcFailed);
     let r = a.report(2000.0, Some("cellular")).unwrap();
-    let body = offer_body_with_away("v=0", "Cam 1", Some("ab"), Some(&r));
+    let body = offer_body_with_reports("v=0", "Cam 1", Some("ab"), Some(&r), None);
     let v: serde_json::Value = serde_json::from_str(&body).unwrap();
     let away = &v["away"];
     assert_eq!(away["cause"], "hidden");

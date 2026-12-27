@@ -32,6 +32,8 @@ pub(super) struct SystemState {
     probing: bool,
     hidden_at: f64,
     last_tick: f64,
+    /// `pagehide` took the page down: the browser's own hide after it is no hidden phase.
+    closed: bool,
 }
 
 /// The entries of a stats report (an `RTCStatsReport`, or the `Map` an E2E hands back), read through
@@ -404,7 +406,16 @@ impl Phone {
         self.start_session();
     }
 
+    /// Since when the page is hidden (`None` = visible) and whether it was closed.
+    pub(super) fn hidden_since_and_closed(&self) -> (Option<f64>, bool) {
+        let y = self.y.borrow();
+        ((y.hidden_at != 0.0).then_some(y.hidden_at), y.closed)
+    }
+
     fn on_visibility_change(self: &Rc<Self>) {
+        if self.y.borrow().closed {
+            return;
+        }
         let now = js::now();
         // The freeze tick only catches a freeze WITHOUT a visibility event (review of PR #50).
         let away = {
@@ -414,7 +425,7 @@ impl Phone {
                 y.hidden_at = now;
                 drop(y);
                 self.away.borrow_mut().hidden(now);
-                self.store_alive(Some(now));
+                self.store_alive();
                 self.tell_page();
                 return;
             }
@@ -427,7 +438,7 @@ impl Phone {
             away
         };
         self.away.borrow_mut().visible(now);
-        self.store_alive(None);
+        self.store_alive();
         self.tell_page();
         if !returns_with_probe(away) && self.conn() == Conn::Connected {
             self.away.borrow_mut().end(); // a short absence the session lived through
@@ -445,13 +456,11 @@ impl Phone {
     /// ticks.
     fn freeze_tick(self: &Rc<Self>) {
         let now = js::now();
-        let (gap, hidden_at) = {
+        let gap = {
             let mut y = self.y.borrow_mut();
-            let gap = now - y.last_tick;
-            y.last_tick = now;
-            (gap, y.hidden_at)
+            now - std::mem::replace(&mut y.last_tick, now)
         };
-        self.store_alive((hidden_at != 0.0).then_some(hidden_at));
+        self.store_alive();
         if gap >= RESUME_CHECK_MS && js::page_visible() {
             self.away.borrow_mut().frozen(now, gap);
             self.confirm_media_or_rebuild();
@@ -464,6 +473,8 @@ impl Phone {
         if persisted {
             return;
         }
+        self.y.borrow_mut().closed = true;
+        self.store_alive();
         if self.current_pc().is_some() && self.phone_id().is_some() {
             if let Some(id) = self.take_phone_id() {
                 super::leave_hub(&id);
