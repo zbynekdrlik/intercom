@@ -1261,7 +1261,8 @@ event, every outage explained, three events in a row with none hub/network-side.
   (`reconnect_of`) then counts by its own cause, a fresh page's facts must say closed and connected.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
-  `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
+  `net_type`). A reload cannot be told from a close-and-reopen within 30 min. A page that gives up its session (a
+  DELETE, `left`) and never comes back looks like a closed one: no outage is shown.
 - **Gotcha (tests):** a pytest loading a script with `@dataclass` through `importlib` must put the
   module into `sys.modules` before `exec_module` (dataclasses look their module up by name;
   `AttributeError: 'NoneType' object has no attribute '__dict__'` otherwise).

@@ -364,7 +364,7 @@ def came_after_the_loss(cause: str, away_s: float, prev: Session, last: LastPage
     """Whether the old page's facts show that `cause` followed the outage and did not start it."""
     if cause == "reload":
         return away_s > RELOAD_S or not worked_until_the_loss(prev, last)
-    loss = loss_of(prev)
+    loss = loss_of(prev) or prev.end
     return cause == "hidden" and loss is not None and (last.hidden_since or last.alive) > loss
 
 
