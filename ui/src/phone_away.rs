@@ -193,6 +193,11 @@ impl Away {
         self.begin(now, Start::Hidden);
     }
 
+    /// The page was loaded in the background: no absence, but a loss from now on is a hidden one.
+    pub fn loaded_hidden(&mut self, now: f64) {
+        self.hidden_at = Some(now);
+    }
+
     /// The page is visible again.
     pub fn visible(&mut self, now: f64) {
         if let Some(t) = self.hidden_at.take() {

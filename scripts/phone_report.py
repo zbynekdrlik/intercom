@@ -97,6 +97,9 @@ RELINK_S = 30 * 60
 # was still on: another tab of that phone.
 QUICK_RETURN_S = 35
 
+# A reload is back within this long; a longer gap has another reason (the hub, the network).
+RELOAD_S = 60
+
 # A page hidden at most this long before the hub lost its phone explains the loss (a locked phone
 # goes quiet within seconds to a minute); one that worked hidden for longer was lost otherwise.
 HIDDEN_LOSS_S = 60
@@ -344,13 +347,36 @@ def link(sessions: list[Session]) -> list[list[Session]]:
     return chains
 
 
+def loss_of(prev: Session) -> datetime | None:
+    """When the hub missed the phone (its grace began); `None` when the session ended otherwise."""
+    if prev.why != ICE_DISCONNECTED or prev.end is None:
+        return None
+    return prev.end - timedelta(milliseconds=prev.grace_ms)
+
+
+def worked_until_the_loss(prev: Session, last: LastPage) -> bool:
+    """The old page was connected and online at its last sign of life, before any loss."""
+    loss = loss_of(prev)
+    return last.connected and last.online and (loss is None or last.alive <= loss)
+
+
+def came_after_the_loss(cause: str, away_s: float, prev: Session, last: LastPage) -> bool:
+    """Whether the old page's facts show that `cause` followed the outage and did not start it."""
+    if cause == "reload":
+        return away_s > RELOAD_S or not worked_until_the_loss(prev, last)
+    loss = loss_of(prev)
+    return cause == "hidden" and loss is not None and (last.hidden_since or last.alive) > loss
+
+
 def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     """The outage between `prev`'s end and `nxt`'s start: its side and a short detail."""
     if prev.why == HUB_RESTART:
         return "hub", "the hub restarted"
     back, last = page_words(prev, nxt)
-    # A page closed on purpose and opened again is `left`, unless the page says it was a reload.
-    if back and not (prev.why == "left" and back.get("reload") != "true"):
+    # The hub logs `left` for every DELETE: a page that closes sends one, and so does a page that
+    # gives up a broken session. The page's own word (its reconnect, a reload) tells them apart.
+    same_page = nxt is not None and nxt.reconnect_of == prev.phone
+    if back and (prev.why != "left" or same_page or back.get("reload") == "true"):
         cause = back.get("cause", "?")
         bits = [f"page: {cause}"]
         for k in ("hidden_ms", "frozen_ms", "offline_ms"):
@@ -363,10 +389,12 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         side = SIDE_OF_CAUSE.get(cause, "unknown")
         if last:
             bits.append(last.text())
-            if cause == "reload" and not last.connected:
-                side = "unknown"  # the connection was gone before the reload
+            if came_after_the_loss(cause, float(back.get("away_ms", "0") or 0) / 1000, prev, last):
+                side = "unknown"
         return side, ", ".join(bits)
     if prev.why == "left":
+        if last and not (last.closed and last.connected):
+            return "unknown", last.text()
         return "left", "page closed"
     bits = [last.text()] if last else []
     hidden_ms = prev.hidden_ms
@@ -376,8 +404,7 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         hidden_ms = (prev.end - last.hidden_since).total_seconds() * 1000
     if prev.why == ICE_DISCONNECTED:
         # Closed on purpose while all worked, before the hub missed it: only the goodbye got lost.
-        lost_at = prev.end - timedelta(milliseconds=prev.grace_ms) if prev.end else None
-        if last and last.closed and last.connected and last.online and lost_at and last.alive <= lost_at:
+        if last and last.closed and worked_until_the_loss(prev, last):
             return "left", ", ".join(bits)
         # Negative: hidden after the loss.
         if hidden_ms is not None and 0 <= hidden_ms - prev.grace_ms <= HIDDEN_LOSS_S * 1000:

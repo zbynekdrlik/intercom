@@ -1237,8 +1237,8 @@ event, every outage explained, three events in a row with none hub/network-side.
   `hidden_ms` only when hidden, `online`, `connected`, `closed`). Facts, not a cause: the report
   prints them and concludes only `left` (closed while connected AND online, before the hub's
   grace began: only its DELETE got lost) and `phone` (the 60 s hidden rule below); a visible page that
-  just stopped and an offline one stay `unknown`, and so does a reload of a page that was no longer
-  connected. It is an object of its own because `away` needs a `cause`, which an old
+  just stopped and an offline one stay `unknown`, and so do a reload or a hidden phase that began
+  after the loss, and a "reload" that took over 60 s (`RELOAD_S`). It is an object of its own because `away` needs a `cause`, which an old
   hub would log as a finding.
 - **`pagehide` comes BEFORE the browser's own `visibilitychange` to hidden** when a page closes, so
   after it the page notes nothing more; else every close looked like a hidden phase and a reopen
@@ -1256,7 +1256,9 @@ event, every outage explained, three events in a row with none hub/network-side.
   wins (hidden / frozen), then network, then hub, then reload, else link_lost. No `away`: `hidden`
   -> phone when the hub's end line says `ICE disconnected` with the page hidden (`page_hidden_ms`, or
   the old page's own `last_page`) at most 60 s before the grace began (`HIDDEN_LOSS_S`), else
-  `unknown` (or `left`, above); a page closed (`why="left"`) = `left`, not an outage at the end.
+  `unknown` (or `left`, above); a page closed (`why="left"`) = `left`, not an outage at the end. The hub logs `left` for EVERY
+  DELETE, and a page also sends one when it gives up a broken session: the same page's reconnect
+  (`reconnect_of`) then counts by its own cause, a fresh page's facts must say closed and connected.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
   `net_type`). A reload cannot be told from a close-and-reopen within 30 min.

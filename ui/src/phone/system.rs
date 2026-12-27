@@ -549,6 +549,7 @@ impl Phone {
             y.last_tick = js::now();
             if !js::page_visible() {
                 y.hidden_at = y.last_tick; // loaded in the background: no event says so
+                self.away.borrow_mut().loaded_hidden(y.last_tick);
             }
         }
         let me = self.clone();
