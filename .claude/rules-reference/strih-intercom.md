@@ -1262,7 +1262,8 @@ event, every outage explained, three events in a row with none hub/network-side.
   same page's reconnect (`reconnect_of`) then counts by its own cause, a fresh page's facts must say
   closed and connected. `why="closed"` = the browser's DTLS close reached the hub before the DELETE:
   read like `left`, unless the DELETE says it gave up; that logs `webrtc: phone gave its session up`
-  after the end, and the report corrects the session. With that DELETE lost too, the outage is not seen.
+  after the end, and the report corrects the session. With that DELETE lost too, or
+  overtaken by the reconnect's offer, the outage is not seen.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
   `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
