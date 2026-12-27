@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+use intercom_audio::pi_mutex::PiMutex;
+
 use crate::audio_sched;
 use crate::card::{self, Capture, Card, Playback, PERIODS_PER_BLOCK, PERIOD_FRAMES, RING_FRAMES};
 use crate::config::Config;
@@ -81,7 +83,7 @@ fn add(counter: &AtomicU64, n: u64) {
 
 /// What the threads share.
 pub struct Shared {
-    pub hub: Arc<Mutex<HubLink>>,
+    pub hub: Arc<PiMutex<HubLink>>,
     pub mute: Arc<Mute>,
     pub stop: Arc<AtomicBool>,
     pub audio: AudioStats,
@@ -94,7 +96,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(hub: HubLink) -> Self {
         Shared {
-            hub: Arc::new(Mutex::new(hub)),
+            hub: Arc::new(PiMutex::new(hub)),
             mute: Arc::default(),
             stop: Arc::default(),
             audio: AudioStats::default(),

@@ -19,7 +19,8 @@
 //! cutter never switches a mic on.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use intercom_audio::pi_mutex::{PiMutex, PiMutexGuard};
 
 /// Why the mic is muted (or, unmuted, `User`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +53,8 @@ impl Cause {
 pub struct Mute {
     /// A copy of `state.muted` that the audio thread reads without the lock.
     muted: AtomicBool,
-    state: Mutex<State>,
+    /// The receive thread takes it for the cutter's command, so its holder is lent the priority.
+    state: PiMutex<State>,
 }
 
 struct State {
@@ -75,7 +77,7 @@ impl Default for Mute {
     fn default() -> Self {
         Mute {
             muted: AtomicBool::new(true),
-            state: Mutex::new(State {
+            state: PiMutex::new(State {
                 muted: true,
                 reason: "muted since the start".to_string(),
                 cause: Cause::Start,
@@ -87,8 +89,8 @@ impl Default for Mute {
 }
 
 impl Mute {
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    fn lock(&self) -> PiMutexGuard<'_, State> {
+        self.state.lock()
     }
 
     pub fn is_muted(&self) -> bool {

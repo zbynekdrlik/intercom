@@ -4,15 +4,17 @@
 
 use std::io;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
+
+use intercom_audio::pi_mutex::{PiMutex, PiMutexGuard};
 
 use crate::gate::MicAudio;
 use crate::hub::{Event, HubLink};
 
-/// Lock the hub. Nobody does I/O or logs while holding it.
-pub fn lock(hub: &Mutex<HubLink>) -> MutexGuard<'_, HubLink> {
-    hub.lock().unwrap_or_else(PoisonError::into_inner)
+/// Lock the hub. Nobody does I/O or logs while holding it: the real-time threads wait for it, and
+/// lend the holder their priority meanwhile (intercom#137).
+pub fn lock(hub: &PiMutex<HubLink>) -> PiMutexGuard<'_, HubLink> {
+    hub.lock()
 }
 
 /// Log what the hub reported, after its lock was released.
@@ -85,7 +87,7 @@ impl MicSender {
     }
 
     /// Send one mic block through the gate. An error is counted and the block is skipped.
-    pub fn send(&mut self, hub: &Mutex<HubLink>, mic: &MicAudio, now: Instant) {
+    pub fn send(&mut self, hub: &PiMutex<HubLink>, mic: &MicAudio, now: Instant) {
         let Some(packet) = lock(hub).mic_packet(mic, now) else {
             return;
         };
@@ -112,7 +114,7 @@ mod tests {
     use super::*;
     use crate::config::HubTarget;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     const A: Ipv4Addr = Ipv4Addr::new(127, 59, 0, 1);
@@ -138,7 +140,7 @@ mod tests {
                 Err(io::Error::from_raw_os_error(ERRORS[n % 4]))
             }
         }
-        let hub = Mutex::new(HubLink::literal("cam7", A));
+        let hub = PiMutex::new(HubLink::literal("cam7", A));
         let mut sender =
             MicSender::with_sockets(9, Box::new(|| Ok(Box::new(Failing(AtomicUsize::new(0))))));
         for _ in 0..2000 {
@@ -157,7 +159,7 @@ mod tests {
         socket
             .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let hub = Mutex::new(HubLink::literal("cam7", A));
+        let hub = PiMutex::new(HubLink::literal("cam7", A));
         let mut sender = MicSender::new(socket.local_addr().unwrap().port());
         let mut data = [0u8; 2048];
         for n in 0..1000 {
@@ -170,7 +172,7 @@ mod tests {
 
     #[test]
     fn a_new_address_gets_a_new_socket_and_a_failed_open_is_tried_again() {
-        let hub = Mutex::new(HubLink::new(
+        let hub = PiMutex::new(HubLink::new(
             "cam7",
             "strih",
             &HubTarget::Name("strih".into()),

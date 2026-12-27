@@ -4,8 +4,10 @@
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+use intercom_audio::pi_mutex::PiMutex;
 
 use crate::hub::HubLink;
 use crate::sender::{lock, log};
@@ -28,7 +30,13 @@ pub fn system_lookup() -> Lookup {
 }
 
 /// The resolver thread of a hub that is a name.
-pub fn run(hub: &Mutex<HubLink>, name: &str, lookup: &Lookup, every: Duration, stop: &AtomicBool) {
+pub fn run(
+    hub: &PiMutex<HubLink>,
+    name: &str,
+    lookup: &Lookup,
+    every: Duration,
+    stop: &AtomicBool,
+) {
     while !stop.load(Ordering::SeqCst) {
         lock(hub).lookup_started(Instant::now());
         let answer = lookup(name).map_err(|e| e.to_string());
@@ -45,14 +53,15 @@ mod tests {
     use crate::gate::MicAudio;
     use crate::sender::MicSender;
     use std::net::UdpSocket;
+    use std::sync::Mutex;
 
     const A: Ipv4Addr = Ipv4Addr::new(127, 60, 0, 1);
     const B: Ipv4Addr = Ipv4Addr::new(127, 60, 0, 2);
 
     /// Start the resolver, looking up every 10 ms.
-    fn start(lookup: Lookup) -> Arc<Mutex<HubLink>> {
+    fn start(lookup: Lookup) -> Arc<PiMutex<HubLink>> {
         let target = HubTarget::Name("strih".into());
-        let hub = Arc::new(Mutex::new(HubLink::new("cam7", "strih", &target)));
+        let hub = Arc::new(PiMutex::new(HubLink::new("cam7", "strih", &target)));
         let shared = Arc::clone(&hub);
         std::thread::spawn(move || {
             let never = AtomicBool::new(false);
@@ -61,7 +70,7 @@ mod tests {
         hub
     }
 
-    fn address(hub: &Mutex<HubLink>) -> Option<Ipv4Addr> {
+    fn address(hub: &PiMutex<HubLink>) -> Option<Ipv4Addr> {
         lock(hub).view(Instant::now()).address
     }
 
