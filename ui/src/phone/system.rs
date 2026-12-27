@@ -477,7 +477,7 @@ impl Phone {
         self.store_alive();
         if self.current_pc().is_some() && self.phone_id().is_some() {
             if let Some(id) = self.take_phone_id() {
-                super::leave_hub(&id);
+                super::leave_hub(&id, super::Leave::Closed);
             }
         }
     }

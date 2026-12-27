@@ -86,6 +86,11 @@ SIDES = ("phone", "network", "hub", "left", "unknown")
 HUB_RESTART = "hub restart"
 # The hub's own reason (hub/src/webrtc_leg.rs) when a phone just went quiet.
 ICE_DISCONNECTED = "ICE disconnected"
+# The page tore a broken session down itself (since 2.0.10; before, the hub said `left` for it).
+GAVE_UP = "gave up"
+# How a page ends its session: `left` = its DELETE, `closed` = the browser's own DTLS close, which may
+# overtake the DELETE. It only arrives while the phone's line works, so it is never a lost line.
+ENDED_BY_PAGE = ("left", "closed")
 HEALED = "healed within the grace"
 # A fresh join that names no earlier session (an older page, a restarted hub) continues the phone
 # whose session of the same name ended last, within this long.
@@ -373,10 +378,11 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     if prev.why == HUB_RESTART:
         return "hub", "the hub restarted"
     back, last = page_words(prev, nxt)
-    # The hub logs `left` for every DELETE: a page that closes sends one, and so does a page that
-    # gives up a broken session. The page's own word (its reconnect, a reload) tells them apart.
+    # Up to 2.0.9 the hub logged `left` for every DELETE: a page that closes sends one, and so does
+    # a page that gives up a broken session (`gave up` since). The page's own word (its reconnect, a
+    # reload) tells them apart.
     same_page = nxt is not None and nxt.reconnect_of == prev.phone
-    if back and (prev.why != "left" or same_page or back.get("reload") == "true"):
+    if back and (prev.why not in ENDED_BY_PAGE or same_page or back.get("reload") == "true"):
         cause = back.get("cause", "?")
         bits = [f"page: {cause}"]
         for k in ("hidden_ms", "frozen_ms", "offline_ms"):
@@ -392,11 +398,13 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
             if came_after_the_loss(cause, float(back.get("away_ms", "0") or 0) / 1000, prev, last):
                 side = "unknown"
         return side, ", ".join(bits)
-    if prev.why == "left":
+    if prev.why in ENDED_BY_PAGE:
         if last and not (last.closed and last.connected):
             return "unknown", last.text()
         return "left", "page closed"
-    bits = [last.text()] if last else []
+    bits = ["the page gave its session up"] if prev.why == GAVE_UP else []
+    if last:
+        bits.append(last.text())
     hidden_ms = prev.hidden_ms
     if hidden_ms is not None:
         bits.append(f"page hidden {hidden_ms / 1000:.1f} s before its end")
@@ -406,7 +414,7 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         # Closed on purpose while all worked, before the hub missed it: only the goodbye got lost.
         if last and last.closed and worked_until_the_loss(prev, last):
             return "left", ", ".join(bits)
-        # Negative: hidden after the loss.
+        # Negative: hidden after the loss. Not for `gave up`: the hub does not know when that loss began.
         if hidden_ms is not None and 0 <= hidden_ms - prev.grace_ms <= HIDDEN_LOSS_S * 1000:
             return "phone", ", ".join(bits)
     return "unknown", ", ".join(bits if last else ["no page report", *bits])
@@ -441,7 +449,7 @@ def chain_rows(chain: list[Session], until: datetime | None) -> tuple[float, lis
         nxt = chain[i + 1] if i + 1 < len(chain) else None
         side, detail = side_of(s, nxt)
         if nxt is None:
-            if s.why == "left":
+            if s.why in ENDED_BY_PAGE:
                 continue  # the page was closed at the end: no dropout
             gone = (until - s.end).total_seconds() if until else 0.0
             outages.append(Outage(s.end, max(0.0, gone), side, why_line(detail, s.why), "did not come back"))

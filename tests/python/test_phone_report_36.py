@@ -503,7 +503,8 @@ def test_a_page_that_gave_its_session_up_and_never_came_back_is_an_outage():
 
     assert "left 0, unknown 1" in ended("gave up")
     assert "the page gave its session up" in ended("gave up")
-    assert "1 outage(s)" not in ended("left")
+    # Closed on purpose: the DELETE, or the browser's DTLS close that overtook it.
+    assert "0 outage(s)" in ended("left") and "0 outage(s)" in ended("closed")
     # Back later: the page's own reason still wins.
     back = back_after(
         "09:10:30", None, 'reconnect_of="96bf6dd7" cause="link_lost" away_ms=34000 reload=false',

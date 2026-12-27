@@ -477,6 +477,7 @@ enum Command {
     },
     Close {
         id: PhoneId,
+        why: &'static str,
         reply: oneshot::Sender<Result<(), SignalError>>,
     },
     /// The relay's current credential (the minter's, or a test's).
@@ -590,7 +591,17 @@ impl WebrtcHandle {
 
     /// A phone leaves. An id the hub no longer has is not an error (it already left).
     pub async fn close(&self, id: PhoneId) -> Result<(), SignalError> {
-        self.ask(|reply| Command::Close { id, reply }).await
+        self.end(id, "left").await
+    }
+
+    /// The page gives a broken session up before it reconnects (intercom#36): ended like a leave,
+    /// but logged as what it is, so an outage never reads as a closed page.
+    pub async fn give_up(&self, id: PhoneId) -> Result<(), SignalError> {
+        self.end(id, "gave up").await
+    }
+
+    async fn end(&self, id: PhoneId, why: &'static str) -> Result<(), SignalError> {
+        self.ask(|reply| Command::Close { id, why, reply }).await
     }
 
     /// Hand the TURN relay a credential (the minter's feed does this; tests call it directly with
@@ -1350,9 +1361,9 @@ impl NetTask {
                 }
                 let _ = reply.send(Ok(()));
             }
-            Command::Close { id, reply } => {
+            Command::Close { id, why, reply } => {
                 if let Some(p) = self.phones.iter_mut().find(|p| p.id == id) {
-                    p.ending.get_or_insert("left");
+                    p.ending.get_or_insert(why);
                 }
                 // Idempotent: a phone the hub already dropped has left too.
                 let _ = reply.send(Ok(()));

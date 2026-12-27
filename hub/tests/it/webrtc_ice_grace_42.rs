@@ -286,3 +286,48 @@ async fn a_phone_whose_ice_stays_quiet_past_the_grace_is_ended() {
     let (_, run) = client.await.unwrap();
     assert!(run.connected);
 }
+
+// intercom#36: a page that tears a broken session down says so with its DELETE. The phone here has
+// gone quiet, so no DTLS close of its own can end the session first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_session_the_page_gave_up_is_logged_apart_from_a_closed_page() {
+    hub_log();
+    let hub = start_hub(2).await;
+    let http = ::reqwest::Client::new();
+    for (display, query, why) in [
+        ("Vzdal", "?gave_up=true", "gave up"),
+        ("Zavrel", "", "left"),
+        ("Iny", "?gave_up=false", "left"),
+    ] {
+        let id_out = Arc::new(Mutex::new(None));
+        let stop = Arc::new(AtomicBool::new(false));
+        let opts = ClientOpts {
+            base: hub.base.clone(),
+            display: display.to_string(),
+            run_for: Duration::from_secs(30),
+            stop: stop.clone(),
+            id_out: id_out.clone(),
+            gap: Some((Duration::from_millis(500), Duration::from_secs(60))),
+            ..Default::default()
+        };
+        let client = tokio::task::spawn_blocking(move || run_client_with(opts));
+        wait_for("the phone to connect", 10, || {
+            only_phone(&hub).is_some_and(|p| p.connected)
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let id = id_out.lock().unwrap().clone().expect("the hub answered");
+        let r = http
+            .delete(format!("{}/api/phone/{id}{query}", hub.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status().as_u16(), 204);
+        wait_for("the slot to be free", 5, || only_phone(&hub).is_none()).await;
+        let ended = log_lines(display, "phone session ended");
+        assert_eq!(ended.len(), 1, "{ended:?}");
+        assert!(ended[0].contains(&format!("why=\"{why}\"")), "{}", ended[0]);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        client.await.unwrap();
+    }
+}

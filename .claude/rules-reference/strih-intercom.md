@@ -1256,13 +1256,15 @@ event, every outage explained, three events in a row with none hub/network-side.
   wins (hidden / frozen), then network, then hub, then reload, else link_lost. No `away`: `hidden`
   -> phone when the hub's end line says `ICE disconnected` with the page hidden (`page_hidden_ms`, or
   the old page's own `last_page`) at most 60 s before the grace began (`HIDDEN_LOSS_S`), else
-  `unknown` (or `left`, above); a page closed (`why="left"`) = `left`, not an outage at the end. The hub logs `left` for EVERY
-  DELETE, and a page also sends one when it gives up a broken session: the same page's reconnect
-  (`reconnect_of`) then counts by its own cause, a fresh page's facts must say closed and connected.
+  `unknown` (or `left`, above); a page closed (`why="left"`) = `left`, not an outage at the end. A page that
+  gives up a broken session sends `DELETE …?gave_up=true` (2.0.10), logged `why="gave up"`: an outage,
+  `unknown` unless the page explains it later. A hub or page up to 2.0.9 logs `left` for that too: the
+  same page's reconnect (`reconnect_of`) then counts by its own cause, a fresh page's facts must say
+  closed and connected. `why="closed"` = the browser's DTLS close reached the hub before the DELETE; it
+  needs a working line, so the report reads it like `left`.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
-  `net_type`). A reload cannot be told from a close-and-reopen within 30 min. A page that gives up its session (a
-  DELETE, `left`) and never comes back looks like a closed one: no outage is shown.
+  `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
 - **Gotcha (tests):** a pytest loading a script with `@dataclass` through `importlib` must put the
   module into `sys.modules` before `exec_module` (dataclasses look their module up by name;
   `AttributeError: 'NoneType' object has no attribute '__dict__'` otherwise).

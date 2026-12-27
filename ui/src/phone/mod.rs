@@ -437,7 +437,7 @@ impl Phone {
             // the body is read inside `post_offer` here, so this covers that window and the
             // request's own).
             if let Some((id, _)) = answer.ok().and_then(|a| parse_offer_answer(&a)) {
-                leave_hub(&id);
+                leave_hub(&id, Leave::GaveUp);
             }
             return Ok(());
         }
@@ -478,7 +478,7 @@ impl Phone {
             t.clear();
         }
         if let Some(id) = id {
-            leave_hub(&id);
+            leave_hub(&id, Leave::GaveUp);
         }
         // The old room track is dead: "čakám…", never a stale "ticho".
         self.set_meter_track(audio::Which::In, None);
@@ -810,12 +810,24 @@ async fn send_page_visible(id: &str, visible: bool, seq: u32) -> Result<(), ()> 
     }
 }
 
+/// Why the page ends its session on the hub (intercom#36: the event report counts them apart).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Leave {
+    /// The page is closed.
+    Closed,
+    /// The session broke; the page tears it down and tries again.
+    GaveUp,
+}
+
 /// Tell the hub a phone left (its slot frees at once). Best effort, never awaited.
-fn leave_hub(id: &str) {
-    let url = format!(
+fn leave_hub(id: &str, why: Leave) {
+    let mut url = format!(
         "/api/phone/{}",
         String::from(js_sys::encode_uri_component(id))
     );
+    if why == Leave::GaveUp {
+        url.push_str("?gave_up=true");
+    }
     net::fire(
         &url,
         &[
