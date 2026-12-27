@@ -9,7 +9,7 @@
 
 use std::net::SocketAddrV4;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use intercom_audio::pi_mutex::PiMutex;
@@ -90,7 +90,7 @@ pub struct Shared {
     /// The `audio` thread's real scheduling class (`SCHED_FIFO 10` / `SCHED_OTHER`), set once when
     /// it starts ([`audio_sched::enter_realtime`]).
     pub audio_sched: OnceLock<String>,
-    run: Mutex<(RunState, Option<String>)>,
+    run: PiMutex<(RunState, Option<String>)>,
 }
 
 impl Shared {
@@ -101,7 +101,7 @@ impl Shared {
             stop: Arc::default(),
             audio: AudioStats::default(),
             audio_sched: OnceLock::new(),
-            run: Mutex::new((RunState::Waiting, None)),
+            run: PiMutex::new((RunState::Waiting, None)),
         }
     }
 
@@ -111,8 +111,7 @@ impl Shared {
 
     /// The state and why the last run ended or could not start.
     pub fn run_state(&self) -> (RunState, Option<String>) {
-        let run = self.run.lock();
-        run.unwrap_or_else(PoisonError::into_inner).clone()
+        self.run.lock().clone()
     }
 
     /// As if the card and the port were held (the status tests).
@@ -122,7 +121,7 @@ impl Shared {
     }
 
     fn set_run(&self, state: RunState, error: Option<String>) {
-        *self.run.lock().unwrap_or_else(PoisonError::into_inner) = (state, error);
+        *self.run.lock() = (state, error);
     }
 }
 
@@ -471,6 +470,7 @@ mod tests {
     use crate::playback_stall::{CardIdentity, IdentityRead};
     use crate::wire::return_packet;
     use std::net::{Ipv4Addr, UdpSocket};
+    use std::sync::Mutex;
 
     /// The fake card's state: what is open, what happened, and what goes wrong.
     #[derive(Default)]

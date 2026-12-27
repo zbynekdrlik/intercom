@@ -51,7 +51,7 @@ fn who_holds_the_hub_link_runs_at_the_priority_of_who_waits_for_it_137() {
     let holder_tid = held.recv().unwrap();
     let own = priority(tid());
     assert_eq!(priority(holder_tid), 39, "nobody waits: its own priority");
-    assert!(own < 39, "this thread is the more urgent one");
+    assert!(own < 39, "run this test at a nice value below 19");
 
     let waits = Arc::clone(&shared);
     let waiter = std::thread::spawn(move || lock(&waits.hub).received_total());

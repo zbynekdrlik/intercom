@@ -55,8 +55,8 @@ pub fn apply_realtime_rx(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass
     intercom_audio::realtime::apply_realtime(AUDIO_RT_PRIORITY, set, |e| {
         format!(
             "vban-rx: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the return receiver runs \
-             SCHED_OTHER, so a busy CPU can preempt it while it holds the hub link and the audio \
-             thread waits (an underrun, a gap in the headset); the unit needs \
+             SCHED_OTHER, so a busy CPU can hold up the return audio (a gap in the headset); the \
+             unit needs \
              LimitRTPRIO={AUDIO_RT_PRIORITY}"
         )
     })

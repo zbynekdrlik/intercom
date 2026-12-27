@@ -7,7 +7,8 @@
 //! kernel runs the holder at the waiter's priority until it lets go. It needs no grant.
 //!
 //! The holder's own work still counts, so the rule stays: no I/O and no logging inside the lock.
-//! There is no poisoning: a panic lets go of the lock, and both services end on a panic anyway.
+//! There is no poisoning: a panic lets go of the lock and the next holder sees what it left. The camera
+//! box service ends on any panic; the hub does not, so mind this before the hub takes one.
 
 use std::cell::UnsafeCell;
 use std::io;
