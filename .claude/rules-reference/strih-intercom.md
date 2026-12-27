@@ -1212,8 +1212,9 @@ event, every outage explained, three events in a row with none hub/network-side.
   nothing.
 - **Rows are PHONES, not names** (review round 1: two phones on the default `Kameraman`, or a
   rename, mixed outages up). Sessions chain by `reconnect_of`, a fresh page's by
-  `last_phone` (at any age, under any name; the old session must have ended first, else it is a second
-  tab); any other fresh join (an older page, a restarted hub) continues the same-named session that
+  `last_phone` (at any age, under any name; an old session that ends later than 35 s after its page's last sign
+  of life, `QUICK_RETURN_S`, was still on: a second tab. One that ends sooner after the new start is a
+  page killed and reopened before the hub noticed); any other fresh join (an older page, a restarted hub) continues the same-named session that
   ended last within 30 min and that nothing continues yet. Two phones of one name on at once are two rows (`Kameraman (2)`). An
   outage starts when the PAGE was gone (`away_ms` back from its reconnect), which can be before
   the hub ended the session: that stretch is taken out of the connected time.
@@ -1234,9 +1235,10 @@ event, every outage explained, three events in a row with none hub/network-side.
   reload loses nothing and is not itself the cause. A fresh page's own `away` (`reload=false`: its
   first offers failed) never explains the old page's end. The hub logs ONE `webrtc: phone last page` line (`last_phone`, `age_ms`,
   `hidden_ms` only when hidden, `online`, `connected`, `closed`). Facts, not a cause: the report
-  prints them and concludes only `left` (closed while connected, before the hub gave it up: its
-  DELETE got lost) and `phone` (the 60 s hidden rule below); a visible or offline page that just
-  stopped stays `unknown`. It is an object of its own because `away` needs a `cause`, which an old
+  prints them and concludes only `left` (closed while connected AND online, before the hub's
+  grace began: only its DELETE got lost) and `phone` (the 60 s hidden rule below); a visible page that
+  just stopped and an offline one stay `unknown`, and so does a reload of a page that was no longer
+  connected. It is an object of its own because `away` needs a `cause`, which an old
   hub would log as a finding.
 - **`pagehide` comes BEFORE the browser's own `visibilitychange` to hidden** when a page closes, so
   after it the page notes nothing more; else every close looked like a hidden phase and a reopen

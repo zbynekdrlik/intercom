@@ -376,6 +376,20 @@ async fn a_fresh_page_logs_how_its_old_page_ended() {
     // Facts, no conclusion: nothing claims a cause.
     assert!(log_lines("Old 36", "webrtc: phone back").is_empty());
 
+    let (_, run) = come(
+        "Hid 36",
+        json!({ "phone": "96bf6dd7", "age_ms": 9000, "hidden_ms": 20_000, "online": false, "connected": false, "closed": true }),
+    )
+    .await;
+    assert!(run.connected);
+    let hid = log_lines("Hid 36", "webrtc: phone last page");
+    // The order and shape `scripts/phone_report.py` reads.
+    assert!(
+        hid.len() == 1
+            && hid[0].ends_with(" hidden_ms=20000 online=false connected=false closed=true"),
+        "{hid:?}"
+    );
+
     let (_, run) = come("Bad 36", json!({ "phone": "x why=left", "age_ms": 5 })).await;
     assert!(run.connected);
     assert!(log_lines("Bad 36", "webrtc: phone last page").is_empty());

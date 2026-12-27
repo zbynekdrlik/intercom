@@ -92,6 +92,11 @@ HEALED = "healed within the grace"
 RELINK_S = 30 * 60
 
 
+# A page killed and opened again is back before the hub ends the old session (about 25 s: the ICE
+# timeout and the grace). An old session that ends later than this after the page's last sign of life
+# was still on: another tab of that phone.
+QUICK_RETURN_S = 35
+
 # A page hidden at most this long before the hub lost its phone explains the loss (a locked phone
 # goes quiet within seconds to a minute); one that worked hidden for longer was lost otherwise.
 HIDDEN_LOSS_S = 60
@@ -277,9 +282,31 @@ def sessions_from(events: list[Event]) -> list[Session]:
     return sorted(done, key=lambda s: s.start)
 
 
+def is_return(old: Session | None, s: Session) -> bool:
+    """Whether the fresh page's session `s` continues `old`, the session its old page had."""
+    if old is None or old.linked or old.end is None or s.last_page is None:
+        return False
+    if old.end <= s.start:
+        return True
+    silent_s = (old.end - s.last_page.alive).total_seconds()
+    return old.why == ICE_DISCONNECTED and silent_s <= QUICK_RETURN_S
+
+
+def page_words(prev: Session, nxt: Session | None) -> tuple[dict[str, str] | None, LastPage | None]:
+    """What `nxt`'s page said about `prev`'s end: its away report and its old page's facts. A fresh
+    page's own trouble to connect (`reload=false`) says nothing about how the old page ended."""
+    if nxt is None:
+        return None, None
+    last = nxt.last_page if nxt.last_page and nxt.last_page.phone == prev.phone else None
+    back = nxt.back
+    if last and back and back.get("reload") != "true":
+        back = None
+    return back, last
+
+
 def link(sessions: list[Session]) -> list[list[Session]]:
     """Chain the sessions per phone: a reconnect follows the session it names (`reconnect_of`);
-    a fresh page follows the ended session its old page had, however long ago and under any name;
+    a fresh page follows the session its old page had, however long ago and under any name;
     any other fresh join follows the session of the same name that ended last within RELINK_S and
     that nothing continues yet. Two phones of one name stay apart while both are on."""
     by_id: dict[str, Session] = {}
@@ -291,8 +318,8 @@ def link(sessions: list[Session]) -> list[list[Session]]:
         old = by_id.get(s.last_page.phone) if s.last_page else None
         if named is not None and not named.linked:
             prev = named
-        elif old is not None and not old.linked and old.end is not None and old.end <= s.start:
-            prev = old  # still on = another tab of that phone, not its return
+        elif is_return(old, s):
+            prev = old
         else:
             ended = [
                 c[-1]
@@ -321,10 +348,7 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     """The outage between `prev`'s end and `nxt`'s start: its side and a short detail."""
     if prev.why == HUB_RESTART:
         return "hub", "the hub restarted"
-    back = nxt.back if nxt else None
-    last = nxt.last_page if nxt and nxt.last_page and nxt.last_page.phone == prev.phone else None
-    if last and back and back.get("reload") != "true":
-        back = None  # the fresh page's own trouble to connect, not how the old page ended
+    back, last = page_words(prev, nxt)
     # A page closed on purpose and opened again is `left`, unless the page says it was a reload.
     if back and not (prev.why == "left" and back.get("reload") != "true"):
         cause = back.get("cause", "?")
@@ -336,7 +360,12 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
             bits.append(f"trigger {back['trigger']}")
         if back.get("net_type"):
             bits.append(back["net_type"])
-        return SIDE_OF_CAUSE.get(cause, "unknown"), ", ".join(bits)
+        side = SIDE_OF_CAUSE.get(cause, "unknown")
+        if last:
+            bits.append(last.text())
+            if cause == "reload" and not last.connected:
+                side = "unknown"  # the connection was gone before the reload
+        return side, ", ".join(bits)
     if prev.why == "left":
         return "left", "page closed"
     bits = [last.text()] if last else []
@@ -346,8 +375,10 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     elif last and last.hidden_since and prev.end:
         hidden_ms = (prev.end - last.hidden_since).total_seconds() * 1000
     if prev.why == ICE_DISCONNECTED:
-        if last and last.closed and last.connected and prev.end and last.alive <= prev.end:
-            return "left", ", ".join(bits)  # closed on purpose, its goodbye never reached the hub
+        # Closed on purpose while all worked, before the hub missed it: only the goodbye got lost.
+        lost_at = prev.end - timedelta(milliseconds=prev.grace_ms) if prev.end else None
+        if last and last.closed and last.connected and last.online and lost_at and last.alive <= lost_at:
+            return "left", ", ".join(bits)
         # Negative: hidden after the loss.
         if hidden_ms is not None and 0 <= hidden_ms - prev.grace_ms <= HIDDEN_LOSS_S * 1000:
             return "phone", ", ".join(bits)
@@ -389,12 +420,16 @@ def chain_rows(chain: list[Session], until: datetime | None) -> tuple[float, lis
             outages.append(Outage(s.end, max(0.0, gone), side, why_line(detail, s.why), "did not come back"))
             continue
         gone_at = s.end
-        if nxt.back and side != "left":
-            page_away = float(nxt.back.get("away_ms", "0") or 0) / 1000
-            gone_at = max(s.start, min(s.end, nxt.start - timedelta(seconds=page_away)))
-            connected -= (s.end - gone_at).total_seconds()  # the hub held it, the phone was gone
+        back, last = page_words(s, nxt)
+        if back and side != "left":
+            page_away = float(back.get("away_ms", "0") or 0) / 1000
+            gone_at = nxt.start - timedelta(seconds=page_away)
+        elif last and nxt.start < s.end:
+            gone_at = last.alive  # back before the hub ended the old session
+        gone_at = max(s.start, min(s.end, gone_at))
+        connected -= (s.end - gone_at).total_seconds()  # the hub held it, the phone was gone
         length_s = max(0.0, (nxt.start - gone_at).total_seconds())
-        if nxt.back and nxt.back.get("reload") == "true":
+        if back and back.get("reload") == "true":
             how = "page reloaded"
         elif nxt.reconnect_of and nxt.reconnect_of == s.phone:
             how = "page reconnected (same page)"
@@ -473,7 +508,7 @@ def report(lines, since: datetime | None, until: datetime | None) -> str:
             total_outages += 1
             total_healed += o.healed == HEALED
             out.append(f"  {local(o.start)}  {length(o.length_s):>9}  {o.side:<7}  {o.healed}  ({o.detail})")
-        longest = max((o.length_s for o in outages), default=0.0)
+        longest = max((o.length_s for o in outages if o.side != "left"), default=0.0)
         healed = sum(o.healed == HEALED for o in outages)
         out.append(
             f"  = {len(outages)} outage(s), {healed} healed within the grace, longest {length(longest)}; "

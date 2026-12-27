@@ -420,7 +420,7 @@ def test_a_page_killed_and_opened_again_before_the_hub_noticed_is_its_return():
     assert list(r) == ["Simon"]
     connected, [o], _ = r["Simon"]
     # Gone from its last sign of life; the 17 s both sessions overlapped are not counted twice.
-    assert o.length_s == 8.0 and o.side == "unknown"
+    assert round(o.length_s, 3) == 8.0 and o.side == "unknown"
     assert round(connected, 3) == 3592.0
     # A first tab that stayed on well past the second one's start is no return.
     assert sorted(quick_return(alive_before_s=1, end_s=50)) == ["Simon", "Simon (2)"]

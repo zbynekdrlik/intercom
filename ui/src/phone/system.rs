@@ -544,7 +544,13 @@ impl Phone {
     }
 
     pub(super) fn install_timers(self: &Rc<Self>) {
-        self.y.borrow_mut().last_tick = js::now();
+        {
+            let mut y = self.y.borrow_mut();
+            y.last_tick = js::now();
+            if !js::page_visible() {
+                y.hidden_at = y.last_tick; // loaded in the background: no event says so
+            }
+        }
         let me = self.clone();
         every(MEDIA_CHECK_MS, move || me.check_media());
         let me = self.clone();
