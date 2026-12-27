@@ -462,10 +462,13 @@ def test_a_reload_is_the_cause_only_of_a_page_that_worked_and_came_back_at_once(
 
 
 def test_a_page_hidden_only_after_the_loss_is_not_phone_side():
-    def hidden(hidden_ms):
+    def hidden(hidden_ms, why="ICE disconnected"):
         facts = last_page("181f6512", "96bf6dd7", 470_000, connected="false", hidden_ms=hidden_ms)
-        return back_after("09:20:00", facts, f'cause="hidden" away_ms={470_000 + hidden_ms} reload=true').side
+        return back_after("09:20:00", facts, f'cause="hidden" away_ms={470_000 + hidden_ms} reload=true', why=why).side
 
+    # The page gave its broken session up at 09:10:00 and was locked at 09:12:00 / 09:09:40.
+    assert hidden(10_000, why="left") == "unknown"
+    assert hidden(150_000, why="left") == "phone"
     assert hidden(10_000) == "unknown"  # hidden since 09:12:00, lost at 09:09:50
     assert hidden(150_000) == "phone"  # hidden since 09:09:40
 
