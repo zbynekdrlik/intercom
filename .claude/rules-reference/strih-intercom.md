@@ -1260,8 +1260,9 @@ event, every outage explained, three events in a row with none hub/network-side.
   gives up a broken session sends `DELETE …?gave_up=true` (2.0.10), logged `why="gave up"`: an outage,
   `unknown` unless the page explains it later. A hub or page up to 2.0.9 logs `left` for that too: the
   same page's reconnect (`reconnect_of`) then counts by its own cause, a fresh page's facts must say
-  closed and connected. `why="closed"` = the browser's DTLS close reached the hub before the DELETE; it
-  needs a working line, so the report reads it like `left`.
+  closed and connected. `why="closed"` = the browser's DTLS close reached the hub before the DELETE:
+  read like `left`, unless the DELETE says it gave up; that logs `webrtc: phone gave its session up`
+  after the end, and the report corrects the session. With that DELETE lost too, the outage is not seen.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
   `net_type`). A reload cannot be told from a close-and-reopen within 30 min.

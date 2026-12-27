@@ -329,5 +329,18 @@ async fn a_session_the_page_gave_up_is_logged_apart_from_a_closed_page() {
         assert!(ended[0].contains(&format!("why=\"{why}\"")), "{}", ended[0]);
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         client.await.unwrap();
+
+        // The page's word after its session has ended already (its DTLS close was faster).
+        let late = || {
+            let tag = format!("webrtc: phone gave its session up phone={}", &id[..8]);
+            log_text().lines().filter(|l| l.contains(&tag)).count()
+        };
+        assert_eq!(late(), 0);
+        for (query, lines) in [("", 0), ("?gave_up=true", 1)] {
+            let url = format!("{}/api/phone/{id}{query}", hub.base);
+            let r = http.delete(url).send().await.unwrap();
+            assert_eq!(r.status().as_u16(), 204);
+            assert_eq!(late(), lines, "{query}");
+        }
     }
 }

@@ -58,6 +58,7 @@ MESSAGES = {
     "renamed": "webrtc: phone renamed",
     "back": "webrtc: phone back",
     "last_page": "webrtc: phone last page",
+    "gave_up": "webrtc: phone gave its session up",
     "listening": "webrtc: phone leg listening",
 }
 # The field the hub logs right after the free-text `display` of each line (tracing keeps the
@@ -89,7 +90,7 @@ ICE_DISCONNECTED = "ICE disconnected"
 # The page tore a broken session down itself (since 2.0.10; before, the hub said `left` for it).
 GAVE_UP = "gave up"
 # How a page ends its session: `left` = its DELETE, `closed` = the browser's own DTLS close, which may
-# overtake the DELETE. It only arrives while the phone's line works, so it is never a lost line.
+# overtake the DELETE. A page that gave up says so in a line of its own (`gave_up`) even then.
 ENDED_BY_PAGE = ("left", "closed")
 HEALED = "healed within the grace"
 # A fresh join that names no earlier session (an older page, a restarted hub) continues the phone
@@ -284,6 +285,10 @@ def sessions_from(events: list[Event]) -> list[Session]:
             if "display" in f:
                 s.display = f["display"]
             done.append(s)
+        elif e.kind == "gave_up":
+            for s in done:
+                if s.phone == ph and s.why == "closed":
+                    s.why = GAVE_UP  # its DTLS close reached the hub before its word
         if e.kind != "listening":
             last_at = e.at
     done.extend(open_by_phone.values())
@@ -398,7 +403,7 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
             if came_after_the_loss(cause, float(back.get("away_ms", "0") or 0) / 1000, prev, last):
                 side = "unknown"
         return side, ", ".join(bits)
-    if prev.why in ENDED_BY_PAGE:
+    if prev.why in ENDED_BY_PAGE and not same_page:
         if last and not (last.closed and last.connected):
             return "unknown", last.text()
         return "left", "page closed"
