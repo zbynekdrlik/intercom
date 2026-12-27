@@ -402,3 +402,13 @@ fn a_freeze_on_a_hidden_page_is_not_counted_twice() {
     let r = a.report(21_000.0, None).unwrap();
     assert_eq!((r.cause, r.frozen_ms, r.hidden_ms), ("hidden", 0, 10_000));
 }
+
+#[test]
+fn a_page_loaded_in_the_background_is_no_absence_but_its_losses_are_hidden_ones() {
+    let mut a = Away::default();
+    a.loaded_hidden(1000.0);
+    assert!(!a.open(), "a first load has nothing to report");
+    a.lost(5000.0, Trigger::PcFailed);
+    let r = a.report(7000.0, None).unwrap();
+    assert_eq!((r.cause, r.away_ms, r.hidden_ms), ("hidden", 2000, 2000));
+}

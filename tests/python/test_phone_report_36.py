@@ -426,16 +426,59 @@ def test_a_page_killed_and_opened_again_before_the_hub_noticed_is_its_return():
     assert sorted(quick_return(alive_before_s=1, end_s=50)) == ["Simon", "Simon (2)"]
 
 
-def test_a_reload_of_a_page_that_had_already_lost_its_connection_is_not_the_cause():
-    def reload_(connected):
-        back_ = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="reload" away_ms=2425000 reload=true')
-        facts = last_page("181f6512", "96bf6dd7", AGE, connected=connected, closed="true")
-        [o] = simon(facts, extra=[back_])["Simon"][1]
-        assert "page: reload" in o.detail and "page last alive 10:09:35" in o.detail
+def back_after(back_at, facts, away, why="ICE disconnected", started=""):
+    """Simon's session of 09:00-09:10, then a session at `back_at` whose page said `facts` / `away`."""
+    grace = " grace_ms=10000" if why == "ICE disconnected" else ""
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="{why}"{grace} age_s=600'),
+        line(f"{back_at}.000000", f"{START} phone=181f6512 display=Simon slot=0{started}"),
+    ]
+    if facts:
+        j.append(line(f"{back_at}.000100", facts))
+    if away:
+        j.append(line(f"{back_at}.000200", f"{BACK} phone=181f6512 display=Simon {away}"))
+    r = pr.per_display(pr.sessions_from([pr.parse_line(x) for x in j]), UNTIL)
+    assert list(r) == ["Simon"]
+    [o] = r["Simon"][1]
+    return o
+
+
+def test_a_reload_is_the_cause_only_of_a_page_that_worked_and_came_back_at_once():
+    def reload_(age_ms=45_000, back_at="09:10:20", **facts):
+        o = back_after(
+            back_at,
+            last_page("181f6512", "96bf6dd7", age_ms, closed="true", **facts),
+            f'cause="reload" away_ms={age_ms} reload=true',
+        )
+        assert "page: reload" in o.detail and "page last alive" in o.detail
         return o.side
 
-    assert reload_("false") == "unknown"
-    assert reload_("true") == "phone"
+    assert reload_() == "phone"
+    assert reload_(connected="false") == "unknown"
+    assert reload_(online="false") == "unknown"
+    assert reload_(age_ms=25_000) == "unknown"  # 5 s after the hub had lost it
+    assert reload_(age_ms=325_000, back_at="09:15:00") == "unknown"  # no reload takes 5 minutes
+
+
+def test_a_page_hidden_only_after_the_loss_is_not_phone_side():
+    def hidden(hidden_ms):
+        facts = last_page("181f6512", "96bf6dd7", 470_000, connected="false", hidden_ms=hidden_ms)
+        return back_after("09:20:00", facts, f'cause="hidden" away_ms={470_000 + hidden_ms} reload=true').side
+
+    assert hidden(10_000) == "unknown"  # hidden since 09:12:00, lost at 09:09:50
+    assert hidden(150_000) == "phone"  # hidden since 09:09:40
+
+
+def test_a_session_the_page_gave_up_itself_is_not_a_closed_page():
+    # The page frees a broken session with the same DELETE it sends when it closes.
+    same = back_after(
+        "09:10:30", None, 'reconnect_of="96bf6dd7" cause="link_lost" away_ms=34000 reload=false',
+        why="left", started=' reconnect_of="96bf6dd7"',
+    )
+    assert (same.side, same.length_s) == ("network", 34.0)
+    gave_up = back_after("09:50:00", last_page("181f6512", "96bf6dd7", 2100_000, connected="false"), None, why="left")
+    assert gave_up.side == "unknown" and "not connected" in gave_up.detail
 
 
 def test_the_time_a_page_was_closed_is_not_the_longest_outage():
