@@ -256,6 +256,8 @@ test("coming back to the page after a while rebuilds a session whose audio canno
     .poll(sessionsStarted, { message: "back on the page: a fresh session at once", timeout: 3000 })
     .toBeGreaterThan(before);
   await expectConnected(page);
+  // intercom#36: the page gave the old session up; the hub does not call that a closed page.
+  await expect.poll(() => hubLines("Kamera 5", "phone session ended").pop()).toContain('why="gave up"');
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
@@ -702,6 +704,7 @@ test("a fresh page tells how the old one ended: just gone over an hour ago, or c
   const alive = await first.page.evaluate(() => localStorage.getItem("interkom.alive"));
   await first.page.goto("about:blank");
   await expect.poll(() => idOf("Kamera S")).toBeUndefined();
+  expect(hubLines("Kamera S", "phone session ended").pop()).toContain('why="left"');
 
   // The same record as if the page had simply stopped 65 minutes ago (no pagehide).
   const second = await phone();

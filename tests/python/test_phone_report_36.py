@@ -492,3 +492,21 @@ def test_the_time_a_page_was_closed_is_not_the_longest_outage():
         line("09:50:00.000100", last_page("181f6512", "96bf6dd7", 2400_000, closed="true")),
     ]
     assert "longest 0.0 s; phone 0, network 0, hub 0, left 1" in pr.report(j, SINCE, UNTIL)
+
+
+def test_a_page_that_gave_its_session_up_and_never_came_back_is_an_outage():
+    def ended(why):
+        return pr.report([
+            line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+            line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="{why}" age_s=600'),
+        ], SINCE, UNTIL)
+
+    assert "left 0, unknown 1" in ended("gave up")
+    assert "the page gave its session up" in ended("gave up")
+    assert "1 outage(s)" not in ended("left")
+    # Back later: the page's own reason still wins.
+    back = back_after(
+        "09:10:30", None, 'reconnect_of="96bf6dd7" cause="link_lost" away_ms=34000 reload=false',
+        why="gave up", started=' reconnect_of="96bf6dd7"',
+    )
+    assert (back.side, back.length_s) == ("network", 34.0)
