@@ -77,6 +77,8 @@ const ICE_DISCONNECTED: &str = "ICE disconnected";
 pub const RESERVATION_DEADLINE: Duration = Duration::from_secs(5);
 /// A phone that was connected may reconnect with its old id (`replaces`) for this long.
 pub const RECENT_WINDOW: Duration = Duration::from_secs(120);
+/// The end reason of a session its page tore down because it broke (intercom#36).
+const GAVE_UP: &str = "gave up";
 /// At most this many recently connected ids are remembered.
 pub const RECENT_MAX: usize = 256;
 /// How many PENDING (not yet connected) fresh offers one client key may hold: half the hub-wide
@@ -477,6 +479,7 @@ enum Command {
     },
     Close {
         id: PhoneId,
+        why: &'static str,
         reply: oneshot::Sender<Result<(), SignalError>>,
     },
     /// The relay's current credential (the minter's, or a test's).
@@ -590,7 +593,17 @@ impl WebrtcHandle {
 
     /// A phone leaves. An id the hub no longer has is not an error (it already left).
     pub async fn close(&self, id: PhoneId) -> Result<(), SignalError> {
-        self.ask(|reply| Command::Close { id, reply }).await
+        self.end(id, "left").await
+    }
+
+    /// The page gives a broken session up before it reconnects (intercom#36): ended like a leave,
+    /// but logged as what it is, so an outage never reads as a closed page.
+    pub async fn give_up(&self, id: PhoneId) -> Result<(), SignalError> {
+        self.end(id, GAVE_UP).await
+    }
+
+    async fn end(&self, id: PhoneId, why: &'static str) -> Result<(), SignalError> {
+        self.ask(|reply| Command::Close { id, why, reply }).await
     }
 
     /// Hand the TURN relay a credential (the minter's feed does this; tests call it directly with
@@ -1350,9 +1363,13 @@ impl NetTask {
                 }
                 let _ = reply.send(Ok(()));
             }
-            Command::Close { id, reply } => {
+            Command::Close { id, why, reply } => {
                 if let Some(p) = self.phones.iter_mut().find(|p| p.id == id) {
-                    p.ending.get_or_insert("left");
+                    p.ending.get_or_insert(why);
+                } else if why == GAVE_UP && self.recent.iter().any(|(r, _)| *r == id) {
+                    // The page's DTLS close came first and the session is logged as `closed`: the
+                    // event report corrects it by this line (intercom#36).
+                    tracing::info!(phone = %id.short(), "webrtc: phone gave its session up");
                 }
                 // Idempotent: a phone the hub already dropped has left too.
                 let _ = reply.send(Ok(()));

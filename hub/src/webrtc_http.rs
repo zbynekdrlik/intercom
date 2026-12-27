@@ -12,7 +12,8 @@
 //! - `POST /api/phone/<id>/page {visible, seq}` -> 204 (intercom#36: the page was hidden or is back),
 //!   also for an id the hub already dropped; 415, 400;
 //! - `DELETE /api/phone/<id>` -> 204, also for an id the hub already dropped (the page never logs
-//!   a 404 for a phone that left by itself).
+//!   a 404 for a phone that left by itself); `?gave_up=true` = the page tore a broken session down
+//!   and tries again (intercom#36), logged as `gave up`, not `left`.
 //!
 //! The route is public (cloudflared, no credential), so an offer is checked in the cheapest order:
 //! the content type (a page elsewhere cannot send JSON without a CORS preflight, and the hub
@@ -28,7 +29,7 @@ use std::time::Instant;
 
 use axum::{
     body::Bytes,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, RawQuery, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Json, Response},
     routing::{delete, get, post},
@@ -317,7 +318,12 @@ async fn page(
     }
 }
 
-async fn leave(State(api): State<PhoneApi>, Path(id): Path<String>) -> Response {
+/// The slot is freed whatever the query says: only an exact `gave_up=true` changes the logged reason.
+async fn leave(
+    State(api): State<PhoneApi>,
+    Path(id): Path<String>,
+    RawQuery(query): RawQuery,
+) -> Response {
     let Some(leg) = api.leg else {
         return refused(SignalError::Unavailable);
     };
@@ -325,7 +331,13 @@ async fn leave(State(api): State<PhoneApi>, Path(id): Path<String>) -> Response 
     let Some(id) = PhoneId::parse(&id) else {
         return StatusCode::NO_CONTENT.into_response();
     };
-    match leg.close(id).await {
+    let gave_up = query.is_some_and(|q| q.split('&').any(|p| p == "gave_up=true"));
+    let ended = if gave_up {
+        leg.give_up(id).await
+    } else {
+        leg.close(id).await
+    };
+    match ended {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => refused(e),
     }

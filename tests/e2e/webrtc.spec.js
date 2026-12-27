@@ -99,6 +99,15 @@ async function phoneBack(display) {
   return hubLines(display, "webrtc: phone back")[0];
 }
 
+// The query of every DELETE (the end of a session) `page` sends from now on.
+function leavesOf(page) {
+  const out = [];
+  page.on("request", (r) => {
+    if (r.method() === "DELETE") out.push(new URL(r.url()).search);
+  });
+  return out;
+}
+
 function num(line, field) {
   const m = line.match(new RegExp(`${field}=(\\d+)`));
   return m ? Number(m[1]) : NaN;
@@ -241,6 +250,7 @@ test("coming back to the page after a while rebuilds a session whose audio canno
   await page.goto(`${hubCtl.BASE_URL}/`);
   await expectConnected(page);
   const before = await sessionsStarted();
+  const leaves = leavesOf(page);
   await blindStats(page);
   await page.evaluate(() => {
     Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
@@ -256,6 +266,9 @@ test("coming back to the page after a while rebuilds a session whose audio canno
     .poll(sessionsStarted, { message: "back on the page: a fresh session at once", timeout: 3000 })
     .toBeGreaterThan(before);
   await expectConnected(page);
+  // intercom#36: the page says it gave the old session up. The hub's own line is tested in
+  // webrtc_ice_grace_42.rs: here the media path works, so the browser's DTLS close may win.
+  expect(leaves).toEqual(["?gave_up=true"]);
   expect(seen, "browser console must stay completely clean").toEqual([]);
 });
 
@@ -700,8 +713,10 @@ test("a fresh page tells how the old one ended: just gone over an hour ago, or c
     .poll(() => first.page.evaluate(() => JSON.parse(localStorage.getItem("interkom.alive")).connected))
     .toBe(true);
   const alive = await first.page.evaluate(() => localStorage.getItem("interkom.alive"));
+  const leaves = leavesOf(first.page);
   await first.page.goto("about:blank");
   await expect.poll(() => idOf("Kamera S")).toBeUndefined();
+  expect(leaves, "a closed page gives nothing up").toEqual([""]);
 
   // The same record as if the page had simply stopped 65 minutes ago (no pagehide).
   const second = await phone();

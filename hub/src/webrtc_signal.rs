@@ -10,7 +10,7 @@
 //!   `away` = why a reconnecting phone was gone (intercom#36, `crate::phone_away`);
 //!   `last_page` = how a fresh page's old page ended;
 //! - `POST /api/phone/<id>/display {display}`: the name the phone shows;
-//! - `DELETE /api/phone/<id>`: the phone leaves;
+//! - `DELETE /api/phone/<id>`: the phone leaves (`?gave_up=true`: its session broke);
 //! - `GET /api/phone` -> `{"transport": "webrtc"}`: the one leg the page talks to.
 
 use std::fmt;
