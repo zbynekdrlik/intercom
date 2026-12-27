@@ -187,6 +187,7 @@ fn page(t: f64) -> PageLife {
         connected: true,
         closed: false,
         phone: Some("96bf6dd7".into()),
+        reload: false,
     }
 }
 
@@ -214,19 +215,20 @@ fn the_alive_record_round_trips_and_broken_values_are_none() {
 fn a_record_of_an_older_page_still_opens_a_comeback_and_claims_nothing_else() {
     let r = AliveRecord::parse("{\"t\":160000,\"hidden\":100000}").unwrap();
     let mut a = Away::default();
-    a.found(400_000.0, &r, false);
+    let old = r.old_page(false);
+    a.found(400_000.0, &old);
     assert_eq!(a.report(401_000.0, None).unwrap().cause, "hidden");
-    assert_eq!(r.last_connected(), None); // no session id: nothing the hub could tie
+    assert_eq!(old.report(401_000.0), None); // no session id: nothing the hub could tie
 }
 
 #[test]
 fn a_visible_page_gone_for_an_hour_is_reported_as_plain_facts() {
     let mut a = Away::default();
-    let r = record(page(1000.0));
+    let old = record(page(1000.0)).old_page(true);
     let now = 1000.0 + 65.0 * 60_000.0;
-    a.found(now, &r, true);
+    a.found(now, &old);
     assert!(!a.open(), "no cause is claimed");
-    let last = r.last_connected().unwrap().report(now).unwrap();
+    let last = old.report(now).unwrap();
     assert_eq!((last.phone.as_str(), last.age_ms), ("96bf6dd7", 3_900_000));
     assert_eq!(last.hidden_ms, None);
     assert!(last.online && last.connected && !last.closed);
@@ -261,18 +263,31 @@ fn a_page_that_never_connected_passes_on_what_it_found() {
         connected: false,
         ..page(9000.0)
     };
-    let r = AliveRecord {
+    let passing = |last: PageLife| AliveRecord {
         page: unconnected.clone(),
-        last: Some(page(1000.0)),
+        last: Some(last),
     };
-    assert_eq!(r.last_connected(), Some(page(1000.0)));
-    assert_eq!(record(unconnected).last_connected(), None);
+    // Reloading a page that never connected explains nothing: the first page's end counts, and
+    // whether the load after IT was a reload.
+    let old = passing(page(1000.0)).old_page(true);
+    assert_eq!(old, page(1000.0));
+    let mut a = Away::default();
+    a.found(10_000.0, &old);
+    assert!(!a.open(), "a visible page that stopped is no reload");
+    let reloaded = PageLife {
+        reload: true,
+        closed: true,
+        ..page(1000.0)
+    };
+    a.found(10_000.0, &passing(reloaded).old_page(false));
+    let r = a.report(10_000.0, None).unwrap();
+    assert_eq!((r.cause, r.away_ms), ("reload", 9000));
     // Once connected itself, its own end is the one that matters.
     let r = AliveRecord {
         page: page(9000.0),
         last: Some(page(1000.0)),
     };
-    assert_eq!(r.last_connected(), Some(page(9000.0)));
+    assert_eq!(r.old_page(false), page(9000.0));
 }
 
 #[test]
@@ -284,9 +299,9 @@ fn a_closed_page_is_a_comeback_only_on_a_reload_even_if_it_was_hidden() {
             ..page(8000.0)
         });
         let mut a = Away::default();
-        a.found(10_000.0, &r, false);
+        a.found(10_000.0, &r.clone().old_page(false));
         assert!(!a.open(), "closed and opened again: a fresh join");
-        a.found(10_000.0, &r, true);
+        a.found(10_000.0, &r.old_page(true));
         assert!(a.report(11_000.0, None).unwrap().reload);
     }
 }

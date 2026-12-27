@@ -322,6 +322,9 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
     if prev.why == HUB_RESTART:
         return "hub", "the hub restarted"
     back = nxt.back if nxt else None
+    last = nxt.last_page if nxt and nxt.last_page and nxt.last_page.phone == prev.phone else None
+    if last and back and back.get("reload") != "true":
+        back = None  # the fresh page's own trouble to connect, not how the old page ended
     # A page closed on purpose and opened again is `left`, unless the page says it was a reload.
     if back and not (prev.why == "left" and back.get("reload") != "true"):
         cause = back.get("cause", "?")
@@ -336,7 +339,6 @@ def side_of(prev: Session, nxt: Session | None) -> tuple[str, str]:
         return SIDE_OF_CAUSE.get(cause, "unknown"), ", ".join(bits)
     if prev.why == "left":
         return "left", "page closed"
-    last = nxt.last_page if nxt and nxt.last_page and nxt.last_page.phone == prev.phone else None
     bits = [last.text()] if last else []
     hidden_ms = prev.hidden_ms
     if hidden_ms is not None:

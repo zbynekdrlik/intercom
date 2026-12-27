@@ -1231,7 +1231,8 @@ event, every outage explained, three events in a row with none hub/network-side.
   (`AliveRecord`: `t`, `hidden`, `online`, `connected`, `closed`, `phone` = short id of its last
   connected session). A FRESH page sends it with its offers until one connects, for 16 h back
   (`LAST_PAGE_WINDOW_MS`); a page that never connected passes on what it found (`last`), so a double
-  reload loses nothing. The hub logs ONE `webrtc: phone last page` line (`last_phone`, `age_ms`,
+  reload loses nothing and is not itself the cause. A fresh page's own `away` (`reload=false`: its
+  first offers failed) never explains the old page's end. The hub logs ONE `webrtc: phone last page` line (`last_phone`, `age_ms`,
   `hidden_ms` only when hidden, `online`, `connected`, `closed`). Facts, not a cause: the report
   prints them and concludes only `left` (closed while connected, before the hub gave it up: its
   DELETE got lost) and `phone` (the 60 s hidden rule below); a visible or offline page that just

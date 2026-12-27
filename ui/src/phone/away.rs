@@ -48,8 +48,9 @@ impl Phone {
     pub(super) fn note_reload(&self) {
         if let Some(found) = AliveRecord::parse(&js::load(ALIVE_KEY)) {
             let nav_reload = navigation_type().as_deref() == Some("reload");
-            self.away.borrow_mut().found(js::now(), &found, nav_reload);
-            *self.last_page.borrow_mut() = found.last_connected();
+            let old = found.old_page(nav_reload);
+            self.away.borrow_mut().found(js::now(), &old);
+            *self.last_page.borrow_mut() = Some(old);
         }
         self.store_alive();
     }
@@ -67,6 +68,7 @@ impl Phone {
                 connected: self.conn() == Conn::Connected,
                 closed,
                 phone: self.last_short_id(),
+                reload: false,
             },
             last: self.last_page.borrow().clone(),
         };

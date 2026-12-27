@@ -298,14 +298,13 @@ impl Away {
         self.episode = Some(Episode { reload: true, ..e });
     }
 
-    /// The record a fresh page found: opens the episode of a comeback ([`Away::reloaded`]). A page
-    /// that was closed is a comeback only when this load is a reload, hidden or not.
-    pub fn found(&mut self, now: f64, record: &AliveRecord, nav_reload: bool) {
-        let page = &record.page;
-        if page.closed && !nav_reload {
+    /// The old page a fresh one found: opens the episode of a comeback ([`Away::reloaded`]). A page
+    /// that was closed is a comeback only after a reload, hidden or not.
+    pub fn found(&mut self, now: f64, old: &PageLife) {
+        if old.closed && !old.reload {
             return;
         }
-        self.reloaded(now, page.t, page.hidden, nav_reload);
+        self.reloaded(now, old.t, old.hidden, old.reload);
     }
 
     /// The episode's report as of `now` (the open hidden / offline spans counted up to now);
@@ -377,6 +376,9 @@ pub struct PageLife {
     /// The short id of its last connected session; `None` = it never connected.
     #[serde(default)]
     pub phone: Option<String>,
+    /// The load right after it was a reload (noted by the page that found it).
+    #[serde(default)]
+    pub reload: bool,
 }
 
 /// The value stored under [`ALIVE_KEY`].
@@ -399,13 +401,16 @@ impl AliveRecord {
         serde_json::from_str(raw).ok()
     }
 
-    /// The page whose session the hub knew: this one, or the one it found when it never connected
-    /// itself (a second reload must not lose the first page's facts).
-    pub fn last_connected(self) -> Option<PageLife> {
-        if self.page.phone.is_some() {
-            Some(self.page)
-        } else {
-            self.last
+    /// The old page a fresh one answers for: the one that left this record, or the one it found
+    /// itself when it never connected (its own end explains nothing, and a second reload must not
+    /// lose the first page's facts). `nav_reload`: this load is a reload.
+    pub fn old_page(self, nav_reload: bool) -> PageLife {
+        match self.last {
+            Some(last) if self.page.phone.is_none() => last,
+            _ => PageLife {
+                reload: nav_reload,
+                ..self.page
+            },
         }
     }
 }
