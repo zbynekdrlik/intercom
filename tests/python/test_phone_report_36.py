@@ -381,3 +381,13 @@ def test_a_name_cannot_inject_facts():
     assert e.kind == "last_page"
     assert e.fields["display"] == "x closed=true last_phone=aaaaaaaa"
     assert (e.fields["last_phone"], e.fields["closed"]) == ("96bf6dd7", "false")
+
+
+def test_a_fresh_pages_own_trouble_to_connect_does_not_explain_the_old_pages_end():
+    own = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="hub_unreachable" away_ms=5000 failed_offers=2 reload=false')
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE), extra=[own])["Simon"][1]
+    assert (o.side, o.length_s) == ("unknown", 2400.0) and "page last alive 10:09:35" in o.detail
+    # A comeback of the old page itself (a reload within the window) still says so.
+    old = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="hidden" away_ms=2425000 hidden_ms=2425000 reload=true')
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE), extra=[old])["Simon"][1]
+    assert (o.side, o.healed) == ("phone", "page reloaded")
