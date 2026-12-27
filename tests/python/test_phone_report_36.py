@@ -391,3 +391,58 @@ def test_a_fresh_pages_own_trouble_to_connect_does_not_explain_the_old_pages_end
     old = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="hidden" away_ms=2425000 hidden_ms=2425000 reload=true')
     [o] = simon(last_page("181f6512", "96bf6dd7", AGE), extra=[old])["Simon"][1]
     assert (o.side, o.healed) == ("phone", "page reloaded")
+
+
+def test_a_page_closed_without_a_working_connection_is_not_left():
+    # Offline when it closed: the network may have gone first.
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, online="false", closed="true"))["Simon"][1]
+    assert o.side == "unknown" and "offline" in o.detail
+    # Closed 5 s before the hub's end line, inside its 10 s grace: already lost by then.
+    [o] = simon(last_page("181f6512", "96bf6dd7", 2405_000, closed="true"))["Simon"][1]
+    assert o.side == "unknown"
+
+
+def quick_return(alive_before_s, end_s, facts=True):
+    """On from 09:00, a fresh page of the phone at 09:10:00, the old session ends `end_s` later."""
+    at = datetime(2026, 12, 6, 9, 10, end_s).strftime("%H:%M:%S.%f")
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f"{START} phone=181f6512 display=Simon slot=1"),
+        line(at, f'{END} phone=96bf6dd7 display=Simon why="ICE disconnected" grace_ms=10000 age_s=600'),
+    ]
+    if facts:
+        j.insert(2, line("09:10:00.000100", last_page("181f6512", "96bf6dd7", alive_before_s * 1000)))
+    return pr.per_display(pr.sessions_from([pr.parse_line(x) for x in j]), UNTIL)
+
+
+def test_a_page_killed_and_opened_again_before_the_hub_noticed_is_its_return():
+    r = quick_return(alive_before_s=8, end_s=17)
+    assert list(r) == ["Simon"]
+    connected, [o], _ = r["Simon"]
+    # Gone from its last sign of life; the 17 s both sessions overlapped are not counted twice.
+    assert o.length_s == 8.0 and o.side == "unknown"
+    assert round(connected, 3) == 3592.0
+    # A first tab that stayed on well past the second one's start is no return.
+    assert sorted(quick_return(alive_before_s=1, end_s=50)) == ["Simon", "Simon (2)"]
+
+
+def test_a_reload_of_a_page_that_had_already_lost_its_connection_is_not_the_cause():
+    def reload_(connected):
+        back_ = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="reload" away_ms=2425000 reload=true')
+        facts = last_page("181f6512", "96bf6dd7", AGE, connected=connected, closed="true")
+        [o] = simon(facts, extra=[back_])["Simon"][1]
+        assert "page: reload" in o.detail and "page last alive 10:09:35" in o.detail
+        return o.side
+
+    assert reload_("false") == "unknown"
+    assert reload_("true") == "phone"
+
+
+def test_the_time_a_page_was_closed_is_not_the_longest_outage():
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="left" age_s=600'),
+        line("09:50:00.000000", f"{START} phone=181f6512 display=Simon slot=0"),
+        line("09:50:00.000100", last_page("181f6512", "96bf6dd7", 2400_000, closed="true")),
+    ]
+    assert "longest 0.0 s; phone 0, network 0, hub 0, left 1" in pr.report(j, SINCE, UNTIL)
