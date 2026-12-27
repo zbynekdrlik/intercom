@@ -108,12 +108,16 @@ value with it first.
   a refusal is ONE warning naming the grant, and status `audio_thread_sched` shows the real class;
   AND the margin went to 256. The bench's `Wake::Busy` (0..4 ms late on every 40th write)
   is a model tuned to the live range: 186 underruns in 120 s at 128 with 256-frame writes (362 with 128-frame writes, which wake twice as often), 0 at 256 (the 0 rests on its
-  assumed 4 ms tail, so the live 1 h check decides). The `HubLink` std mutex has no priority
-  inheritance, so a SCHED_OTHER holder preempted inside it delays `audio`: at SNV 10.12.2026
+  assumed 4 ms tail, so the live 1 h check decides). The `HubLink` was a std mutex without priority
+  inheritance, so a SCHED_OTHER holder preempted inside it delayed `audio`: at SNV 10.12.2026
   (1.9.47) cam2 had 30 and cam5 9 underruns against cam3's 0, with cam5's `vban-rx` waiting 3x
   longer for a CPU. So `vban-rx` (the lock for every packet) asks SCHED_FIFO 10 too
-  (`enter_realtime_rx`); `monitor` and `dns` (about once a second) stay the residual. Every new
-  thread that takes the `HubLink` often must be real-time as well. Cost: a packet flood now runs at
+  (`enter_realtime_rx`); `monitor` and `dns` stay SCHED_OTHER. Since
+  intercom#137 the `HubLink` and `Mute` locks are `intercom_audio::pi_mutex::PiMutex`: who waits lends
+  the holder their priority (cam5 27.12.2026: `monitor` held it 11.5 ms while the encoder had its CPU).
+  Every lock `audio` or `vban-rx` takes must be one; the holder's own work still counts. No SCHED_FIFO
+  grant is needed to test it: `/proc/self/task/<tid>/stat` field 18 shows a lent normal priority too
+  (`tests/lock_priority_137.rs`). Cost: a packet flood now runs at
   FIFO 10 on CPUs 0-1 (`receive_loop` never blocks while data waits), starving the SCHED_OTHER
   threads down to the RT-throttling share; the hub sends ~187/s. The refusal warning repeats once
   per audio run (every 2 s retry when the card keeps failing). The request/read-back is the

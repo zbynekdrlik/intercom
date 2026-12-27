@@ -11,9 +11,11 @@
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use intercom_audio::pi_mutex::PiMutex;
 
 use crate::hub::{Event, HubLink};
 use crate::mute::Mute;
@@ -50,14 +52,14 @@ impl ReturnSocket {
     /// Discard what queued up while the card opened (it is old audio), then start receiving on a
     /// SCHED_FIFO thread ([`crate::audio_sched::enter_realtime_rx`]): it holds the `HubLink` the
     /// real-time audio thread waits for. `mute` takes the hub's mute command (intercom#80).
-    pub fn start(self, hub: Arc<Mutex<HubLink>>, mute: Arc<Mute>) -> io::Result<ReturnReceiver> {
+    pub fn start(self, hub: Arc<PiMutex<HubLink>>, mute: Arc<Mute>) -> io::Result<ReturnReceiver> {
         self.start_with(hub, mute, crate::audio_sched::enter_realtime_rx)
     }
 
     /// [`ReturnSocket::start`] with `enter` run on the new thread before its first packet.
     pub fn start_with(
         self,
-        hub: Arc<Mutex<HubLink>>,
+        hub: Arc<PiMutex<HubLink>>,
         mute: Arc<Mute>,
         enter: impl FnOnce() -> RxSched + Send + 'static,
     ) -> io::Result<ReturnReceiver> {
@@ -151,7 +153,7 @@ pub fn apply(event: Option<Event>, mute: &Mute) {
     }
 }
 
-fn receive_loop(socket: &UdpSocket, hub: &Mutex<HubLink>, mute: &Mute, stop: &AtomicBool) {
+fn receive_loop(socket: &UdpSocket, hub: &PiMutex<HubLink>, mute: &Mute, stop: &AtomicBool) {
     let mut buffer = [0u8; MAX_DATAGRAM];
     let mut failing = false;
     while !stop.load(Ordering::SeqCst) {
@@ -183,6 +185,7 @@ mod tests {
     use super::*;
     use crate::wire::return_packet;
     use std::net::Ipv4Addr;
+    use std::sync::Mutex;
 
     /// Each test has its own addresses, so a freed port is not taken by another one.
     fn addresses(test: u8) -> (Ipv4Addr, Ipv4Addr) {
@@ -192,8 +195,8 @@ mod tests {
         )
     }
 
-    fn link(hub: Ipv4Addr) -> Arc<Mutex<HubLink>> {
-        Arc::new(Mutex::new(HubLink::literal("cam7", hub)))
+    fn link(hub: Ipv4Addr) -> Arc<PiMutex<HubLink>> {
+        Arc::new(PiMutex::new(HubLink::literal("cam7", hub)))
     }
 
     fn port_of(socket: &ReturnSocket) -> u16 {

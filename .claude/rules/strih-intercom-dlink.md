@@ -21,7 +21,7 @@ Owner ruling (dstack#20, 1.11.2026; dstack#68, 2.11.2026): every app carries its
 no relaying between apps. The embeddable part is dstack's `dlink` crate at its default latency terms (the 15 ms
 reference path each way; owner 4.11.2026: robustness over low latency), normal priority, no pinning, Dante PTP followed in process (UDP 319, the unit's one
 capability) with the dsync service as fallback (a loopback UDP poll, works under the sandbox). strih-snv, and since intercom#32 (18.11.2026, the PP rig upgrade) strih-pp: `strih-pp-intercom` on
-`enp5s0f1.70`, dsg `STREAM master L/R` (96 kHz) as `dsg_dante`, the PP program feed. Since the cut-over
+`enp5s0f1.70`, dsg (Dante name `soundgrid-pp` since 27.12.2026) `STREAM master L/R` (96 kHz) as `dsg_dante`, the PP program feed. Since the cut-over
 (3.11.2026, FOH turned its VBAN `fohabl-strih` off) the Dante device is the FOH program feed.
 
 ## The pieces

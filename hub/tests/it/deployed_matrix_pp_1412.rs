@@ -236,8 +236,8 @@ fn strih_pp_hears_dsg_s_stream_master_over_its_own_dante_device() {
     assert_eq!(
         subs,
         [
-            ("STREAM L", "STREAM master L", "dsg"),
-            ("STREAM R", "STREAM master R", "dsg"),
+            ("STREAM L", "STREAM master L", "soundgrid-pp"),
+            ("STREAM R", "STREAM master R", "soundgrid-pp"),
         ]
     );
     let dante = m.id_of("dsg_dante").expect("the dlink participant");

@@ -14,18 +14,20 @@
 //! first. The thread sleeps in the card's reads between blocks, so it never holds a core.
 //!
 //! **The `HubLink` mutex.** The thread takes it once per block (the mic send and the return
-//! queue's pop). std mutexes have no priority inheritance, so a SCHED_OTHER holder preempted inside
-//! its (µs-short, no I/O, no logging: the locks rule) section delays the audio thread until it runs
-//! again, a scheduler slice of a few ms on a busy CPU. `vban-rx` takes it for every return packet
+//! queue's pop). It is a [`intercom_audio::pi_mutex::PiMutex`] (intercom#137): while this thread
+//! waits, the kernel runs the holder at this thread's priority, above the video encoder. Before, a
+//! SCHED_OTHER holder preempted inside its (µs-short, no I/O, no logging: the locks rule) section
+//! kept this thread waiting until it ran again: 11.5 ms on cam5, 27.12.2026, with `monitor` as the
+//! holder and about 6.5 ms of sound in the card. `vban-rx` takes it for every return packet
 //! (~187/s): at SNV 10.12.2026 cam2 had 30 and cam5 9 underruns against cam3's 0, and cam5's
 //! `vban-rx` waited 3x longer for a CPU than cam3's. So `vban-rx` asks for the same SCHED_FIFO 10
 //! ([`enter_realtime_rx`]): no SCHED_OTHER task can preempt it inside the lock any more (a
 //! higher real-time thread, a threaded IRQ, still can). A packet flood now also runs at FIFO 10:
 //! the loop never blocks while the socket has data, so the SCHED_OTHER threads on CPUs 0-1 get only
 //! what the kernel's RT throttling leaves, and `audio` waits for its CPU until `vban-rx` blocks.
-//! The hub sends ~187 packets a second. Residual: `monitor`
-//! and `dns` take the lock about once a second and stay SCHED_OTHER. The hub's `hub-mix` has the
-//! same residual with its jitter buffers. The live check is `playback_underruns` flat.
+//! The hub sends ~187 packets a second. `monitor` and `dns` take the lock about once a second and stay
+//! SCHED_OTHER: what they do inside it still counts, their waits for a CPU no longer do. The hub's
+//! `hub-mix` still has std mutexes on its jitter buffers. The live check is `playback_underruns` flat.
 
 use std::io;
 
@@ -53,8 +55,8 @@ pub fn apply_realtime_rx(set: impl FnOnce(i32) -> io::Result<()>) -> (SchedClass
     intercom_audio::realtime::apply_realtime(AUDIO_RT_PRIORITY, set, |e| {
         format!(
             "vban-rx: SCHED_FIFO {AUDIO_RT_PRIORITY} refused ({e}) -- the return receiver runs \
-             SCHED_OTHER, so a busy CPU can preempt it while it holds the hub link and the audio \
-             thread waits (an underrun, a gap in the headset); the unit needs \
+             SCHED_OTHER, so a busy CPU can hold up the return audio (a gap in the headset); the \
+             unit needs \
              LimitRTPRIO={AUDIO_RT_PRIORITY}"
         )
     })
