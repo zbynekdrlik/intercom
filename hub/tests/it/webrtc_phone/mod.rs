@@ -266,6 +266,8 @@ pub struct ClientOpts {
     pub gap_uplink_only: bool,
     /// The offer's `away` object (intercom#36: why the page was gone), sent as given.
     pub away: Option<serde_json::Value>,
+    /// The offer's `last_page` object (intercom#36: how the phone's old page ended), sent as given.
+    pub last_page: Option<serde_json::Value>,
     /// Take the picture too: each one that arrives whole, with its time (intercom#103).
     pub picture: Option<Pictures>,
     /// The capacity of the line to this phone, bits a second, 0 = no limit. What does not fit waits
@@ -294,6 +296,7 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
         gap,
         gap_uplink_only,
         away,
+        last_page,
         picture,
         line,
     } = o;
@@ -327,6 +330,9 @@ pub fn run_client_with(o: ClientOpts) -> (String, ClientRun) {
     }
     if let Some(a) = away {
         body["away"] = a;
+    }
+    if let Some(p) = last_page {
+        body["last_page"] = p;
     }
     let url = format!("{base}/api/phone/offer");
     let deadline = Instant::now() + retry_for.unwrap_or_default();

@@ -1,5 +1,6 @@
 //! The away episode's browser side (intercom#36): the network listeners, the connection type, the
-//! page's last sign of life in localStorage (so a reload or an iOS kill is still a comeback). The
+//! page's last sign of life in localStorage (so a reload or an iOS kill is still a comeback, and a
+//! fresh page can say how the old one ended). The
 //! decisions are `crate::phone_away` (host-tested).
 
 use std::rc::Rc;
@@ -9,7 +10,8 @@ use wasm_bindgen::JsCast;
 
 use super::Phone;
 use crate::js;
-use crate::phone_away::{alive_value, parse_alive, ALIVE_KEY};
+use crate::phone_away::{AliveRecord, PageLife, ALIVE_KEY};
+use crate::phone_logic::Conn;
 
 /// `navigator.connection.type` (Android Chromium); `None` where the browser has none (iOS).
 pub(super) fn net_type() -> Option<String> {
@@ -41,20 +43,36 @@ fn navigation_type() -> Option<String> {
 }
 
 impl Phone {
-    /// At boot: a previous page of this phone alive within the reload window opens the episode.
+    /// At boot: a previous page of this phone alive within the reload window opens the episode, and
+    /// how the last connected page ended is kept for this page's offers until it connects.
     pub(super) fn note_reload(&self) {
-        if let Some((alive_at, hidden)) = parse_alive(&js::load(ALIVE_KEY)) {
+        if let Some(found) = AliveRecord::parse(&js::load(ALIVE_KEY)) {
             let nav_reload = navigation_type().as_deref() == Some("reload");
-            self.away
-                .borrow_mut()
-                .reloaded(js::now(), alive_at, hidden, nav_reload);
+            let old = found.old_page(nav_reload);
+            self.away.borrow_mut().found(js::now(), &old);
+            *self.last_page.borrow_mut() = Some(old);
         }
-        self.store_alive(None);
+        self.store_alive();
     }
 
-    /// The page's last sign of life (every freeze tick and at each visibility change).
-    pub(super) fn store_alive(&self, hidden_since: Option<f64>) {
-        js::store(ALIVE_KEY, &alive_value(js::now(), hidden_since));
+    /// The page's last sign of life (every freeze tick, each visibility change, a connect, a close).
+    pub(super) fn store_alive(&self) {
+        let (hidden, closed) = self.hidden_since_and_closed();
+        let record = AliveRecord {
+            page: PageLife {
+                t: js::now(),
+                hidden,
+                online: js::get(&js::navigator(), "onLine")
+                    .as_bool()
+                    .unwrap_or(true),
+                connected: self.conn() == Conn::Connected,
+                closed,
+                phone: self.last_short_id(),
+                reload: false,
+            },
+            last: self.last_page.borrow().clone(),
+        };
+        js::store(ALIVE_KEY, &record.to_json());
     }
 
     /// `offline`, and `navigator.connection`'s `change` where it exists (`online` reconnects in

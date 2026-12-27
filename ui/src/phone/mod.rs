@@ -52,9 +52,9 @@ pub use view::{Act, PhonePage, PhoneRefs, PhoneUi, PhoneView};
 
 use crate::js;
 use crate::net;
-use crate::phone_away::{Away, Trigger};
+use crate::phone_away::{Away, PageLife, Trigger};
 use crate::phone_logic::{
-    countdown_text, display_body, media_check, offer_body_with_away, parse_access,
+    countdown_text, display_body, media_check, offer_body_with_reports, parse_access,
     parse_offer_answer, reconnect_delay_ms, relay_forced, usable_ice_servers, Access, Conn,
     MediaCheck, MediaSeen, ACCESS_POLL_MS, ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS, HUB_SILENT,
     ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS, NAME_FIRST, NO_COOKIES,
@@ -121,6 +121,8 @@ pub struct Phone {
     y: RefCell<system::SystemState>,
     /// Why the page was gone (intercom#36): reported with the reconnect's offer.
     away: RefCell<Away>,
+    /// How the page before this one ended; goes with the offers until one connects.
+    last_page: RefCell<Option<PageLife>>,
 }
 
 impl Phone {
@@ -135,6 +137,7 @@ impl Phone {
             p: RefCell::new(picture::PictureState::default()),
             y: RefCell::new(system::SystemState::default()),
             away: RefCell::new(Away::default()),
+            last_page: RefCell::new(None),
         })
     }
 
@@ -180,6 +183,12 @@ impl Phone {
     /// The live PeerConnection (the media watchdog, the mic and the E2E read it).
     pub fn current_pc(&self) -> Option<RtcPeerConnection> {
         self.s.borrow().session.as_ref().map(|x| x.pc.clone())
+    }
+
+    /// The short id (as in the hub's log) of the last session that connected.
+    fn last_short_id(&self) -> Option<String> {
+        let s = self.s.borrow();
+        s.last_phone_id.as_ref()?.get(..8).map(str::to_owned)
     }
 
     /// The session's generation now.
@@ -361,7 +370,9 @@ impl Phone {
                     t.clear();
                 }
                 self.away.borrow_mut().end(); // back: the episode went with this offer
+                self.last_page.borrow_mut().take(); // so did how the old page ended
                 self.on_connected();
+                self.store_alive();
             }
             RtcPeerConnectionState::Failed | RtcPeerConnectionState::Closed => {
                 self.lose(Trigger::PcFailed);
@@ -407,11 +418,17 @@ impl Phone {
         let replaces = self.s.borrow().last_phone_id.clone();
         let net_type = away::net_type();
         let away = self.away.borrow().report(js::now(), net_type.as_deref());
-        let body = offer_body_with_away(
+        let last_page = self
+            .last_page
+            .borrow()
+            .as_ref()
+            .and_then(|p| p.report(js::now()));
+        let body = offer_body_with_reports(
             &sdp,
             &self.display_name(),
             replaces.as_deref(),
             away.as_ref(),
+            last_page.as_ref(),
         );
         let answer = post_offer(&body).await;
         if my != self.gen() {

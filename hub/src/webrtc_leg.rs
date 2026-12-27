@@ -43,7 +43,7 @@ use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig}
 use tokio::sync::{mpsc, oneshot};
 
 use crate::dante_guard::DanteGuard;
-use crate::phone_away::AwayReport;
+use crate::phone_away::{AwayReport, LastPage};
 use crate::phone_codec::RxDecoder;
 use crate::phone_pacing::{IntervalStats, FRAME_48K};
 use crate::picture_gate::{Change, PictureGate, Verdict};
@@ -457,6 +457,8 @@ enum Command {
         peers: Vec<IpAddr>,
         /// Why the phone was gone, when its page says (intercom#36).
         away: Option<AwayReport>,
+        /// How the page before a fresh page ended (intercom#36).
+        last_page: Option<LastPage>,
         reply: oneshot::Sender<Result<PhoneId, SignalError>>,
     },
     Release {
@@ -557,6 +559,7 @@ impl WebrtcHandle {
         };
         let display = req.display;
         let away = req.away;
+        let last_page = req.last_page;
         let rtc = Box::new(rtc);
         let id = self
             .ask(|reply| Command::Adopt {
@@ -565,6 +568,7 @@ impl WebrtcHandle {
                 display,
                 peers,
                 away,
+                last_page,
                 reply,
             })
             .await?;
@@ -944,6 +948,8 @@ struct Phone {
     /// Why the phone was gone before this session (its page's report, intercom#36): logged
     /// once as `webrtc: phone back` when the session connects, then dropped.
     away: Option<AwayReport>,
+    /// How its old page ended (a fresh page's facts, intercom#36): logged once like `away`.
+    last_page: Option<LastPage>,
     /// Since when its page is hidden, as the page said (intercom#36): on its end line, so a phone
     /// that locked its screen and never came back is explained.
     hidden_since: Option<Instant>,
@@ -1293,9 +1299,10 @@ impl NetTask {
                 display,
                 peers,
                 away,
+                last_page,
                 reply,
             } => {
-                let r = self.adopt(reservation, *rtc, display, peers, away);
+                let r = self.adopt(reservation, *rtc, display, peers, away, last_page);
                 let _ = reply.send(r);
             }
             Command::TurnCredentials(creds) => {
@@ -1454,6 +1461,7 @@ impl NetTask {
         name: String,
         peers: Vec<IpAddr>,
         away: Option<AwayReport>,
+        last_page: Option<LastPage>,
     ) -> Result<PhoneId, SignalError> {
         let Some(i) = self.reservations.iter().position(|p| p.r == r) else {
             // The reservation expired while the answer was built.
@@ -1516,6 +1524,7 @@ impl NetTask {
             via_relay: None,
             last_relay_rx: None,
             away,
+            last_page,
             hidden_since: None,
             page_seq: 0,
             video: None,
@@ -2026,6 +2035,22 @@ fn log_phone_back(phone: &Phone, reconnect_of: Option<String>, a: &AwayReport) {
     );
 }
 
+/// How a fresh page's old page ended (intercom#36): facts for the per-event report, which ties the
+/// new session to `last_phone`. The page counted the age at its offer; the connecting adds to it.
+fn log_last_page(phone: &Phone, p: &LastPage) {
+    tracing::info!(
+        phone = %phone.id.short(),
+        display = %phone.display,
+        last_phone = p.phone.as_str(),
+        age_ms = p.age_ms + phone.created.elapsed().as_millis() as u64,
+        hidden_ms = p.hidden_ms,
+        online = p.online,
+        connected = p.connected,
+        closed = p.closed,
+        "webrtc: phone last page"
+    );
+}
+
 fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
     match ev {
         Event::IceConnectionStateChange(s) => {
@@ -2065,6 +2090,9 @@ fn handle_event(phone: &mut Phone, ev: Event, slots: &RoomSlots) {
             );
             if let Some(a) = phone.away.take() {
                 log_phone_back(phone, reconnect_of, &a);
+            }
+            if let Some(p) = phone.last_page.take() {
+                log_last_page(phone, &p);
             }
         }
         Event::MediaAdded(m) if m.kind == MediaKind::Video && phone.video.is_none() => {

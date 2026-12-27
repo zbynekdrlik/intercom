@@ -256,3 +256,239 @@ def test_a_page_long_in_the_background_or_ended_by_the_hub_stays_unknown():
         assert f"no page report, page hidden {hidden_ms / 1000:.1f} s before its end; hub: {why}" in text
         assert "phone 0, network 0, hub 0, left 0, unknown 1" in text
         assert "every outage explained" not in text
+
+
+LAST = "webrtc: phone last page"
+
+
+def last_page(phone, last_phone, age_ms, display="Simon", online="true", connected="true", closed="false", hidden_ms=None):
+    hidden = "" if hidden_ms is None else f" hidden_ms={hidden_ms}"
+    return (
+        f'{LAST} phone={phone} display={display} last_phone="{last_phone}" age_ms={age_ms}{hidden} '
+        f"online={online} connected={connected} closed={closed}"
+    )
+
+
+def simon(facts=None, why="ICE disconnected", back_display="Simon", started="", extra=()):
+    """Simon's outage of 27.12.2026: on from 09:00, lost at 09:10:00 (ICE quiet since 09:09:50),
+    back 40 minutes later with a fresh page."""
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="{why}" grace_ms=10000 age_s=600'),
+        line("09:50:00.000000", f"{START} phone=181f6512 display={back_display} slot=0{started}"),
+        *extra,
+    ]
+    if facts:
+        j.append(line("09:50:00.000100", facts))
+    events = [e for e in (pr.parse_line(x) for x in j) if e]
+    return pr.per_display(pr.sessions_from(events), UNTIL)
+
+
+AGE = 2425_000  # last alive 09:09:35, 15 s before the hub saw the connection quiet
+
+
+def test_a_return_after_more_than_30_minutes_is_tied_and_shows_the_old_pages_facts():
+    r = simon(last_page("181f6512", "96bf6dd7", AGE))
+    assert list(r) == ["Simon"]
+    [o] = r["Simon"][1]
+    # A visible page that simply stopped proves no cause: the facts are shown, no side is invented.
+    assert (o.side, o.length_s, o.healed) == ("unknown", 2400.0, "new session (reload / new join)")
+    assert o.detail == "page last alive 10:09:35, visible, online, connected; hub: ICE disconnected"
+
+
+def test_the_tie_is_the_session_id_so_a_new_name_does_not_break_it():
+    r = simon(last_page("181f6512", "96bf6dd7", AGE, display="Peter"), back_display="Peter")
+    assert list(r) == ["Peter"] and len(r["Peter"][1]) == 1
+
+
+def test_without_the_id_a_late_return_stays_a_phone_of_its_own():
+    for facts in (None, last_page("181f6512", "00000000", AGE)):
+        r = simon(facts)
+        assert sorted(r) == ["Simon", "Simon (2)"]
+        assert r["Simon"][1][0].healed == "did not come back"
+
+
+def test_a_page_closed_while_connected_is_left_even_when_its_goodbye_got_lost():
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, closed="true"))["Simon"][1]
+    assert o.side == "left"
+    assert "closed" in o.detail
+
+
+def test_a_page_closed_after_its_connection_was_gone_is_not_left():
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, closed="true", connected="false"))["Simon"][1]
+    assert o.side == "unknown" and "not connected" in o.detail and "closed" in o.detail
+    # Closed five minutes after the hub had given it up.
+    [o] = simon(last_page("181f6512", "96bf6dd7", 2100_000, closed="true"))["Simon"][1]
+    assert o.side == "unknown"
+
+
+def test_a_page_the_hub_saw_leave_stays_left():
+    [o] = simon(last_page("181f6512", "96bf6dd7", 2400_000, closed="true"), why="left")["Simon"][1]
+    assert (o.side, o.detail) == ("left", "page closed; hub: left")
+
+
+def test_a_page_hidden_just_before_the_loss_is_phone_side_and_one_long_hidden_is_not():
+    # Hidden 20 s when last alive at 09:09:35 = hidden since 09:09:15, 35 s before the loss.
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, hidden_ms=20_000))["Simon"][1]
+    assert o.side == "phone"
+    assert "last alive 10:09:35, hidden since 10:09:15" in o.detail
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, hidden_ms=300_000))["Simon"][1]
+    assert o.side == "unknown"
+    # An error of the hub is never the phone's.
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, hidden_ms=20_000), why="rtc error")["Simon"][1]
+    assert o.side == "unknown"
+
+
+def test_an_offline_page_shows_it_and_a_hub_restart_stays_the_hubs():
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, online="false"))["Simon"][1]
+    assert o.side == "unknown" and "visible, offline" in o.detail
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", LISTEN),
+        line("09:50:00.000000", f"{START} phone=181f6512 display=Simon slot=0"),
+        line("09:50:00.000100", last_page("181f6512", "96bf6dd7", AGE)),
+    ]
+    events = [pr.parse_line(x) for x in j]
+    [o] = pr.per_display(pr.sessions_from(events), UNTIL)["Simon"][1]
+    assert o.side == "hub"
+
+
+def test_facts_about_another_session_are_not_used_for_this_outage():
+    # Back after 5 minutes: tied by name, but the facts name a session this journal does not have.
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="ICE disconnected" grace_ms=10000 age_s=600'),
+        line("09:15:00.000000", f"{START} phone=181f6512 display=Simon slot=0"),
+        line("09:15:00.000100", last_page("181f6512", "00000000", 320_000, closed="true")),
+    ]
+    events = [pr.parse_line(x) for x in j]
+    [o] = pr.per_display(pr.sessions_from(events), UNTIL)["Simon"][1]
+    assert (o.side, o.detail) == ("unknown", "no page report; hub: ICE disconnected")
+
+
+def test_a_second_tab_of_a_phone_that_is_still_on_is_not_its_return():
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:50:00.000000", f"{START} phone=181f6512 display=Simon slot=1"),
+        line("09:50:00.000100", last_page("181f6512", "96bf6dd7", 400)),
+    ]
+    events = [pr.parse_line(x) for x in j]
+    assert sorted(pr.per_display(pr.sessions_from(events), UNTIL)) == ["Simon", "Simon (2)"]
+
+
+def test_a_name_cannot_inject_facts():
+    e = pr.parse_line(line("09:50:00.000000", last_page("181f6512", "96bf6dd7", 5, display="x closed=true last_phone=aaaaaaaa")))
+    assert e.kind == "last_page"
+    assert e.fields["display"] == "x closed=true last_phone=aaaaaaaa"
+    assert (e.fields["last_phone"], e.fields["closed"]) == ("96bf6dd7", "false")
+
+
+def test_a_fresh_pages_own_trouble_to_connect_does_not_explain_the_old_pages_end():
+    own = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="hub_unreachable" away_ms=5000 failed_offers=2 reload=false')
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE), extra=[own])["Simon"][1]
+    assert (o.side, o.length_s) == ("unknown", 2400.0) and "page last alive 10:09:35" in o.detail
+    # A comeback of the old page itself (a reload within the window) still says so.
+    old = line("09:50:00.000050", f'{BACK} phone=181f6512 display=Simon cause="hidden" away_ms=2425000 hidden_ms=2425000 reload=true')
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE), extra=[old])["Simon"][1]
+    assert (o.side, o.healed) == ("phone", "page reloaded")
+
+
+def test_a_page_closed_without_a_working_connection_is_not_left():
+    # Offline when it closed: the network may have gone first.
+    [o] = simon(last_page("181f6512", "96bf6dd7", AGE, online="false", closed="true"))["Simon"][1]
+    assert o.side == "unknown" and "offline" in o.detail
+    # Closed 5 s before the hub's end line, inside its 10 s grace: already lost by then.
+    [o] = simon(last_page("181f6512", "96bf6dd7", 2405_000, closed="true"))["Simon"][1]
+    assert o.side == "unknown"
+
+
+def quick_return(alive_before_s, end_s, facts=True):
+    """On from 09:00, a fresh page of the phone at 09:10:00, the old session ends `end_s` later."""
+    at = datetime(2026, 12, 6, 9, 10, end_s).strftime("%H:%M:%S.%f")
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f"{START} phone=181f6512 display=Simon slot=1"),
+        line(at, f'{END} phone=96bf6dd7 display=Simon why="ICE disconnected" grace_ms=10000 age_s=600'),
+    ]
+    if facts:
+        j.insert(2, line("09:10:00.000100", last_page("181f6512", "96bf6dd7", alive_before_s * 1000)))
+    return pr.per_display(pr.sessions_from([pr.parse_line(x) for x in j]), UNTIL)
+
+
+def test_a_page_killed_and_opened_again_before_the_hub_noticed_is_its_return():
+    r = quick_return(alive_before_s=8, end_s=17)
+    assert list(r) == ["Simon"]
+    connected, [o], _ = r["Simon"]
+    # Gone from its last sign of life; the 17 s both sessions overlapped are not counted twice.
+    assert round(o.length_s, 3) == 8.0 and o.side == "unknown"
+    assert round(connected, 3) == 3592.0
+    # A first tab that stayed on well past the second one's start is no return.
+    assert sorted(quick_return(alive_before_s=1, end_s=50)) == ["Simon", "Simon (2)"]
+
+
+def back_after(back_at, facts, away, why="ICE disconnected", started=""):
+    """Simon's session of 09:00-09:10, then a session at `back_at` whose page said `facts` / `away`."""
+    grace = " grace_ms=10000" if why == "ICE disconnected" else ""
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="{why}"{grace} age_s=600'),
+        line(f"{back_at}.000000", f"{START} phone=181f6512 display=Simon slot=0{started}"),
+    ]
+    if facts:
+        j.append(line(f"{back_at}.000100", facts))
+    if away:
+        j.append(line(f"{back_at}.000200", f"{BACK} phone=181f6512 display=Simon {away}"))
+    r = pr.per_display(pr.sessions_from([pr.parse_line(x) for x in j]), UNTIL)
+    assert list(r) == ["Simon"]
+    [o] = r["Simon"][1]
+    return o
+
+
+def test_a_reload_is_the_cause_only_of_a_page_that_worked_and_came_back_at_once():
+    def reload_(age_ms=45_000, back_at="09:10:20", **facts):
+        o = back_after(
+            back_at,
+            last_page("181f6512", "96bf6dd7", age_ms, closed="true", **facts),
+            f'cause="reload" away_ms={age_ms} reload=true',
+        )
+        assert "page: reload" in o.detail and "page last alive" in o.detail
+        return o.side
+
+    assert reload_() == "phone"
+    assert reload_(connected="false") == "unknown"
+    assert reload_(online="false") == "unknown"
+    assert reload_(age_ms=25_000) == "unknown"  # 5 s after the hub had lost it
+    assert reload_(age_ms=325_000, back_at="09:15:00") == "unknown"  # no reload takes 5 minutes
+
+
+def test_a_page_hidden_only_after_the_loss_is_not_phone_side():
+    def hidden(hidden_ms, why="ICE disconnected"):
+        facts = last_page("181f6512", "96bf6dd7", 470_000, connected="false", hidden_ms=hidden_ms)
+        return back_after("09:20:00", facts, f'cause="hidden" away_ms={470_000 + hidden_ms} reload=true', why=why).side
+
+    # The page gave its broken session up at 09:10:00 and was locked at 09:12:00 / 09:09:40.
+    assert hidden(10_000, why="left") == "unknown"
+    assert hidden(150_000, why="left") == "phone"
+    assert hidden(10_000) == "unknown"  # hidden since 09:12:00, lost at 09:09:50
+    assert hidden(150_000) == "phone"  # hidden since 09:09:40
+
+
+def test_a_session_the_page_gave_up_itself_is_not_a_closed_page():
+    # The page frees a broken session with the same DELETE it sends when it closes.
+    same = back_after(
+        "09:10:30", None, 'reconnect_of="96bf6dd7" cause="link_lost" away_ms=34000 reload=false',
+        why="left", started=' reconnect_of="96bf6dd7"',
+    )
+    assert (same.side, same.length_s) == ("network", 34.0)
+    gave_up = back_after("09:50:00", last_page("181f6512", "96bf6dd7", 2100_000, connected="false"), None, why="left")
+    assert gave_up.side == "unknown" and "not connected" in gave_up.detail
+
+
+def test_the_time_a_page_was_closed_is_not_the_longest_outage():
+    j = [
+        line("09:00:00.000000", f"{START} phone=96bf6dd7 display=Simon slot=0"),
+        line("09:10:00.000000", f'{END} phone=96bf6dd7 display=Simon why="left" age_s=600'),
+        line("09:50:00.000000", f"{START} phone=181f6512 display=Simon slot=0"),
+        line("09:50:00.000100", last_page("181f6512", "96bf6dd7", 2400_000, closed="true")),
+    ]
+    assert "longest 0.0 s; phone 0, network 0, hub 0, left 1" in pr.report(j, SINCE, UNTIL)

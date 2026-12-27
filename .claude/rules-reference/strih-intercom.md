@@ -1204,16 +1204,18 @@ event, every outage explained, three events in a row with none hub/network-side.
 - **What it reads** (`webrtc_leg.rs`, keyed by `phone` = short id and `display`): `phone session
   started` (+ `reconnect_of` = the id whose claim the offer spent, since 1.9.48), `ICE disconnected,
   keeping the session for the grace` / `ICE recovered` (`after_ms`: an outage healed within the
-  grace), `phone session ended` (`why`, `grace_ms`, `page_hidden_ms` since 1.9.75), `phone renamed` (`new`), `phone back` (below), `phone leg
+  grace), `phone session ended` (`why`, `grace_ms`, `page_hidden_ms` since 1.9.75), `phone renamed` (`new`), `phone back` and `phone last page` (below), `phone leg
   listening` (= a hub start: every open session ends at the OLD hub's last journal line, its last
   sign of life, side `hub`). The display is logged UNQUOTED (`display=Jozef 7 why=...`) and anyone
   may name a phone: the parser cuts it at the LAST occurrence of the key the hub logs after it
-  (`slot` / `why` / `grace_ms` / `after_ms` / `cause`), so a name like `x why=left` injects
+  (`slot` / `why` / `grace_ms` / `after_ms` / `cause` / `last_phone`), so a name like `x why=left` injects
   nothing.
 - **Rows are PHONES, not names** (review round 1: two phones on the default `Kameraman`, or a
-  rename, mixed outages up). Sessions chain by `reconnect_of`; a fresh join (no claim: a reload,
-  a restarted hub) continues the same-named session that ended last within 30 min and that
-  nothing continues yet. Two phones of one name on at once are two rows (`Kameraman (2)`). An
+  rename, mixed outages up). Sessions chain by `reconnect_of`, a fresh page's by
+  `last_phone` (at any age, under any name; an old session that ends later than 35 s after its page's last sign
+  of life, `QUICK_RETURN_S`, was still on: a second tab. One that ends sooner after the new start is a
+  page killed and reopened before the hub noticed); any other fresh join (an older page, a restarted hub) continues the same-named session that
+  ended last within 30 min and that nothing continues yet. Two phones of one name on at once are two rows (`Kameraman (2)`). An
   outage starts when the PAGE was gone (`away_ms` back from its reconnect), which can be before
   the hub ended the session: that stretch is taken out of the connected time.
 - **The page's report (`away`).** The page keeps an away episode (`ui/src/phone_away.rs`, pure,
@@ -1226,28 +1228,48 @@ event, every outage explained, three events in a row with none hub/network-side.
   dropped, never a refused offer) and logs ONE `webrtc: phone back` line when that session
   connects (`cause`, `away_ms`, `hidden_ms`, `frozen_ms`, `offline_ms`, `net_changes`,
   `failed_offers`, `reload`, `trigger`, `net_type`, `reconnect_of`).
+- **How the old page ended (`last_page`, 2.0.9).** `interkom.alive` holds the page's last sign of life
+  (`AliveRecord`: `t`, `hidden`, `online`, `connected`, `closed`, `phone` = short id of its last
+  connected session). A FRESH page sends it with its offers until one connects, for 16 h back
+  (`LAST_PAGE_WINDOW_MS`); a page that never connected passes on what it found (`last`), so a double
+  reload loses nothing and is not itself the cause. A fresh page's own `away` (`reload=false`: its
+  first offers failed) never explains the old page's end. The hub logs ONE `webrtc: phone last page` line (`last_phone`, `age_ms`,
+  `hidden_ms` only when hidden, `online`, `connected`, `closed`). Facts, not a cause: the report
+  prints them and concludes only `left` (closed while connected AND online, before the hub's
+  grace began: only its DELETE got lost) and `phone` (the 60 s hidden rule below); a visible page that
+  just stopped and an offline one stay `unknown`, and so do a reload or a hidden phase that began
+  after the loss, and a "reload" that took over 60 s (`RELOAD_S`). It is an object of its own because `away` needs a `cause`, which an old
+  hub would log as a finding.
+- **`pagehide` comes BEFORE the browser's own `visibilitychange` to hidden** when a page closes, so
+  after it the page notes nothing more; else every close looked like a hidden phase and a reopen
+  within 30 min like a hidden comeback.
 - **Causes -> sides:** `hidden` (screen locked / app in background), `frozen` (a gap in the page's
   own 1 s ticks; ignored on a hidden page), `reload` (a page loaded within 30 min of the previous
   page's last sign of life, `interkom.alive` in localStorage, AND either that page was hidden (iOS
   killed it in the background: `hidden` with `reload=true`) or this load's navigation type is
-  `reload`; a page closed on purpose and opened again reports nothing, `left`) -> phone; a loss
+  `reload`; a page closed on purpose and opened again has no `away`, `left`) -> phone; a loss
   while the page is STILL hidden (it reconnected hidden) is `hidden` again; `network` (offline,
   or a connection TYPE change within 15 s before the loss; `navigator.connection` `change` also
   fires on rtt / downlink, ignored),
   `link_lost` (visible, network unchanged, the hub answered: the media path broke) -> network;
   `hub_unreachable` (an offer the hub did not take while visible) -> hub. The start of the episode
-  wins (hidden / frozen), then network, then hub, then reload, else link_lost. No report: `hidden`
-  -> phone when the hub's end line says `ICE disconnected` with the page hidden at most 60 s before
-  the grace began (`HIDDEN_LOSS_S`), else `unknown`; a page closed (`why="left"`) = `left`, not an outage at the end.
+  wins (hidden / frozen), then network, then hub, then reload, else link_lost. No `away`: `hidden`
+  -> phone when the hub's end line says `ICE disconnected` with the page hidden (`page_hidden_ms`, or
+  the old page's own `last_page`) at most 60 s before the grace began (`HIDDEN_LOSS_S`), else
+  `unknown` (or `left`, above); a page closed (`why="left"`) = `left`, not an outage at the end. The hub logs `left` for EVERY
+  DELETE, and a page also sends one when it gives up a broken session: the same page's reconnect
+  (`reconnect_of`) then counts by its own cause, a fresh page's facts must say closed and connected.
 - **Limits.** The web has no "screen locked" signal apart from Page Visibility, so locked and
   background are one class. `navigator.connection` exists only on Android Chromium (iOS: no
-  `net_type`). A reload cannot be told from a close-and-reopen within 30 min.
+  `net_type`). A reload cannot be told from a close-and-reopen within 30 min. A page that gives up its session (a
+  DELETE, `left`) and never comes back looks like a closed one: no outage is shown.
 - **Gotcha (tests):** a pytest loading a script with `@dataclass` through `importlib` must put the
   module into `sys.modules` before `exec_module` (dataclasses look their module up by name;
   `AttributeError: 'NoneType' object has no attribute '__dict__'` otherwise).
 - **E2E** (`webrtc.spec.js`, the hub's `hub.log`): a page hidden past its session reports
   `hidden` with its hidden time and `reconnect_of`; an offline page `network`; the killed-hub test
-  `hub_unreachable` (a restarted hub knows no claim: no `reconnect_of`).
+  `hub_unreachable` (a restarted hub knows no claim: no `reconnect_of`);
+  a page gone 65 min, reloaded before it could connect, and one closed on purpose (`last_page`).
 
 ## M3 live findings on strih-snv / dev1 (19.9.2026) — read before the phone test or the M4 cut-over
 

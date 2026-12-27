@@ -11,7 +11,9 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use intercom_hub::phone_away::{parse_away, AwayReport, MAX_AWAY_MS, MAX_COUNT};
+use intercom_hub::phone_away::{
+    parse_away, parse_last_page, AwayReport, LastPage, MAX_AWAY_MS, MAX_COUNT,
+};
 use intercom_hub::webrtc_signal::parse_offer_body;
 use serde_json::json;
 
@@ -110,6 +112,46 @@ fn the_offer_body_takes_the_report_and_a_bad_one_never_refuses_the_offer() {
         parse_offer_body(body.to_string().as_bytes()).unwrap().away,
         None
     );
+}
+
+#[test]
+fn the_old_pages_facts_are_bounded_and_a_bad_object_is_dropped_whole() {
+    let good = json!({ "phone": "96bf6dd7", "age_ms": 3_900_000.4, "hidden_ms": 1e300,
+        "online": true, "connected": false, "closed": true });
+    assert_eq!(
+        parse_last_page(Some(&good)),
+        Some(LastPage {
+            phone: "96bf6dd7".into(),
+            age_ms: 3_900_000,
+            hidden_ms: Some(MAX_AWAY_MS),
+            online: true,
+            connected: false,
+            closed: true,
+        })
+    );
+    let with = |k: &str, v: serde_json::Value| {
+        let mut o = good.clone();
+        o[k] = v;
+        parse_last_page(Some(&o))
+    };
+    assert_eq!(with("hidden_ms", json!(null)).unwrap().hidden_ms, None);
+    assert_eq!(with("age_ms", json!(-5)).unwrap().age_ms, 0);
+    for id in ["96bf6dd", "96bf6dd70", "96BF6DD7", "x\nINFO ab", ""] {
+        assert_eq!(with("phone", json!(id)), None, "{id:?}");
+    }
+    assert_eq!(with("online", json!("yes")), None);
+    assert_eq!(with("age_ms", json!(null)), None);
+    assert_eq!(parse_last_page(None), None);
+
+    // Never a refused offer, and an older page sends none.
+    for last in [json!(7), json!({ "phone": 1 }), json!(null)] {
+        let body = json!({ "sdp": "v=0\r\n", "display": "Cam 1", "last_page": last });
+        let req = parse_offer_body(body.to_string().as_bytes()).unwrap();
+        assert_eq!(req.last_page, None);
+    }
+    let body = json!({ "sdp": "v=0\r\n", "display": "Cam 1", "last_page": good });
+    let req = parse_offer_body(body.to_string().as_bytes()).unwrap();
+    assert_eq!(req.last_page.unwrap().phone, "96bf6dd7");
 }
 
 // ---- the journal lines on the real network task -------------------------------------------------
@@ -281,4 +323,74 @@ async fn a_hidden_page_that_never_returns_is_named_on_its_end_line() {
             "{shown:?}"
         );
     }
+}
+
+// A fresh page (the phone came back after an hour) says how its old page ended; the hub logs the
+// facts once, after the session connected, and a malformed object never costs the connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fresh_page_logs_how_its_old_page_ended() {
+    hub_log();
+    let hub = start_hub(4).await;
+    let come = |display: &'static str, last_page: serde_json::Value| {
+        let opts = ClientOpts {
+            base: hub.base.clone(),
+            display: display.to_string(),
+            last_page: Some(last_page),
+            run_for: Duration::from_secs(1),
+            stop: Arc::new(AtomicBool::new(false)),
+            id_out: Arc::new(Mutex::new(None)),
+            ..Default::default()
+        };
+        async move {
+            tokio::task::spawn_blocking(move || run_client_with(opts))
+                .await
+                .unwrap()
+        }
+    };
+    let (id, run) = come(
+        "Old 36",
+        json!({ "phone": "96bf6dd7", "age_ms": 3_900_000, "online": true, "connected": true, "closed": false }),
+    )
+    .await;
+    assert!(run.connected);
+    let lines = log_lines("Old 36", "webrtc: phone last page");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    for want in [
+        format!("phone={} ", &id[..8]),
+        "last_phone=\"96bf6dd7\"".to_string(),
+        "online=true".to_string(),
+        "connected=true".to_string(),
+        "closed=false".to_string(),
+    ] {
+        assert!(lines[0].contains(&want), "{want} missing in {}", lines[0]);
+    }
+    assert!(!lines[0].contains("hidden_ms"), "visible: {}", lines[0]);
+    // The page's age at its offer plus the time until it connected.
+    let age: u64 = lines[0]
+        .split("age_ms=")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap();
+    assert!((3_900_000..3_915_000).contains(&age), "{age}");
+    // Facts, no conclusion: nothing claims a cause.
+    assert!(log_lines("Old 36", "webrtc: phone back").is_empty());
+
+    let (_, run) = come(
+        "Hid 36",
+        json!({ "phone": "96bf6dd7", "age_ms": 9000, "hidden_ms": 20_000, "online": false, "connected": false, "closed": true }),
+    )
+    .await;
+    assert!(run.connected);
+    let hid = log_lines("Hid 36", "webrtc: phone last page");
+    // The order and shape `scripts/phone_report.py` reads.
+    assert!(
+        hid.len() == 1
+            && hid[0].ends_with(" hidden_ms=20000 online=false connected=false closed=true"),
+        "{hid:?}"
+    );
+
+    let (_, run) = come("Bad 36", json!({ "phone": "x why=left", "age_ms": 5 })).await;
+    assert!(run.connected);
+    assert!(log_lines("Bad 36", "webrtc: phone last page").is_empty());
 }

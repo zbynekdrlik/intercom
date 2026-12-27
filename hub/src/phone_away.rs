@@ -11,6 +11,9 @@
 //! connection type come from fixed lists (anything else = `other`), every duration is clamped to
 //! [`MAX_AWAY_MS`], every count to [`MAX_COUNT`]. A malformed report is dropped, never a refused
 //! offer: a reconnect must never fail on its diagnostics.
+//!
+//! A FRESH page (a reload, the app opened again) also says how the page before it ended, in the
+//! additive `last_page` object: plain facts without a cause, logged as `webrtc: phone last page`.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -90,6 +93,32 @@ struct RawAway {
     net_type: Option<String>,
 }
 
+/// How the phone's old page ended (`ui/src/phone_away.rs` `LastPageReport`), bounded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LastPage {
+    /// The short id of the session that page had.
+    pub phone: String,
+    /// How long ago its last sign of life was.
+    pub age_ms: u64,
+    /// How long it had been hidden then; `None` = it was visible.
+    pub hidden_ms: Option<u64>,
+    pub online: bool,
+    pub connected: bool,
+    /// The browser took it down in order (closed, left, reloaded).
+    pub closed: bool,
+}
+
+#[derive(Deserialize)]
+struct RawLastPage {
+    phone: String,
+    age_ms: f64,
+    #[serde(default)]
+    hidden_ms: Option<f64>,
+    online: bool,
+    connected: bool,
+    closed: bool,
+}
+
 /// One of `list`, else `other`.
 fn pick(list: &[&'static str], value: &str) -> &'static str {
     list.iter()
@@ -120,5 +149,24 @@ pub fn parse_away(v: Option<&Value>) -> Option<AwayReport> {
         reload: raw.reload.unwrap_or(false),
         trigger: raw.trigger.as_deref().map(|t| pick(&TRIGGERS, t)),
         net_type: raw.net_type.as_deref().map(|t| pick(&NET_TYPES, t)),
+    })
+}
+
+/// The offer's `last_page` object, bounded; `None` when absent, not a report, or without a short
+/// session id (8 lower-case hex digits: nothing else may reach the log line).
+pub fn parse_last_page(v: Option<&Value>) -> Option<LastPage> {
+    let raw: RawLastPage = serde_json::from_value(v?.clone()).ok()?;
+    let short_id = raw.phone.len() == 8
+        && raw
+            .phone
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    short_id.then(|| LastPage {
+        age_ms: bounded(Some(raw.age_ms), MAX_AWAY_MS),
+        hidden_ms: raw.hidden_ms.map(|h| bounded(Some(h), MAX_AWAY_MS)),
+        online: raw.online,
+        connected: raw.connected,
+        closed: raw.closed,
+        phone: raw.phone,
     })
 }
