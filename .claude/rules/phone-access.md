@@ -36,9 +36,9 @@ paths:
     answer, and a "no" is a 200. Left: the phone itself cannot reach a hub that its own hub reaches.
   - Chrome asks the user before a public page reaches a private address: a phone on SNV's Wi-Fi that
     opens PP's page, when the router gives SNV's name a local address.
-  - Only an approval given at that hub is passed on, never one that came by a voucher, and none while
-    its learning days run. A phone they put on the list counts at the other venue once they are over,
-    so the cutter looks the list through before that.
+  - Only a cutter's yes given at that hub is passed on: never an approval that came by a voucher, and
+    not one of the learning days (`learned` in `phones.json`; lists from before 2.1.0 lack the mark, so
+    SNV's crew of 27.12.2026 counts everywhere).
   - A turned-away phone brings its voucher too: the hub does not let it in and remembers its approval
     at the other hub, so a cleared cookie does not help it. A key that was never seen together with
     that approval (the home-screen app beside Safari) cannot be linked.

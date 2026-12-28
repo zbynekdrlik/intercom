@@ -668,7 +668,13 @@ fn the_shipped_configs_ask_the_cutter_and_name_each_other() {
     // After the services of 30.12.2026 and 3.1.2027.
     let pp = shipped(include_str!("../../../intercom.strih-pp.toml"));
     assert_eq!(pp.learn_until_s(), Ok(Some(1_799_020_800)));
-    assert_eq!(pp.other_hubs, ["https://interkom.newlevel.media"]);
+    assert_eq!(
+        pp.other_hubs,
+        [
+            "https://interkom.newlevel.media",
+            "https://interkom-snv.newlevel.media"
+        ]
+    );
     let e = Matrix::from_toml(&format!("{MATRIX}\n[phone_access]\n")).unwrap_err();
     assert!(e.to_string().contains("[phone_access] needs"), "{e}");
 }

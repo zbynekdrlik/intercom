@@ -71,21 +71,20 @@ pub struct Admitted {
 
 impl Inner {
     /// The phone `hash` when another hub may take its approval from here: valid now and given
-    /// here. An approval that came from another hub is not passed on, or a phone taken off there
+    /// here by the cutter, not by the learning days (they take everybody who has the link). An approval that came from another hub is not passed on, or a phone taken off there
     /// would come back through this one.
     fn vouchable(&self, hash: &str, now: i64) -> Option<&Phone> {
         self.stored
             .phones
             .iter()
-            .find(|p| p.key_sha256 == hash && p.valid(now) && p.via.is_none())
+            .find(|p| p.key_sha256 == hash && p.valid(now) && p.via.is_none() && !p.learned)
     }
 }
 
 impl PhoneAccess {
     /// A voucher for another venue's hub, for a phone whose approval here is valid now; it takes
     /// the place of the phone's last one. None in the learning days: they let every phone in, and
-    /// that must not open the other venue at the same moment. Whoever is still on the list when they
-    /// end counts like any other.
+    /// that must not open the other venue. A phone they put on the list counts here only.
     pub fn issue_voucher(&self, key: &DeviceKey, now: i64) -> Option<Voucher> {
         let hash = key.hash();
         let mut g = self.lock(now);

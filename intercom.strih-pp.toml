@@ -66,8 +66,9 @@ turn = "cloudflare"
 # the list.
 [phone_access]
 learn_until = "2027-01-04"
-# A phone approved at the other venue is let in here, and one approved here is let in there.
-other_hubs = ["https://interkom.newlevel.media"]
+# A phone approved at the other venue is let in here, and one the cutter approved here is let in there
+# (one of the days above is not). SNV's hub has two names, each with its own cookies.
+other_hubs = ["https://interkom.newlevel.media", "https://interkom-snv.newlevel.media"]
 
 [video]
 socket = "/run/intercom-picture/picture.sock"

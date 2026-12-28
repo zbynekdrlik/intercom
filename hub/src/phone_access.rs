@@ -229,6 +229,10 @@ pub struct Phone {
     /// approved here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     via: Option<String>,
+    /// Put on the list by the learning days, no cutter was asked: it counts at this venue only.
+    /// Absent in a list from before 2.1.0, whose phones count everywhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    learned: bool,
 }
 
 impl Phone {
@@ -341,6 +345,7 @@ impl Inner {
             approved_s: now,
             last_login_s: now,
             via,
+            learned: false,
         });
     }
 
@@ -641,6 +646,9 @@ impl PhoneAccess {
         tracing::info!(phone = %id_of(&hash), name, client, "phone access: a phone learned");
         *g.learned.entry(client.to_string()).or_default() += 1;
         g.approve(hash.clone(), name.to_string(), None, now);
+        if let Some(p) = g.stored.phones.last_mut() {
+            p.learned = true;
+        }
         let end = g.note_session(&hash, session, live);
         let save = Some(g.save());
         Ok(Joined { save, end })

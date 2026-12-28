@@ -104,7 +104,7 @@ fn the_open_vouchers_are_bounded() {
 }
 
 #[test]
-fn the_learning_days_give_no_vouchers() {
+fn a_phone_of_the_learning_days_counts_at_this_venue_only() {
     let dir = tempfile::tempdir().unwrap();
     let until = T0 + 1000;
     let a = PhoneAccess::load(dir.path().join("phones.json"), Some(until));
@@ -114,7 +114,19 @@ fn the_learning_days_give_no_vouchers() {
     a.write(learned.unwrap().save.unwrap());
     // Everybody is let in now; that must not open the other venue.
     assert!(a.issue_voucher(&k, until - 1).is_none());
-    assert!(a.issue_voucher(&k, until).is_some());
+    assert!(a.issue_voucher(&k, until).is_none());
+    assert!(a.may_join(Some(&k), "c", until), "here it stays approved");
+
+    // Also after a restart; a list from before 2.1.0 has no such mark and counts everywhere.
+    let file = dir.path().join("phones.json");
+    let again = PhoneAccess::load(file.clone(), Some(until));
+    assert!(again.issue_voucher(&k, until).is_none());
+    let mut old: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    let phone = old["phones"][0].as_object_mut().unwrap();
+    assert_eq!(phone.remove("learned"), Some(json!(true)));
+    std::fs::write(&file, old.to_string()).unwrap();
+    let old = PhoneAccess::load(file, Some(until));
+    assert!(old.issue_voucher(&k, until).is_some());
 }
 
 // ---- the hub the phone came to -------------------------------------------------------------------
