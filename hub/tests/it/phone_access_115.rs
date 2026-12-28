@@ -387,6 +387,7 @@ fn learn_until_is_a_real_date() {
     let at = |d: &str| {
         PhoneAccessConfig {
             learn_until: Some(d.into()),
+            ..Default::default()
         }
         .learn_until_s()
     };
@@ -656,15 +657,18 @@ async fn a_phone_taken_off_while_it_joins_is_disconnected() {
 }
 
 #[test]
-fn the_shipped_config_asks_the_cutter_in_snv() {
-    let m = Matrix::from_toml(include_str!("../../../intercom.strih-snv.toml")).unwrap();
-    let cfg = m.phone_access.expect("strih-snv asks the cutter");
-    assert_eq!(cfg.learn_until_s(), Ok(Some(1_798_416_000)));
-    let m = Matrix::from_toml(include_str!("../../../intercom.strih-pp.toml")).unwrap();
-    assert!(
-        m.phone_access.is_none(),
-        "strih-pp gets its own date with its install"
-    );
+fn the_shipped_configs_ask_the_cutter_and_name_each_other() {
+    let shipped = |toml: &str| {
+        let m = Matrix::from_toml(toml).unwrap();
+        m.phone_access.expect("the cutter is asked")
+    };
+    let snv = shipped(include_str!("../../../intercom.strih-snv.toml"));
+    assert_eq!(snv.learn_until_s(), Ok(Some(1_798_416_000)));
+    assert_eq!(snv.other_hubs, ["https://interkom-pp.newlevel.media"]);
+    // After the services of 30.12.2026 and 3.1.2027.
+    let pp = shipped(include_str!("../../../intercom.strih-pp.toml"));
+    assert_eq!(pp.learn_until_s(), Ok(Some(1_799_020_800)));
+    assert_eq!(pp.other_hubs, ["https://interkom.newlevel.media"]);
     let e = Matrix::from_toml(&format!("{MATRIX}\n[phone_access]\n")).unwrap_err();
     assert!(e.to_string().contains("[phone_access] needs"), "{e}");
 }

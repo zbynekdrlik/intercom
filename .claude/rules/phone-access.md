@@ -1,6 +1,7 @@
 ---
 paths:
   - "hub/src/phone_access*.rs"
+  - "hub/src/phone_voucher_http.rs"
   - "ui/src/access.rs"
   - "tray/src/linux_question.rs"
   - "tests/e2e/access.spec.js"
@@ -12,8 +13,7 @@ paths:
   after 7 days without a visit. An installed iPhone web app and Safari have separate cookies, so one
   phone can be two entries.
 - `[phone_access] learn_until` (UTC day): before it every phone whose WebRTC connection came up is put on the list (20 per address); a
-  phone the cutter took off or refused is not. No table = every phone joins (strih-pp until it gets
-  its own date).
+  phone the cutter took off or refused is not. No table = every phone joins.
 - The box's clock can be wrong at start: judge an age, never delete for it. `now_s` never reads before the hub's build, and the learning days end for good only after the clock said so for an hour.
 - The list is `phones.json` beside `levels_file`. Deleting it makes the whole crew ask again.
 - `[phone_access]` needs a `[[level]]`: the cutter's routes are on the loopback listener.
@@ -22,4 +22,19 @@ paths:
 - Check the window under `xvfb-run` + openbox with an xterm as the focused window: `/api/phone/access`
   asked twice with one made-up cookie (`interkom_device=` + 64 hex) makes a question.
 - The picture, `/api/state` and `/api/ice` stay open to everybody, as before; the approval is for the sound.
-- One approval for both venues is not built: the cookie belongs to one host name (open line on #115).
+- **One approval at every venue** (`hub/src/phone_voucher_http.rs`, `[phone_access] other_hubs`): the
+  cookie belongs to one host name, so the page fetches a voucher from the other hub with that hub's
+  cookie and its own hub has it confirmed there. It works while both hub names are one site
+  (`*.newlevel.media`, https): only then is the `SameSite=Lax` cookie sent, in Safari too.
+  - The voucher answer never sets a cookie: Safari cuts one from another address to 7 days.
+  - An iPhone web app on the home screen has cookies of its own, one jar per app: the PP app does not
+    have the SNV app's key, so there the cutter is asked as before. The same phone in Safari works.
+  - A browser writes every failed request into the console, so the own hub looks first which hubs
+    answer, and a "no" is a 200. Left: the phone itself cannot reach a hub that its own hub reaches.
+  - Chrome asks the user before a public page reaches a private address: a phone on SNV's Wi-Fi that
+    opens PP's page, when the router gives SNV's name a local address.
+  - Only an approval given at that hub is passed on, never one that came by a voucher, and none in the
+    learning days (a stranger let in there would get into the other venue too).
+  - Another name of the same hub (`interkom-snv.newlevel.media`) has cookies of its own: a phone
+    approved under it is found only when the other hub's `other_hubs` lists that name too.
+  - E2E: two names under `venue.localhost` (`a.localhost` and `b.localhost` are two sites).

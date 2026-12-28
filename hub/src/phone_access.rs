@@ -10,6 +10,11 @@
 //! [`PhoneAccess::remove`] / [`PhoneAccess::view`] (the cutter: the tray's window and the level
 //! page). Every call takes the time, so the tests need no clock.
 //!
+//! One approval counts at every venue: a listed phone gets a voucher from its hub
+//! ([`PhoneAccess::issue_voucher`]), the other venue's hub has it confirmed there
+//! ([`PhoneAccess::redeem_voucher`]) and lists the phone itself ([`PhoneAccess::admit`]). The
+//! requests are in [`crate::phone_voucher_http`].
+//!
 //! The clock can be wrong (a box that starts before NTP): nothing is deleted for its age, an age is
 //! only judged, and a stored login never moves back. The list is `phones.json` beside
 //! `levels_file`. A change happens in memory under a short lock and returns a [`Save`]; writing
@@ -24,7 +29,7 @@ use sha2::{Digest, Sha256};
 
 use crate::levels::write_atomic;
 use crate::ui_usage::{civil_from_days, days_from_civil};
-use crate::webrtc_signal::{PhoneId, DEFAULT_DISPLAY};
+use crate::webrtc_signal::{clean_display, PhoneId, DEFAULT_DISPLAY};
 
 /// The cookie holding a browser's key.
 pub const COOKIE: &str = "interkom_device";
@@ -60,6 +65,10 @@ pub const LEARNED_AFTER_S: i64 = 3600;
 /// The sessions remembered per phone (tabs, a reconnect beside the old one); the oldest over it
 /// is ended.
 const MAX_SESSIONS: usize = 8;
+/// How long a voucher for another venue's hub can be redeemed.
+pub const VOUCHER_S: i64 = 60;
+/// Vouchers open at once, one per phone.
+pub const MAX_VOUCHERS: usize = 50;
 /// A login of a listed phone is written to the disk at most this often.
 const LOGIN_WRITE_S: i64 = 3600;
 
@@ -71,9 +80,39 @@ pub struct PhoneAccessConfig {
     /// the crew is on the list before the hub starts to ask. Absent = the hub asks at once.
     #[serde(default)]
     pub learn_until: Option<String>,
+    /// The other venues' hubs, as the origin their phones open (`https://<host>`): a phone approved
+    /// there is let in here, and one approved here gets a voucher for them.
+    #[serde(default)]
+    pub other_hubs: Vec<String>,
 }
 
 impl PhoneAccessConfig {
+    /// `Err` unless every one of `other_hubs` is an origin as a browser writes it, on https (plain
+    /// http only on this machine: the tests' hubs).
+    pub fn check_other_hubs(&self) -> Result<(), String> {
+        for (i, text) in self.other_hubs.iter().enumerate() {
+            let url = reqwest::Url::parse(text)
+                .ok()
+                .filter(|u| u.origin().ascii_serialization() == *text);
+            let encrypted = |u: &reqwest::Url| {
+                let host = u.host_str().unwrap_or_default();
+                let here = host == "127.0.0.1" || host.ends_with(".localhost");
+                u.scheme() == "https" || (u.scheme() == "http" && here)
+            };
+            if !url.is_some_and(|u| encrypted(&u)) {
+                return Err(format!(
+                    "[phone_access] other_hubs: {text:?} is not an origin https://<host>"
+                ));
+            }
+            if self.other_hubs[..i].contains(text) {
+                return Err(format!(
+                    "[phone_access] other_hubs: {text:?} is there twice"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `learn_until` in unix seconds; `Err` for anything but a real date.
     pub fn learn_until_s(&self) -> Result<Option<i64>, String> {
         let Some(text) = &self.learn_until else {
@@ -100,6 +139,46 @@ impl PhoneAccessConfig {
     }
 }
 
+/// 32 random bytes in hex, from the kernel's random source.
+fn random_hex() -> std::io::Result<String> {
+    Ok(format!("{}{}", PhoneId::random()?, PhoneId::random()?))
+}
+
+fn is_hex(text: &str, len: usize) -> bool {
+    let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+    text.len() == len && text.bytes().all(hex)
+}
+
+/// A one-time word for another venue's hub that this phone is approved here.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Voucher(String);
+
+/// Never the voucher itself in a log.
+impl std::fmt::Debug for Voucher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Voucher(..)")
+    }
+}
+
+impl Voucher {
+    pub fn parse(text: &str) -> Option<Self> {
+        is_hex(text, 64).then(|| Voucher(text.to_string()))
+    }
+
+    /// The text to hand over.
+    pub fn code(&self) -> &str {
+        &self.0
+    }
+}
+
+/// What the hub that issued a voucher says about its phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Vouched {
+    /// The phone's id on that hub's list ([`id_of`]).
+    pub id: String,
+    pub name: String,
+}
+
 /// A browser's key.
 #[derive(Clone, PartialEq, Eq)]
 pub struct DeviceKey(String);
@@ -114,20 +193,14 @@ impl std::fmt::Debug for DeviceKey {
 impl DeviceKey {
     /// A new key from the kernel's random source.
     pub fn random() -> std::io::Result<Self> {
-        Ok(DeviceKey(format!(
-            "{}{}",
-            PhoneId::random()?,
-            PhoneId::random()?
-        )))
+        random_hex().map(DeviceKey)
     }
 
     /// The key in a `Cookie` header, when it has a well-formed one.
     pub fn from_cookies(header: Option<&str>) -> Option<Self> {
         header?.split(';').find_map(|pair| {
             let (name, value) = pair.trim().split_once('=')?;
-            let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
-            (name == COOKIE && value.len() == 64 && value.bytes().all(hex))
-                .then(|| DeviceKey(value.to_string()))
+            (name == COOKIE && is_hex(value, 64)).then(|| DeviceKey(value.to_string()))
         })
     }
 
@@ -187,6 +260,10 @@ pub struct Phone {
     /// Unix seconds.
     pub approved_s: i64,
     pub last_login_s: i64,
+    /// `<origin> <id>` of the phone on the list of the hub whose approval let it in; `None` =
+    /// approved here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    via: Option<String>,
 }
 
 impl Phone {
@@ -211,7 +288,8 @@ impl Phone {
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 struct Stored {
     phones: Vec<Phone>,
-    /// Key hashes the cutter took off or refused: never approved by the learning days again.
+    /// Key hashes the cutter took off or refused, and the `via` of the ones taken off: never
+    /// approved by the learning days or by another hub's approval again.
     #[serde(default)]
     removed: Vec<String>,
     /// The `learn_until` that is over: a clock set back does not open it again.
@@ -225,6 +303,13 @@ struct Question {
     name: String,
     client: String,
     asked_s: i64,
+}
+
+#[derive(Debug)]
+struct OpenVoucher {
+    voucher: Voucher,
+    hash: String,
+    issued_s: i64,
 }
 
 #[derive(Debug)]
@@ -245,6 +330,7 @@ struct Inner {
     /// Phones that ask while there is no room.
     queued: Vec<Question>,
     refused: Vec<Refusal>,
+    vouchers: Vec<OpenVoucher>,
     /// Since when the clock says that the learning days are over.
     over_since: Option<i64>,
     /// When the internet's questions were opened.
@@ -264,6 +350,8 @@ impl Inner {
         self.queued
             .retain(|q| (-CLOCK_SLACK_S..=10).contains(&(now - q.asked_s)));
         self.remote_asked.retain(|t| fresh(*t));
+        self.vouchers
+            .retain(|v| (-CLOCK_SLACK_S..VOUCHER_S).contains(&(now - v.issued_s)));
         self.refused
             .retain(|r| (1..=REFUSED_S + CLOCK_SLACK_S).contains(&(r.until_s - now)));
     }
@@ -275,7 +363,23 @@ impl Inner {
             .any(|p| p.key_sha256 == hash && p.valid(now))
     }
 
-    fn approve(&mut self, hash: String, name: String, now: i64) {
+    /// Whether the cutter took this phone off or refused it.
+    fn turned_away(&self, hash: &str) -> bool {
+        self.stored.removed.iter().any(|h| h == hash)
+            || self.refused.iter().any(|r| r.question.hash == hash)
+    }
+
+    /// The phone `hash` when another hub may take its approval from here: valid now and given
+    /// here. An approval that came from another hub is not passed on, or a phone taken off there
+    /// would come back through this one.
+    fn vouchable(&self, hash: &str, now: i64) -> Option<&Phone> {
+        self.stored
+            .phones
+            .iter()
+            .find(|p| p.key_sha256 == hash && p.valid(now) && p.via.is_none())
+    }
+
+    fn approve(&mut self, hash: String, name: String, via: Option<String>, now: i64) {
         self.stored.removed.retain(|h| *h != hash);
         self.stored.phones.retain(|p| p.key_sha256 != hash);
         while self.stored.phones.len() >= MAX_PHONES {
@@ -289,6 +393,7 @@ impl Inner {
             name,
             approved_s: now,
             last_login_s: now,
+            via,
         });
     }
 
@@ -409,12 +514,17 @@ impl PhoneAccess {
         g
     }
 
-    /// The learning days, for a phone the cutter did not turn away and while there is room: a
-    /// phone that could not be listed is a question for the cutter like any other.
-    fn learning(&self, inner: &Inner, hash: &str, client: &str, now: i64) -> bool {
+    /// Whether the learning days run.
+    fn learning_days(&self, inner: &Inner, now: i64) -> bool {
         let over = inner.stored.learned_until_s;
         self.learn_until_s
             .is_some_and(|until| now < until && over.is_none_or(|o| o < until))
+    }
+
+    /// The learning days, for a phone the cutter did not turn away and while there is room: a
+    /// phone that could not be listed is a question for the cutter like any other.
+    fn learning(&self, inner: &Inner, hash: &str, client: &str, now: i64) -> bool {
+        self.learning_days(inner, now)
             && !inner.stored.removed.iter().any(|h| h == hash)
             && inner.learned.get(client).copied().unwrap_or_default() < MAX_LEARNED_PER_CLIENT
             && inner.stored.phones.len() < MAX_PHONES
@@ -583,7 +693,7 @@ impl PhoneAccess {
         }
         tracing::info!(phone = %id_of(&hash), name, client, "phone access: a phone learned");
         *g.learned.entry(client.to_string()).or_default() += 1;
-        g.approve(hash.clone(), name.to_string(), now);
+        g.approve(hash.clone(), name.to_string(), None, now);
         let end = g.note_session(&hash, session, live);
         let save = Some(g.save());
         Ok(Joined { save, end })
@@ -616,7 +726,7 @@ impl PhoneAccess {
         };
         tracing::info!(phone = id, name = %q.name, yes, "phone access: the cutter answered");
         if yes {
-            g.approve(q.hash, q.name, now);
+            g.approve(q.hash, q.name, None, now);
         } else {
             g.keep_out(q.hash.clone());
             g.refused.push(Refusal {
@@ -639,7 +749,103 @@ impl PhoneAccess {
         tracing::info!(phone = id, name = %p.name, "phone access: the cutter took a phone off");
         let sessions = g.sessions.remove(&p.key_sha256).unwrap_or_default();
         g.keep_out(p.key_sha256);
+        if let Some(via) = p.via {
+            g.keep_out(via);
+        }
         Some((sessions, g.save()))
+    }
+
+    /// A voucher for another venue's hub, for a phone whose approval here is valid now; it takes
+    /// the place of the phone's last one. None in the learning days: they let every phone in, and
+    /// that must not open the other venue too.
+    pub fn issue_voucher(&self, key: &DeviceKey, now: i64) -> Option<Voucher> {
+        let hash = key.hash();
+        let mut g = self.lock(now);
+        if self.learning_days(&g, now) {
+            return None;
+        }
+        let name = g.vouchable(&hash, now)?.name.clone();
+        g.vouchers.retain(|v| v.hash != hash);
+        if g.vouchers.len() >= MAX_VOUCHERS {
+            tracing::warn!("phone access: too many open vouchers, none given");
+            return None;
+        }
+        let voucher = match random_hex() {
+            Ok(code) => Voucher(code),
+            Err(e) => {
+                tracing::error!(error = %e, "phone access: no random voucher");
+                return None;
+            }
+        };
+        tracing::info!(phone = %id_of(&hash), %name, "phone access: a voucher for the other hub");
+        g.vouchers.push(OpenVoucher {
+            voucher: voucher.clone(),
+            hash,
+            issued_s: now,
+        });
+        Some(voucher)
+    }
+
+    /// The phone of a voucher, once; `None` = unknown, used, too old, or its approval ended
+    /// meanwhile.
+    pub fn redeem_voucher(&self, voucher: &Voucher, now: i64) -> Option<Vouched> {
+        let mut g = self.lock(now);
+        let i = g.vouchers.iter().position(|v| v.voucher == *voucher)?;
+        let hash = g.vouchers.remove(i).hash;
+        let name = g.vouchable(&hash, now)?.name.clone();
+        Some(Vouched {
+            id: id_of(&hash),
+            name,
+        })
+    }
+
+    /// Whether another hub's approval could let this phone in: it is not let in anyway, and the
+    /// cutter here did not turn it away.
+    pub fn may_bring(&self, key: Option<&DeviceKey>, client: &str, now: i64) -> bool {
+        let hash = key.map(DeviceKey::hash).unwrap_or_default();
+        let g = self.lock(now);
+        !g.approved(&hash, now) && !self.learning(&g, &hash, client, now) && !g.turned_away(&hash)
+    }
+
+    /// The hub at `origin` confirmed this phone's voucher: it goes on the list. One approval there
+    /// is one phone here, so an earlier one that came by the same goes off. `None` = the cutter
+    /// here turned the phone away, or the list is full.
+    pub fn admit(
+        &self,
+        key: &DeviceKey,
+        origin: &str,
+        vouched: &Vouched,
+        now: i64,
+    ) -> Option<Admitted> {
+        let hash = key.hash();
+        let via = format!("{origin} {}", vouched.id);
+        let mut g = self.lock(now);
+        if g.approved(&hash, now) {
+            return Some(Admitted::default());
+        }
+        if !is_hex(&vouched.id, id_of(&hash).len()) || g.turned_away(&hash) || g.turned_away(&via) {
+            return None;
+        }
+        let earlier = |p: &Phone| p.via.as_ref() == Some(&via);
+        let old = g.stored.phones.iter().position(earlier);
+        if old.is_none() && g.stored.phones.len() >= MAX_PHONES {
+            return None;
+        }
+        let end = old
+            .map(|i| g.stored.phones.remove(i).key_sha256)
+            .filter(|h| *h != hash)
+            .and_then(|h| g.sessions.remove(&h))
+            .unwrap_or_default();
+        g.waiting.retain(|q| q.hash != hash);
+        g.queued.retain(|q| q.hash != hash);
+        let name = clean_display(&vouched.name);
+        tracing::info!(phone = %id_of(&hash), %name, origin,
+            "phone access: a phone let in by its approval at the other hub");
+        g.approve(hash, name, Some(via), now);
+        Some(Admitted {
+            save: Some(g.save()),
+            end,
+        })
     }
 
     /// What the cutter sees.
@@ -678,6 +884,15 @@ pub struct Joined {
     pub save: Option<Save>,
     /// An old session of the same phone to end.
     pub end: Option<PhoneId>,
+}
+
+/// What is left to do after another hub's approval let a phone in.
+#[derive(Debug, Default)]
+pub struct Admitted {
+    /// The change to write, when there is one.
+    pub save: Option<Save>,
+    /// The sessions of the phone it took the place of, to end.
+    pub end: Vec<PhoneId>,
 }
 
 /// [`PhoneAccess::login`] of a phone that may stay.

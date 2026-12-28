@@ -33,6 +33,8 @@ pub const RESUME_CHECK_MS: f64 = 5000.0;
 pub const RESUME_PROBE_MS: u64 = 1200;
 /// issue 1453: the hub's TURN servers bound (longer than the hub's own 5 s mint bound).
 pub const ICE_FETCH_TIMEOUT_MS: u64 = 6000;
+/// Bound of the request to another venue's hub (intercom#115): the cutter is asked right after.
+pub const OTHER_HUB_TIMEOUT_MS: u64 = 3000;
 /// intercom#42: the offer goes once ICE gathering completed, or after this long.
 pub const ICE_GATHER_MAX_MS: u64 = 3000;
 /// The meters' left edge.
@@ -133,6 +135,37 @@ pub fn parse_access(body: &str) -> Option<Access> {
         "new" => Some(Access::New),
         _ => None,
     }
+}
+
+/// `POST /api/phone/access`'s body; `vouchers` = the page can still bring another hub's voucher.
+pub fn access_body(name: &str, vouchers: bool) -> String {
+    serde_json::json!({ "display": name, "vouchers": vouchers }).to_string()
+}
+
+/// The other venues' hubs an [`Access::New`] answer names: one may know this phone.
+pub fn other_hubs(body: &str) -> Vec<String> {
+    let answer: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let hubs = answer["other_hubs"].as_array().cloned().unwrap_or_default();
+    hubs.iter()
+        .filter_map(|h| h.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The voucher in another hub's answer; `None` = it does not know this phone.
+pub fn parse_voucher(body: &str) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    answer["voucher"].as_str().map(str::to_owned)
+}
+
+/// `POST /api/phone/voucher/bring`'s body.
+pub fn bring_body(hub: &str, voucher: &str) -> String {
+    serde_json::json!({ "hub": hub, "voucher": voucher }).to_string()
+}
+
+/// The phone's name in the own hub's answer to a voucher it took; `None` = ask the cutter.
+pub fn parse_brought(body: &str) -> Option<String> {
+    let answer: serde_json::Value = serde_json::from_str(body).ok()?;
+    (answer["state"] == "approved").then(|| answer["name"].as_str().unwrap_or_default().to_owned())
 }
 
 /// The mic toggle's state (`data-state`).

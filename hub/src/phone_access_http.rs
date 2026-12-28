@@ -3,7 +3,9 @@
 //! Phone listener: `POST /api/phone/access {display}` -> `{"state": "approved" | "waiting" |
 //! "denied" | "name" | "new"}` and the browser's key cookie. A request without the cookie only gets
 //! one (`new`, the cutter is not asked), so a client that keeps no cookies never fills his screen. A
-//! hub without `[phone_access]` answers `approved`.
+//! hub without `[phone_access]` answers `approved`. A page that can bring another venue's voucher
+//! says so (`vouchers: true`); a phone it could help gets `new` with `other_hubs`, the origins to
+//! ask, and the cutter is not asked until the page comes without it ([`crate::phone_voucher_http`]).
 //!
 //! Loopback control listener (its Host / Origin guard included): `GET /api/access` ->
 //! [`crate::phone_access::AccessView`], `GET /api/access/waiting` -> its `waiting`, `POST /api/access/{id} {"approve": <bool>}` and
@@ -26,8 +28,9 @@ use serde::Deserialize;
 use crate::phone_access::{
     now_s, Access, AccessView, DeviceKey, Joined, Login, PhoneAccess, Save, TakenOff,
 };
+use crate::phone_voucher_http::OtherHubs;
 use crate::webrtc_leg::WebrtcHandle;
-use crate::webrtc_signal::{clean_display, parse_raw_display, PhoneId};
+use crate::webrtc_signal::{clean_display, parse_access_body, AccessBody, PhoneId};
 
 /// The request's key and whether the page is on https (cloudflared, or the box's nginx).
 pub fn key_and_secure(headers: &HeaderMap) -> (Option<DeviceKey>, bool) {
@@ -116,7 +119,7 @@ pub async fn joined(
 }
 
 /// End `session`; a phone without an approval must not stay connected.
-async fn end(leg: &WebrtcHandle, session: PhoneId) {
+pub(crate) async fn end(leg: &WebrtcHandle, session: PhoneId) {
     if let Err(e) = leg.close(session).await {
         tracing::warn!(error = %e, "phone access: a session was not ended");
     }
@@ -134,27 +137,34 @@ async fn settle(access: PhoneAccess, leg: WebrtcHandle, done: Joined) {
 /// The page's question, already checked for its content type; `client` as the offer route's.
 pub async fn ask(
     access: Option<PhoneAccess>,
+    others: Option<OtherHubs>,
     headers: &HeaderMap,
     client: String,
     body: &Bytes,
 ) -> Response {
-    let raw = match parse_raw_display(body) {
-        Ok(d) => d,
+    let AccessBody { display, vouchers } = match parse_access_body(body) {
+        Ok(b) => b,
         Err(e) => return crate::webrtc_http::refused(e),
     };
-    let say = |state: Access| {
-        (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(serde_json::json!({ "state": state })),
-        )
-            .into_response()
+    let answer = |body: serde_json::Value| {
+        ([(header::CACHE_CONTROL, "no-store")], Json(body)).into_response()
     };
+    let say = |state: Access| answer(serde_json::json!({ "state": state }));
     let Some(access) = access else {
         return say(Access::Approved);
     };
     let (key, secure) = key_and_secure(headers);
+    let elsewhere = match others {
+        Some(others) if vouchers && access.may_bring(key.as_ref(), &client, now_s()) => {
+            others.answering(headers.get(header::ORIGIN), &client).await
+        }
+        _ => Vec::new(),
+    };
+    let go_elsewhere =
+        || answer(serde_json::json!({ "state": Access::New, "other_hubs": elsewhere }));
     let Some(key) = key else {
         return match DeviceKey::random() {
+            Ok(k) if !elsewhere.is_empty() => with_key(go_elsewhere(), &k, secure),
             Ok(k) => {
                 let state = if access.may_join(None, &client, now_s()) {
                     Access::Approved
@@ -169,10 +179,13 @@ pub async fn ask(
             }
         };
     };
-    let name = if raw.trim().is_empty() {
+    if !elsewhere.is_empty() {
+        return with_key(go_elsewhere(), &key, secure);
+    }
+    let name = if display.trim().is_empty() {
         String::new()
     } else {
-        clean_display(&raw)
+        clean_display(&display)
     };
     let state = access.ask(&key, &name, &client, now_s());
     with_key(say(state), &key, secure)

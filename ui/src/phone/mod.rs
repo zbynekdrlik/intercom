@@ -54,11 +54,11 @@ use crate::js;
 use crate::net;
 use crate::phone_away::{Away, PageLife, Trigger};
 use crate::phone_logic::{
-    countdown_text, display_body, media_check, offer_body_with_reports, parse_access,
-    parse_offer_answer, reconnect_delay_ms, relay_forced, usable_ice_servers, Access, Conn,
-    MediaCheck, MediaSeen, ACCESS_POLL_MS, ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS, HUB_SILENT,
-    ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS, ICE_GRACE_MS, NAME_FIRST, NO_COOKIES,
-    NO_COOKIES_AFTER, REFUSED_HINT,
+    access_body, bring_body, countdown_text, media_check, offer_body_with_reports, other_hubs,
+    parse_access, parse_brought, parse_offer_answer, parse_voucher, reconnect_delay_ms,
+    relay_forced, usable_ice_servers, Access, Conn, MediaCheck, MediaSeen, ACCESS_POLL_MS,
+    ANSWER_TIMEOUT_MS, CONNECT_TIMEOUT_MS, HUB_SILENT, ICE_FETCH_TIMEOUT_MS, ICE_GATHER_MAX_MS,
+    ICE_GRACE_MS, NAME_FIRST, NO_COOKIES, NO_COOKIES_AFTER, OTHER_HUB_TIMEOUT_MS, REFUSED_HINT,
 };
 use crate::phone_logic::{decoded_pictures, inbound_audio_packets, StatEntry};
 
@@ -238,26 +238,47 @@ impl Phone {
         let me = self.clone();
         spawn_local(async move {
             // The cutter's approval beside it (intercom#115), so a phone on his list loses no time.
-            let (ice, access) = futures::future::join(fetch_ice_servers(), ask_access()).await;
+            let (ice, access) = futures::future::join(fetch_ice_servers(), ask_access(true)).await;
             if my != me.gen() {
                 return;
             }
             match access {
                 // No answer: the offer meets the same hub and says what is wrong.
-                None | Some(Access::Approved) => me.start_native(my, ice).await,
-                Some(other) => me.wait_for_the_cutter(my, other).await,
+                None | Some((Access::Approved, _)) => me.start_native(my, ice).await,
+                Some((other, hubs)) => me.wait_to_join(my, other, &hubs).await,
             }
         });
     }
 
-    /// Show what the phone waits for and ask until the cutter answered: after his yes the session
-    /// starts by itself, after his no the page stops asking until it is opened again.
-    async fn wait_for_the_cutter(self: &Rc<Self>, my: u32, first: Access) {
+    /// The hub does not let this phone in yet: an approval at another venue's hub in `hubs` counts,
+    /// else the cutter is asked.
+    async fn wait_to_join(self: &Rc<Self>, my: u32, first: Access, hubs: &[String]) {
         let watchdog = self.s.borrow_mut().watchdog_timer.take();
         if let Some(t) = watchdog {
             t.clear();
         }
         let mut answer = Some(first);
+        if !hubs.is_empty() {
+            let name = bring_voucher(hubs).await;
+            if my != self.gen() {
+                return;
+            }
+            if let Some(name) = name {
+                self.adopt_name(&name);
+                return self.start_session();
+            }
+            answer = ask_access(false).await.map(|(state, _)| state);
+            if my != self.gen() {
+                return;
+            }
+        }
+        self.wait_for_the_cutter(my, answer).await;
+    }
+
+    /// Show what the phone waits for and ask until the cutter answered: after his yes the session
+    /// starts by itself, after his no the page stops asking until it is opened again.
+    async fn wait_for_the_cutter(self: &Rc<Self>, my: u32, first: Option<Access>) {
+        let mut answer = first;
         let mut without_key = 0;
         loop {
             without_key = if answer == Some(Access::New) {
@@ -287,7 +308,7 @@ impl Phone {
             if my != self.gen() {
                 return;
             }
-            answer = ask_access().await;
+            answer = ask_access(false).await.map(|(state, _)| state);
             if my != self.gen() {
                 return;
             }
@@ -731,33 +752,59 @@ async fn fetch_ice_servers() -> Option<JsValue> {
     js_sys::JSON::parse(&json).ok()
 }
 
-/// Whether the hub lets this phone join, bounded by ICE_FETCH_TIMEOUT_MS; `None` = no answer.
-async fn ask_access() -> Option<Access> {
+/// `POST` bounded by `timeout_ms`; the body of a 2xx.
+async fn post_within(timeout_ms: u64, url: &str, extra: &[(&str, JsValue)]) -> Option<String> {
     let ctl = AbortController::new().ok();
     let timer = ctl.as_ref().and_then(|c| {
         let c = c.clone();
-        set_timeout_with_handle(
-            move || c.abort(),
-            Duration::from_millis(ICE_FETCH_TIMEOUT_MS),
-        )
-        .ok()
+        set_timeout_with_handle(move || c.abort(), Duration::from_millis(timeout_ms)).ok()
     });
-    let body = display_body(&js::load(crate::phone_logic::NAME_KEY));
-    let answer = net::fetch_plain(
-        "/api/phone/access",
-        &[
-            ("method", JsValue::from_str("POST")),
-            ("cache", JsValue::from_str("no-store")),
-            ("headers", net::json_headers()),
-            ("body", JsValue::from_str(&body)),
-        ],
-        ctl.as_ref(),
-    )
-    .await;
+    let mut init = vec![
+        ("method", JsValue::from_str("POST")),
+        ("cache", JsValue::from_str("no-store")),
+    ];
+    init.extend_from_slice(extra);
+    let answer = net::fetch_plain(url, &init, ctl.as_ref()).await;
     if let Some(t) = timer {
         t.clear();
     }
-    parse_access(&answer.ok().filter(|a| a.ok)?.text)
+    Some(answer.ok().filter(|a| a.ok)?.text)
+}
+
+/// [`post_within`] of a JSON body to the own hub.
+async fn post_json(url: &str, body: &str) -> Option<String> {
+    let extra = [
+        ("headers", net::json_headers()),
+        ("body", JsValue::from_str(body)),
+    ];
+    post_within(ICE_FETCH_TIMEOUT_MS, url, &extra).await
+}
+
+/// Whether the hub lets this phone join, and the other venues' hubs that may know it (only when
+/// asked with `vouchers`, and then the cutter is not asked yet); `None` = no answer.
+async fn ask_access(vouchers: bool) -> Option<(Access, Vec<String>)> {
+    let body = access_body(&js::load(crate::phone_logic::NAME_KEY), vouchers);
+    let answer = post_json("/api/phone/access", &body).await?;
+    Some((parse_access(&answer)?, other_hubs(&answer)))
+}
+
+/// Get in by an approval at one of the other `hubs`: a voucher from there, handed to the own hub.
+/// The phone's name when it worked. The request to the other hub is a simple one (no header, no
+/// body), so the browser sends no preflight.
+async fn bring_voucher(hubs: &[String]) -> Option<String> {
+    for hub in hubs {
+        let url = format!("{hub}/api/phone/voucher");
+        let with_its_cookie = [("credentials", JsValue::from_str("include"))];
+        let answer = post_within(OTHER_HUB_TIMEOUT_MS, &url, &with_its_cookie).await;
+        let Some(voucher) = answer.as_deref().and_then(parse_voucher) else {
+            continue;
+        };
+        let answer = post_json("/api/phone/voucher/bring", &bring_body(hub, &voucher)).await;
+        if let Some(name) = answer.as_deref().and_then(parse_brought) {
+            return Some(name);
+        }
+    }
+    None
 }
 
 /// POST the offer, bounded by ANSWER_TIMEOUT_MS; `Ok(body)` only for a 2xx.
