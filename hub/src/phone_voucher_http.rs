@@ -1,5 +1,5 @@
 //! One approval counts at every venue (intercom#115): the voucher between the venues' hubs. The
-//! rules are in [`crate::phone_access`]; this is their HTTP, on the phone listener of a hub whose
+//! rules are in [`crate::phone_access::voucher`]; this is their HTTP, on the phone listener of a hub whose
 //! `[phone_access]` names `other_hubs`. `404` on any other hub.
 //!
 //! A phone's key is a cookie of one host name, so the hub it comes to does not know it. Its way in:
@@ -31,12 +31,15 @@ use axum::{
 use serde::Deserialize;
 use tokio::sync::Semaphore;
 
-use crate::phone_access::{now_s, PhoneAccess, Vouched, Voucher};
+use crate::phone_access::voucher::{Vouched, Voucher};
+use crate::phone_access::{now_s, PhoneAccess};
 use crate::phone_access_http::{end, key_and_secure, with_key, write};
 use crate::webrtc_http::{client_of, refused, Peer, PhoneApi};
 use crate::webrtc_signal::{is_json_content_type, offer_rate, RateLimiter, SignalError};
 
-/// The longest wait for another hub: the phone waits as long before the cutter is asked.
+/// The longest wait for one request to another hub. When the hub goes quiet in the middle, the cutter
+/// is asked after two of these and the page's own 3 s (`OTHER_HUB_TIMEOUT_MS`); one that is down
+/// costs one of them at most.
 const HUB_TIMEOUT: Duration = Duration::from_secs(2);
 /// The most of another hub's answer that is read.
 const MAX_ANSWER_BYTES: usize = 1024;
@@ -102,9 +105,11 @@ impl OtherHubs {
         let Some(page) = page.filter(|_| self.allow("ask", client)) else {
             return Vec::new();
         };
-        let Ok(_room) = self.room.try_acquire() else {
+        let Ok(room) = self.room.clone().try_acquire_owned() else {
             return Vec::new();
         };
+        // Held by the probes: they go on when the phone does not wait for them.
+        let room = Arc::new(room);
         let probes: Vec<_> = self
             .origins
             .iter()
@@ -113,7 +118,13 @@ impl OtherHubs {
                     .client
                     .get(format!("{origin}{PROBE}"))
                     .header(header::ORIGIN, page);
-                (origin, tokio::spawn(probe.send()))
+                let room = room.clone();
+                let answer = async move {
+                    let answer = probe.send().await;
+                    drop(room);
+                    answer
+                };
+                (origin, tokio::spawn(answer))
             })
             .collect();
         let mut answering = Vec::new();
@@ -297,8 +308,14 @@ async fn bring(
             return ask_the_cutter();
         }
     };
-    let Some(admitted) = access.admit(&key, origin, &vouched, now_s()) else {
-        return ask_the_cutter();
+    let admitted = match access.admit(&key, origin, &vouched, now_s()) {
+        Ok(admitted) => admitted,
+        Err(save) => {
+            if let Some(save) = save {
+                tokio::spawn(write(access.clone(), save));
+            }
+            return ask_the_cutter();
+        }
     };
     let (access, leg) = (access.clone(), api.leg.clone());
     // In a task: the phone does not wait for the disk.

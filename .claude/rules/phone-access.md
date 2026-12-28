@@ -1,8 +1,11 @@
 ---
 paths:
   - "hub/src/phone_access*.rs"
+  - "hub/src/phone_access/**"
   - "hub/src/phone_voucher_http.rs"
   - "ui/src/access.rs"
+  - "ui/src/phone/mod.rs"
+  - "ui/src/phone_logic.rs"
   - "tray/src/linux_question.rs"
   - "tests/e2e/access.spec.js"
 ---
@@ -33,8 +36,13 @@ paths:
     answer, and a "no" is a 200. Left: the phone itself cannot reach a hub that its own hub reaches.
   - Chrome asks the user before a public page reaches a private address: a phone on SNV's Wi-Fi that
     opens PP's page, when the router gives SNV's name a local address.
-  - Only an approval given at that hub is passed on, never one that came by a voucher, and none in the
-    learning days (a stranger let in there would get into the other venue too).
+  - Only an approval given at that hub is passed on, never one that came by a voucher, and none while
+    its learning days run. A phone they put on the list counts at the other venue once they are over,
+    so the cutter looks the list through before that.
+  - A turned-away phone brings its voucher too: the hub does not let it in and remembers its approval
+    at the other hub, so a cleared cookie does not help it. A key that was never seen together with
+    that approval (the home-screen app beside Safari) cannot be linked.
   - Another name of the same hub (`interkom-snv.newlevel.media`) has cookies of its own: a phone
     approved under it is found only when the other hub's `other_hubs` lists that name too.
-  - E2E: two names under `venue.localhost` (`a.localhost` and `b.localhost` are two sites).
+  - E2E: two names under `venue.localhost` (`a.localhost` and `b.localhost` are two sites). The hub
+    looks them up itself: CI's container gets them by `--add-host`, dev1 by systemd-resolved.

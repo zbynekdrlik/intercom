@@ -5,9 +5,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use intercom_hub::matrix::Matrix;
+use intercom_hub::phone_access::voucher::{Vouched, Voucher, MAX_VOUCHERS, VOUCHER_S};
 use intercom_hub::phone_access::{
-    now_s, Access, DeviceKey, PhoneAccess, PhoneAccessConfig, Vouched, Voucher, APPROVAL_S,
-    MAX_PHONES, MAX_VOUCHERS, VOUCHER_S,
+    now_s, Access, DeviceKey, PhoneAccess, PhoneAccessConfig, APPROVAL_S, MAX_PHONES,
 };
 use intercom_hub::phone_voucher_http::OtherHubs;
 use intercom_hub::webrtc_http::{phone_router, PhoneApi};
@@ -156,18 +156,30 @@ fn a_phone_the_cutter_here_turned_away_stays_out() {
     let id = b.view(T0).waiting[0].id.clone();
     b.write(b.decide(&id, false, T0).unwrap());
     let later = T0 + 30 * 86_400;
-    for now in [T0, later] {
-        assert!(!b.may_bring(Some(&k), "c", now));
-        assert!(b.admit(&k, SNV, &vouched(1), now).is_none());
-    }
+    b.write(b.admit(&k, SNV, &vouched(1), T0).unwrap_err().unwrap());
+    let b = list(dir.path());
+    assert!(b.admit(&k, SNV, &vouched(1), later).is_err());
+    // Nor with a new cookie here: that approval at SNV is known as his now.
+    assert!(b.admit(&key(), SNV, &vouched(1), later).is_err());
+    assert!(
+        b.admit(&key(), SNV, &vouched(9), T0).is_ok(),
+        "another phone"
+    );
     // Taken off after a voucher let it in: also with a new cookie here.
     let k = key();
-    b.write(b.admit(&k, SNV, &vouched(2), T0).unwrap().save.unwrap());
-    let id = b.view(T0).phones[0].id.clone();
+    b.write(b.admit(&k, SNV, &vouched(2), T0 + 1).unwrap().save.unwrap());
+    let id = b
+        .view(T0 + 1)
+        .phones
+        .iter()
+        .find(|p| p.last_login_s == T0 + 1)
+        .unwrap()
+        .id
+        .clone();
     b.write(b.remove(&id, T0).unwrap().1);
     let b = list(dir.path());
-    assert!(b.admit(&k, SNV, &vouched(2), later).is_none());
-    assert!(b.admit(&key(), SNV, &vouched(2), later).is_none());
+    assert!(b.admit(&k, SNV, &vouched(2), later).is_err());
+    assert!(b.admit(&key(), SNV, &vouched(2), later).is_err());
     // The cutter can still let it in himself.
     approve(&b, &k, "Jozef", later);
     assert!(b.may_join(Some(&k), "c", later));
@@ -200,16 +212,16 @@ fn a_full_list_or_a_strange_id_lets_nobody_in() {
             id: id.into(),
             ..vouched(1)
         };
-        assert!(b.admit(&key(), SNV, &phone, T0).is_none(), "{id:?}");
+        assert!(b.admit(&key(), SNV, &phone, T0).is_err(), "{id:?}");
     }
     let first = key();
     let _ = b.admit(&first, SNV, &vouched(0), T0).unwrap();
     for n in 1..MAX_PHONES {
-        assert!(b.admit(&key(), SNV, &vouched(n), T0).is_some());
+        assert!(b.admit(&key(), SNV, &vouched(n), T0).is_ok());
     }
-    assert!(b.admit(&key(), SNV, &vouched(MAX_PHONES), T0).is_none());
+    assert!(b.admit(&key(), SNV, &vouched(MAX_PHONES), T0).is_err());
     assert!(b.may_join(Some(&first), "c", T0), "nobody lost his place");
-    assert!(b.admit(&key(), SNV, &vouched(7), T0).is_some(), "its own");
+    assert!(b.admit(&key(), SNV, &vouched(7), T0).is_ok(), "its own");
 }
 
 // ---- the config ----------------------------------------------------------------------------------
@@ -265,17 +277,24 @@ struct Hub {
     _dir: tempfile::TempDir,
 }
 
+fn serve(
+    l: tokio::net::TcpListener,
+    access: PhoneAccess,
+    others: &[String],
+) -> tokio::task::JoinHandle<()> {
+    let api = PhoneApi::new(None)
+        .with_access(Some(access))
+        .with_others(OtherHubs::new(others, 16).unwrap());
+    tokio::spawn(async move { axum::serve(l, phone_router(api)).await.unwrap() })
+}
+
 fn start(l: tokio::net::TcpListener, origin: &str, others: &[String]) -> Hub {
     let dir = tempfile::tempdir().unwrap();
     let access = list(dir.path());
-    let api = PhoneApi::new(None)
-        .with_access(Some(access.clone()))
-        .with_others(OtherHubs::new(others, 16).unwrap());
-    let server = tokio::spawn(async move { axum::serve(l, phone_router(api)).await.unwrap() });
     Hub {
-        access,
+        access: access.clone(),
         origin: origin.into(),
-        server,
+        server: serve(l, access, others),
         _dir: dir,
     }
 }
@@ -293,6 +312,27 @@ async fn two_hubs() -> (Hub, Hub) {
         start(l1, &snv, std::slice::from_ref(&pp)),
         start(l2, &pp, std::slice::from_ref(&snv)),
     )
+}
+
+#[tokio::test]
+async fn in_the_learning_days_nobody_is_sent_to_the_other_hub() {
+    let ((l1, snv), (l2, origin)) = (listener().await, listener().await);
+    let snv = start(l1, &snv, std::slice::from_ref(&origin));
+    let dir = tempfile::tempdir().unwrap();
+    let until = now_s() + 86_400;
+    let access = PhoneAccess::load(dir.path().join("phones.json"), Some(until));
+    assert!(!access.may_bring(None, "c", now_s()));
+    assert!(access.may_bring(None, "c", until));
+    let pp = Hub {
+        access: access.clone(),
+        origin: origin.clone(),
+        server: serve(l2, access, std::slice::from_ref(&snv.origin)),
+        _dir: dir,
+    };
+    for phone in [None, Some(cookie(&key()))] {
+        let a = pp.ask(phone.as_deref()).await;
+        assert_eq!(a.body, json!({"state": "approved"}));
+    }
 }
 
 struct Said {
@@ -452,22 +492,20 @@ async fn only_a_configured_hub_is_ever_asked() {
 }
 
 #[tokio::test]
-async fn a_phone_taken_off_here_is_not_even_sent_to_the_other_hub() {
+async fn a_phone_taken_off_here_stays_off_whatever_the_other_hub_says() {
     let (snv, pp) = two_hubs().await;
     let at_snv = known(&snv, "Jozef");
     let k = key();
     let id = approve(&pp.access, &k, "Jozef", now_s());
     let _ = pp.access.remove(&id, now_s()).unwrap();
     let at_pp = cookie(&k);
-    // It has no name here, so the cutter is not asked yet either.
-    assert_eq!(
-        pp.ask(Some(&at_pp)).await.body,
-        json!({"state": "name"}),
-        "the question to the cutter as before"
-    );
-    let v = snv.voucher(&pp.origin, Some(&at_snv)).await.body["voucher"].clone();
-    let b = pp.bring(Some(&at_pp), &snv.origin, &v).await;
-    assert_eq!(b.body, json!({"state": "new"}));
+    // Its page brings the voucher once; then a cleared cookie does not help it either.
+    assert_eq!(pp.ask(Some(&at_pp)).await.body["state"], "new");
+    for here in [at_pp, cookie(&key())] {
+        let v = snv.voucher(&pp.origin, Some(&at_snv)).await.body["voucher"].clone();
+        let b = pp.bring(Some(&here), &snv.origin, &v).await;
+        assert_eq!(b.body, json!({"state": "new"}));
+    }
     assert!(pp.access.view(now_s()).phones.is_empty());
 }
 

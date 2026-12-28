@@ -17,8 +17,8 @@ use crate::js;
 use crate::net::{fetch_plain, fire, json_headers};
 use crate::phone_logic::{
     display_body, display_name, inbound_audio_packets, resume_keeps, returns_with_probe, room_text,
-    version_text, Conn, StatEntry, COUNTDOWN_MS, FREEZE_TICK_MS, HUB_POLL_MS, LOST_LAYER_DELAY_MS,
-    MEDIA_CHECK_MS, NAME_KEY, RESUME_CHECK_MS, RESUME_PROBE_MS,
+    version_text, Conn, StatEntry, COUNTDOWN_MS, DEFAULT_NAME, FREEZE_TICK_MS, HUB_POLL_MS,
+    LOST_LAYER_DELAY_MS, MEDIA_CHECK_MS, NAME_KEY, RESUME_CHECK_MS, RESUME_PROBE_MS,
 };
 
 /// The system part of the old page's globals.
@@ -268,7 +268,8 @@ impl Phone {
     pub(super) fn adopt_name(&self, name: &str) {
         let input = self.refs.name_input.get_untracked();
         let typing = input.is_some_and(|i| !i.value().trim().is_empty());
-        if name.is_empty() || typing || !js::load(NAME_KEY).is_empty() {
+        let none = name.is_empty() || name == DEFAULT_NAME;
+        if none || typing || !js::load(NAME_KEY).is_empty() {
             return;
         }
         js::store(NAME_KEY, name);
