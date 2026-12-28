@@ -396,6 +396,8 @@ fn the_access_answer_and_its_bar_texts() {
     );
     let brought = r#"{"state":"approved","name":"Jozef"}"#;
     assert_eq!(parse_brought(brought), Some("Jozef".to_owned()));
+    let nameless = r#"{"state":"approved","name":"Kameraman"}"#;
+    assert_eq!(parse_brought(nameless), Some(String::new()));
     assert_eq!(parse_brought(r#"{"state":"new"}"#), None);
     assert_eq!(Conn::Waiting.text(), "Čaká na schválenie strihačom");
     assert_eq!(

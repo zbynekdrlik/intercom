@@ -4,7 +4,7 @@
 //! "denied" | "name" | "new"}` and the browser's key cookie. A request without the cookie only gets
 //! one (`new`, the cutter is not asked), so a client that keeps no cookies never fills his screen. A
 //! hub without `[phone_access]` answers `approved`. A page that can bring another venue's voucher
-//! says so (`vouchers: true`); a phone it could help gets `new` with `other_hubs`, the origins to
+//! says so (`vouchers: true`); a phone that is not let in gets `new` with `other_hubs`, the origins to
 //! ask, and the cutter is not asked until the page comes without it ([`crate::phone_voucher_http`]).
 //!
 //! Loopback control listener (its Host / Origin guard included): `GET /api/access` ->

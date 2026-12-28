@@ -162,10 +162,12 @@ pub fn bring_body(hub: &str, voucher: &str) -> String {
     serde_json::json!({ "hub": hub, "voucher": voucher }).to_string()
 }
 
-/// The phone's name in the own hub's answer to a voucher it took; `None` = ask the cutter.
+/// The phone's name in the own hub's answer to a voucher it took (empty = it gave none there either);
+/// `None` = ask the cutter.
 pub fn parse_brought(body: &str) -> Option<String> {
     let answer: serde_json::Value = serde_json::from_str(body).ok()?;
-    (answer["state"] == "approved").then(|| answer["name"].as_str().unwrap_or_default().to_owned())
+    let name = answer["name"].as_str().filter(|n| *n != DEFAULT_NAME);
+    (answer["state"] == "approved").then(|| name.unwrap_or_default().to_owned())
 }
 
 /// The mic toggle's state (`data-state`).
