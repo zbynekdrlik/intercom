@@ -38,6 +38,7 @@ pub mod phone_access_http;
 pub mod phone_away;
 pub mod phone_codec;
 pub mod phone_pacing;
+pub mod phone_voucher_http;
 pub mod picture_gate;
 pub mod picture_leg;
 pub mod pip;

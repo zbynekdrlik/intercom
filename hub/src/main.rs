@@ -404,6 +404,13 @@ async fn main() -> Result<()> {
         )),
         None => None,
     };
+    let other_hubs = match (&matrix.phone_access, &matrix.webrtc) {
+        (Some(access), Some(webrtc)) => {
+            intercom_hub::phone_voucher_http::OtherHubs::new(&access.other_hubs, webrtc.max_phones)
+                .map_err(anyhow::Error::msg)?
+        }
+        _ => None,
+    };
     if let Some(a) = &phone_access {
         tokio::spawn(intercom_hub::phone_access_http::watch_learning(a.clone()));
     }
@@ -464,7 +471,9 @@ async fn main() -> Result<()> {
         listener,
         router(state)
             .merge(phone_router(
-                PhoneApi::new(phone_leg).with_access(phone_access),
+                PhoneApi::new(phone_leg)
+                    .with_access(phone_access)
+                    .with_others(other_hubs),
             ))
             .merge(intercom_hub::config_api::config_router(config_api))
             .merge(intercom_hub::ui_usage_http::phone_ingest(usage))

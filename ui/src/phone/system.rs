@@ -263,6 +263,19 @@ impl Phone {
         });
     }
 
+    /// The name the other venue's hub knows this phone by (intercom#115), for a page that has none
+    /// here; one being typed stays.
+    pub(super) fn adopt_name(&self, name: &str) {
+        let input = self.refs.name_input.get_untracked();
+        let typing = input.is_some_and(|i| !i.value().trim().is_empty());
+        if name.is_empty() || typing || !js::load(NAME_KEY).is_empty() {
+            return;
+        }
+        js::store(NAME_KEY, name);
+        self.ui.name_sheet_open.set(false);
+        self.show_name();
+    }
+
     /// The name form's submit: stored, shown, and sent to the hub for the live session.
     pub fn save_name(self: &Rc<Self>) {
         let Some(input) = self.refs.name_input.get_untracked() else {

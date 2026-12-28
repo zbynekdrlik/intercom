@@ -18,6 +18,8 @@ turn = "cloudflare"
 # phone that connects is approved by itself: the event of 27.12.2026 puts the crew on the list.
 [phone_access]
 learn_until = "2026-12-28"
+# A phone approved at the other venue is let in here, and one approved here is let in there.
+other_hubs = ["https://interkom-pp.newlevel.media"]
 
 [video]
 socket = "/run/intercom-picture/picture.sock"

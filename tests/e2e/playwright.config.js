@@ -66,6 +66,13 @@ module.exports = defineConfig({
       use: { ...devices["iPhone 14"], baseURL: webrtcHub.BASE_URL },
       testMatch: /picture\.spec\.js$/,
     },
+    // The same engine for the approval at another venue (intercom#115): the cookie of the other hub.
+    {
+      name: "access-webkit",
+      use: { ...devices["iPhone 14"] },
+      testMatch: /access\.spec\.js$/,
+      grep: /every engine/,
+    },
     // The in-hub WebRTC phone leg (intercom#42): the phone page on the REAL hub with
     // adapter = "webrtc". Each spec starts, kills and restarts that hub itself (webrtc-hub.js).
     {

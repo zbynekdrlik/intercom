@@ -371,6 +371,34 @@ fn the_access_answer_and_its_bar_texts() {
     for bad in ["", "{}", "<html>", "{\"state\":\"x\"}", "{\"state\":1}"] {
         assert_eq!(parse_access(bad), None, "{bad}");
     }
+    // Another venue's hub may know the phone.
+    use intercom_ui::phone_logic::{
+        access_body, bring_body, other_hubs, parse_brought, parse_voucher,
+    };
+    assert_eq!(
+        access_body("Jozef", true),
+        r#"{"display":"Jozef","vouchers":true}"#
+    );
+    assert_eq!(
+        other_hubs(r#"{"state":"new","other_hubs":["https://a.b",1]}"#),
+        ["https://a.b"]
+    );
+    for none in ["", r#"{"state":"new"}"#, r#"{"other_hubs":"x"}"#] {
+        assert!(other_hubs(none).is_empty(), "{none}");
+    }
+    assert_eq!(parse_voucher(r#"{"voucher":"ab"}"#), Some("ab".to_owned()));
+    for none in ["", "[]", r#"{"voucher":null}"#] {
+        assert_eq!(parse_voucher(none), None, "{none}");
+    }
+    assert_eq!(
+        bring_body("https://a.b", "ab"),
+        r#"{"hub":"https://a.b","voucher":"ab"}"#
+    );
+    let brought = r#"{"state":"approved","name":"Jozef"}"#;
+    assert_eq!(parse_brought(brought), Some("Jozef".to_owned()));
+    let nameless = r#"{"state":"approved","name":"Kameraman"}"#;
+    assert_eq!(parse_brought(nameless), Some(String::new()));
+    assert_eq!(parse_brought(r#"{"state":"new"}"#), None);
     assert_eq!(Conn::Waiting.text(), "Čaká na schválenie strihačom");
     assert_eq!(
         (Conn::Waiting.as_str(), Conn::Refused.as_str()),

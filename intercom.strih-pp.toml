@@ -61,6 +61,15 @@ machine = "strih-pp"
 udp_bind = "0.0.0.0:6992"
 turn = "cloudflare"
 
+# intercom#115 (owner 23.12.2026): the cutter approves a new cameraman. Until this day (UTC) every
+# phone that connects is approved by itself: the services of 30.12.2026 and 3.1.2027 put the crew on
+# the list.
+[phone_access]
+learn_until = "2027-01-04"
+# A phone approved at the other venue is let in here, and one the cutter approved here is let in there
+# (one of the days above is not). SNV's hub has two names, each with its own cookies.
+other_hubs = ["https://interkom.newlevel.media", "https://interkom-snv.newlevel.media"]
+
 [video]
 socket = "/run/intercom-picture/picture.sock"
 enabled = true

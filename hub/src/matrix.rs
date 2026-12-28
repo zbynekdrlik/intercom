@@ -548,6 +548,7 @@ impl Matrix {
 
         if let Some(access) = &raw.phone_access {
             access.learn_until_s().map_err(|e| anyhow!(e))?;
+            access.check_other_hubs().map_err(|e| anyhow!(e))?;
             if raw.webrtc.is_none() || raw.levels.is_empty() {
                 bail!("[phone_access] needs the [webrtc] phones and a [[level]]: the cutter answers on the level listener (intercom#115)");
             }

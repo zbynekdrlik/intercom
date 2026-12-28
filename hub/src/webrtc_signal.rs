@@ -581,9 +581,14 @@ struct OfferBody {
     last_page: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-struct DisplayBody {
-    display: String,
+/// A page's question whether its phone may join; its name alone is the display route's body.
+#[derive(Debug, Deserialize)]
+pub struct AccessBody {
+    /// As the phone sent it (empty = it has no name yet).
+    pub display: String,
+    /// The page can still bring another hub's voucher ([`crate::phone_voucher_http`]).
+    #[serde(default)]
+    pub vouchers: bool,
 }
 
 /// Parse and check an offer body: the size limits first (before any JSON is parsed), then the shape.
@@ -613,17 +618,15 @@ pub fn parse_offer_body(body: &[u8]) -> Result<OfferRequest, SignalError> {
 
 /// Parse a `POST /api/phone/<id>/display` body.
 pub fn parse_display_body(body: &[u8]) -> Result<String, SignalError> {
-    parse_raw_display(body).map(|d| clean_display(&d))
+    parse_access_body(body).map(|b| clean_display(&b.display))
 }
 
-/// The `display` of a body as the phone sent it (empty = it has no name yet).
-pub fn parse_raw_display(body: &[u8]) -> Result<String, SignalError> {
+/// Parse a `POST /api/phone/access` body.
+pub fn parse_access_body(body: &[u8]) -> Result<AccessBody, SignalError> {
     if body.len() > MAX_SIGNAL_BODY_BYTES {
         return Err(SignalError::TooLarge);
     }
-    let b: DisplayBody =
-        serde_json::from_slice(body).map_err(|e| SignalError::BadRequest(e.to_string()))?;
-    Ok(b.display)
+    serde_json::from_slice(body).map_err(|e| SignalError::BadRequest(e.to_string()))
 }
 
 /// A page's word on whether it is visible.

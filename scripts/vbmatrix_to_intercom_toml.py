@@ -64,6 +64,8 @@ HUB = {
 # box's LAN addresses and leaves out the Dante leg, which it knows from `[dlink] iface`. `max_phones`
 # stays the hub's default (16).
 PHONES_LEARN_UNTIL = "2026-12-28"
+# The other venue's hub (strih-pp), whose approval of a phone counts here too (intercom#115).
+PHONES_OTHER_HUBS = ["https://interkom-pp.newlevel.media"]
 WEBRTC = {
     "udp_bind": "0.0.0.0:6992",
     "turn": "cloudflare",
@@ -458,6 +460,9 @@ def render(model):
     out.append("# phone that connects is approved by itself: the event of 27.12.2026 puts the crew on the list.")
     out.append("[phone_access]")
     out.append(f'learn_until = "{PHONES_LEARN_UNTIL}"')
+    out.append("# A phone approved at the other venue is let in here, and one approved here is let in there.")
+    hubs = ", ".join(f'"{h}"' for h in PHONES_OTHER_HUBS)
+    out.append(f"other_hubs = [{hubs}]")
     out.append("")
 
     out.append("[video]")

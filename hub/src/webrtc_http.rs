@@ -5,6 +5,7 @@
 //!   removed in 1.9.43 (the page no longer asks; kept for a page from before 1.9.43 still open on a
 //!   phone, and for the box checks). A hub without the webrtc leg answers an offer 503;
 //! - `POST /api/phone/access {display}`: may this phone join (`crate::phone_access_http`);
+//! - `/api/phone/voucher...`: another venue's approval counts here (`crate::phone_voucher_http`);
 //! - `POST /api/phone/offer {sdp, display, replaces?}` -> `{id, sdp}` (403 not approved by the
 //!   cutter (intercom#115), 415 not JSON, 429 rate
 //!   limited, 413 too large, 400 bad body / offer, 503 no slot or no webrtc leg);
@@ -38,6 +39,7 @@ use axum::{
 
 use crate::phone_access::{now_s, DeviceKey, PhoneAccess};
 use crate::phone_access_http::{joined, key_and_secure, with_key, write};
+use crate::phone_voucher_http::{voucher_router, OtherHubs};
 use crate::webrtc_leg::WebrtcHandle;
 use crate::webrtc_signal::{
     client_key, is_json_content_type, offer_rate, parse_display_body, parse_offer_body,
@@ -60,6 +62,8 @@ pub struct PhoneApi {
     pub guard: Arc<Mutex<OfferGuard>>,
     /// The phones the cutter approved (intercom#115); `None` = every phone joins.
     pub access: Option<PhoneAccess>,
+    /// The other venues' hubs, whose approval counts here too.
+    pub others: Option<OtherHubs>,
 }
 
 impl PhoneApi {
@@ -79,12 +83,18 @@ impl PhoneApi {
                 log: RefusalLog::default(),
             })),
             access: None,
+            others: None,
         }
     }
 
     /// Only phones on this list join.
     pub fn with_access(self, access: Option<PhoneAccess>) -> Self {
         PhoneApi { access, ..self }
+    }
+
+    /// An approval at these hubs counts here too.
+    pub fn with_others(self, others: Option<OtherHubs>) -> Self {
+        PhoneApi { others, ..self }
     }
 }
 
@@ -97,6 +107,7 @@ pub fn phone_router(api: PhoneApi) -> Router {
         .route("/api/phone/:id/display", post(display))
         .route("/api/phone/:id/page", post(page))
         .route("/api/phone/:id", delete(leave))
+        .merge(voucher_router())
         // One byte over the limit is enough for parse_* to answer 413 instead of axum's own.
         .layer(DefaultBodyLimit::max(MAX_SIGNAL_BODY_BYTES + 1))
         .with_state(api)
@@ -149,8 +160,11 @@ fn count_refusal(api: &PhoneApi, leg: &WebrtcHandle, e: &SignalError, client: &s
     }
 }
 
+/// The TCP peer as `http_serve` attaches it.
+pub(crate) type Peer = Option<Extension<ConnectInfo<SocketAddr>>>;
+
 /// Who asks: the key of the rate limits.
-fn client_of(headers: &HeaderMap, peer: Option<Extension<ConnectInfo<SocketAddr>>>) -> String {
+pub(crate) fn client_of(headers: &HeaderMap, peer: Peer) -> String {
     let text = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
     client_key(
         text("cf-connecting-ip"),
@@ -162,7 +176,7 @@ fn client_of(headers: &HeaderMap, peer: Option<Extension<ConnectInfo<SocketAddr>
 async fn access(
     State(api): State<PhoneApi>,
     headers: HeaderMap,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Peer,
     body: Bytes,
 ) -> Response {
     if !is_json_content_type(
@@ -173,13 +187,13 @@ async fn access(
         return refused(SignalError::UnsupportedMediaType);
     }
     let client = client_of(&headers, peer);
-    crate::phone_access_http::ask(api.access, &headers, client, &body).await
+    crate::phone_access_http::ask(api.access, api.others, &headers, client, &body).await
 }
 
 async fn offer(
     State(api): State<PhoneApi>,
     headers: HeaderMap,
-    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
+    peer: Peer,
     body: Bytes,
 ) -> Response {
     let Some(leg) = api.leg.clone() else {

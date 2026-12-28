@@ -462,7 +462,9 @@ jobs:
     # served it at ~110 kB/s: 18 min, the job's whole bound, twice. Bump the tag with the package.
     container:
       image: mcr.microsoft.com/playwright:v1.58.0-noble
-      options: --ipc=host
+      # The two venues of access.spec.js (intercom#115): the hub looks the names up itself.
+      options: >-
+        --ipc=host --add-host pp.venue.localhost:127.0.0.1 --add-host snv.venue.localhost:127.0.0.1
     # A container step defaults to `sh -e` (dash, no pipefail); bash runs `-eo pipefail`.
     defaults:
       run:

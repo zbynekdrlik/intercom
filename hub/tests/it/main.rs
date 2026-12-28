@@ -47,6 +47,7 @@ mod phone_away_36;
 mod phone_codec_1345;
 mod phone_ingress_buffer_1345;
 mod phone_pacing_1345;
+mod phone_voucher_115;
 mod pip_36;
 mod program_audio_1344;
 mod return_addr_1431;
