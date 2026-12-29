@@ -91,10 +91,12 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
   order. The VBAN fohabl leg is dropped (intercom#69), and so are lv1/mbc (dead on the 13.12.2026 event).
 - **Changing `rx` names over a saved state (dstack v1.5.3, dstack#718):** the state file records the
   config's channel names (`#@` lines). A name the TOML changes wins and the channel keeps its
-  subscription; a name set in Dante Controller stays while the TOML keeps its own. A file without
-  the record (written before v1.5.3) keeps its saved names at the first start, so a rename made
-  together with that upgrade is ignored. Routing is by number, so audio is unaffected. Pinned by
-  `strih_snv_s_device_loads_over_the_phase_1_state_file`. Which source feeds Master/Click is the
+  subscription; a name set in Dante Controller stays while the TOML keeps its own. At the first
+  start over a file without the record (written before v1.5.3) the saved names stay and the TOML's
+  are recorded, so a rename made before that start is ignored for good: change the name once more, or
+  in Dante Controller. Only a saved name that clashes with another channel's TOML name gives way.
+  Routing is by number, so audio is unaffected. The hub pins the names with and without the record
+  (`strih_snv_s_device_loads_over_the_phase_1_state_file`); the rest is dstack's own test matter. Which source feeds Master/Click is the
   owner's call, and the TX names belong to that device: dstack never picks them.
 - **Two devices on one address** (the hub + OBS's strih-obs) need distinct ARC/CMC/flows ports and
   process ids; the info port 8700 is shared by dstack itself. camera-box's nft names the RX range.
