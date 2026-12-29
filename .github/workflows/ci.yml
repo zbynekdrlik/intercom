@@ -264,6 +264,8 @@ jobs:
           { sudo grep -rl packages.microsoft.com /etc/apt/sources.list.d || true; } | xargs -r sudo rm -f
           sudo apt-get -o Acquire::Retries=5 update
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libgtk-3-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev
+          # The tray's own windows are tested on a real X server with the boxes' window manager.
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends xvfb openbox xterm xdotool
 
       - name: Check formatting
         run: cargo fmt --all -- --check
