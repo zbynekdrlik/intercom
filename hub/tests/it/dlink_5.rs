@@ -1116,9 +1116,9 @@ fn more_rx_channels_than_the_hub_reads_are_refused() {
 
 #[test]
 fn strih_snv_s_device_loads_over_the_phase_1_state_file() {
-    // 1.9.3 ran with rx = ["Master", "Click"]. dstack keeps a saved file's channel names and adds the
-    // config's for the new channels, compared case-insensitively: a new name equal to an old one
-    // up to case would refuse the state and the device would never start.
+    // 1.9.3 ran with rx = ["Master", "Click"], beside which the config's "CLICK BEAT 3" and "GUIDE"
+    // are new channels. dstack compares names case-insensitively: a clash would once have refused
+    // the state, and the device would never have started.
     let m = Matrix::from_toml(include_str!("../../../intercom.strih-snv.toml")).unwrap();
     let mut d = m.dlink.unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -1130,16 +1130,30 @@ fn strih_snv_s_device_loads_over_the_phase_1_state_file() {
     dstack::device::DeviceState::from_config(&old)
         .save(&d.state_file)
         .unwrap();
-
+    let recorded = std::fs::read_to_string(&d.state_file).unwrap();
     let dev = d.link_config(48_000).device().unwrap();
-    let state = dstack::device::DeviceState::load_or_default(&dev)
-        .expect("the 1.9.4 device state loads over 1.9.3's file");
-    // The saved names hold for the old channels (dstack keeps a Controller rename), the config's
-    // for the new: Dante Controller lists "Master"/"Click" on RX 1/2 until someone renames them.
-    // Routing is by number, so PA 0DB L/R still arrive there.
-    assert_eq!(state.rx, ["Master", "Click", "CLICK BEAT 3", "GUIDE"]);
-    // The declared ones hold on the channels nobody subscribed in Dante Controller.
-    assert!(state.subscriptions[0].is_some() && state.subscriptions[1].is_some());
+    let load = || {
+        let state = dstack::device::DeviceState::load_or_default(&dev)
+            .expect("the device state loads over the older file");
+        // The declared subscriptions hold on the channels nobody subscribed in Dante Controller.
+        assert!(state.subscriptions[0].is_some() && state.subscriptions[1].is_some());
+        state.rx
+    };
+
+    // A file from before dstack v1.5.3 does not say which names came from the config, so the saved
+    // ones hold. Both strih boxes have such a file at their first start with v1.5.3.
+    let unrecorded: String = recorded
+        .lines()
+        .filter(|l| !l.starts_with("#@"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_ne!(unrecorded, recorded, "v1.5.3 records the config's names");
+    std::fs::write(&d.state_file, unrecorded).unwrap();
+    assert_eq!(load(), ["Master", "Click", "CLICK BEAT 3", "GUIDE"]);
+
+    // With the record a name the config changed wins (dstack#718).
+    std::fs::write(&d.state_file, recorded).unwrap();
+    assert_eq!(load(), ["PA 0DB L", "PA 0DB R", "CLICK BEAT 3", "GUIDE"]);
 }
 
 // --- the flow ports come from the device's slot (dstack v0.6.117, intercom#28) -------------------
