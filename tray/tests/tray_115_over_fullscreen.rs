@@ -1,7 +1,8 @@
 //! intercom#115, strih-snv 29.12.2026: the question about a new cameraman was up, but under
 //! vswitcher's full-screen window. Openbox puts the focused full-screen window over every other
 //! one, also one "always on top". The real tray program under a real Openbox: the cutter's click
-//! on Áno has to reach it. Needs Xvfb, openbox, xterm and xdotool.
+//! on Áno has to reach it. Needs Xvfb, openbox, xterm, xdotool and
+//! xrandr.
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Read, Write};
@@ -154,17 +155,38 @@ fn the_question_is_answered_over_a_full_screen_window() {
     // vswitcher started again while a question is up.
     let _second = desk.full_screen("cover two");
 
-    // The buttons wait a second for a click meant for what was there before.
-    std::thread::sleep(Duration::from_millis(1500));
+    // The screen gets smaller while the question is up: it follows. Later than the second after
+    // which the buttons come alive, because that lays the window out anew anyway.
+    std::thread::sleep(Duration::from_secs(2));
+    let small = "0 800 0 0 800 600 0 0 600";
+    let mode: Vec<&str> = ["--newmode", "800x600"]
+        .into_iter()
+        .chain(small.split(' '))
+        .collect();
+    for args in [
+        &mode[..],
+        &["--addmode", "screen", "800x600"],
+        &["--output", "screen", "--mode", "800x600"],
+    ] {
+        let done = desk.command("xrandr").args(args).status().unwrap();
+        assert!(done.success(), "xrandr {args:?}");
+    }
+    desk.until("the question inside the smaller screen", || {
+        let at = desk.xdotool(&["getwindowgeometry", "--shell", &id]);
+        field(&at, "X=") + field(&at, "WIDTH=") <= 800
+            && field(&at, "Y=") + field(&at, "HEIGHT=") <= 600
+    });
+
     let at = desk.xdotool(&["getwindowgeometry", "--shell", &id]);
     let (x, y) = (
         field(&at, "X=") + field(&at, "WIDTH=") / 4,
         field(&at, "Y=") + field(&at, "HEIGHT=") - 30,
     );
-    let (x, y) = (x.to_string(), y.to_string());
-    desk.xdotool(&["mousemove", &x, &y]);
-    desk.xdotool(&["click", "1"]);
-    let answer = answers.recv_timeout(Duration::from_secs(5));
+    desk.xdotool(&["mousemove", &x.to_string(), &y.to_string()]);
+    let answer = (0..10).find_map(|_| {
+        desk.xdotool(&["click", "1"]);
+        answers.recv_timeout(Duration::from_secs(1)).ok()
+    });
     let answer = answer.expect("the click on Áno did not reach the question");
     assert!(answer.starts_with("POST /api/access/a1 "), "{answer}");
     assert!(answer.ends_with("{\"approve\":true}"), "{answer}");
