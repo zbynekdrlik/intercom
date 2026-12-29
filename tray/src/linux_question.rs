@@ -1,6 +1,6 @@
 //! The question about a new cameraman (intercom#115, owner 23.12.2026: "vyskočiť na strih pc otázka
 //! napravo dole"): one small window in the bottom right corner, name + Áno / Nie. It never takes
-//! the keyboard focus (no `accept_focus`, no `focus_on_map`, type hint Notification) and stays
+//! the keyboard focus, lies over a full-screen window too (both: `WindowType::Popup`) and stays
 //! until it is answered or the phone is gone. Which newcomer it shows is
 //! `intercom_tray::question_for` (tested); this is the GTK shell.
 
@@ -40,17 +40,13 @@ pub struct Question {
 
 impl Question {
     pub fn new(addr: SocketAddr) -> Self {
-        let window = gtk::Window::new(gtk::WindowType::Toplevel);
+        // Popup = the window manager does not manage it. Openbox puts the focused full-screen window
+        // (vswitcher) over every managed one, also over `keep_above` (29.12.2026).
+        let window = gtk::Window::new(gtk::WindowType::Popup);
         window.set_title(TITLE);
         window.set_type_hint(gtk::gdk::WindowTypeHint::Notification);
         window.set_decorated(false);
         window.set_resizable(false);
-        window.set_accept_focus(false);
-        window.set_focus_on_map(false);
-        window.set_keep_above(true);
-        window.set_skip_taskbar_hint(true);
-        window.set_skip_pager_hint(true);
-        window.stick();
         window.set_default_size(WIDTH, -1);
 
         let text = gtk::Label::new(Some("Pustiť do interkomu nového kameramana?"));
