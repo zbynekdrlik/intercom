@@ -63,7 +63,10 @@ impl Desktop {
     fn full_screen(&self, title: &str) -> Running {
         let args = ["-fullscreen", "-T", title, "-e", "sleep", "120"];
         let window = self.start("xterm", &args);
+        // Activated by hand, as by a click into it: a window that opens while openbox still starts
+        // is not given the focus.
         self.until(title, || {
+            self.xdotool(&["search", "--name", title, "windowactivate"]);
             self.xdotool(&["getactivewindow", "getwindowname"]) == title
         });
         window
@@ -106,7 +109,12 @@ fn hub() -> (SocketAddr, Receiver<String>) {
                 }
                 ""
             };
-            let _ = s.write_all(format!("HTTP/1.0 200 OK\r\n\r\n{body}").as_bytes());
+            let status = if body.is_empty() {
+                "204 No Content"
+            } else {
+                "200 OK"
+            };
+            let _ = s.write_all(format!("HTTP/1.0 {status}\r\n\r\n{body}").as_bytes());
         }
     });
     (addr, rx)
@@ -126,6 +134,8 @@ fn the_question_is_answered_over_a_full_screen_window() {
     let (_x, display) = x_server();
     let desk = Desktop { display, home };
     let _wm = desk.start("openbox", &[]);
+    // Only a window manager says which desktop is shown.
+    desk.until("openbox", || !desk.xdotool(&["get_desktop"]).is_empty());
     let _first = desk.full_screen("cover one");
 
     let (addr, answers) = hub();
