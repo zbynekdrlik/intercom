@@ -22,6 +22,9 @@ paths:
 - `[phone_access]` needs a `[[level]]`: the cutter's routes are on the loopback listener.
 - The question window never takes the focus, and its buttons wait 1 s: the next question appears
   under the mouse that answered the last one.
+- The window is one the window manager does not manage (`WindowType::Popup`): Openbox puts the focused
+  full-screen window over every managed one, "always on top" included, so vswitcher hid the question
+  (strih-snv, 29.12.2026). Check a tray window over vswitcher, not over an empty desktop.
 - Check the window under `xvfb-run` + openbox with an xterm as the focused window: `/api/phone/access`
   asked twice with one made-up cookie (`interkom_device=` + 64 hex) makes a question.
 - The picture, `/api/state` and `/api/ice` stay open to everybody, as before; the approval is for the sound.

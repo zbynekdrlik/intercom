@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "intercom-tray"
-version = "2.1.1"
+version = "2.1.2"
 dependencies = [
  "glib 0.22.11",
  "gtk",
