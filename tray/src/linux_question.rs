@@ -71,13 +71,7 @@ impl Question {
         window.add(&frame);
         window.connect_delete_event(|_, _| glib::Propagation::Stop);
         // The height follows the name's length: keep the corner.
-        window.connect_size_allocate(|w, a| {
-            if let Some((x, y)) = bottom_right((a.width(), a.height()), &monitors()) {
-                if w.position() != (x, y) {
-                    w.move_(x, y);
-                }
-            }
-        });
+        window.connect_size_allocate(|w, a| to_the_corner(w, (a.width(), a.height())));
 
         let state = Rc::new(RefCell::new(State::default()));
         for (button, answer, control) in [(&yes, true, USAGE_YES), (&no, false, USAGE_NO)] {
@@ -113,6 +107,10 @@ impl Question {
                 }
             }
             Some(n) => {
+                // The screen can change while the question is up, and nobody else moves this window.
+                if s.shown.is_some() {
+                    to_the_corner(&self.window, self.window.size());
+                }
                 if self.name.text() != n.name {
                     self.name.set_markup(&format!(
                         "<span size='x-large' weight='bold'>{}</span>",
@@ -133,6 +131,14 @@ impl Question {
                     });
                 }
             }
+        }
+    }
+}
+
+fn to_the_corner(window: &gtk::Window, size: (i32, i32)) {
+    if let Some((x, y)) = bottom_right(size, &monitors()) {
+        if window.position() != (x, y) {
+            window.move_(x, y);
         }
     }
 }
