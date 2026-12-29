@@ -89,10 +89,11 @@ capability) with the dsync service as fallback (a loopback UDP poll, works under
 - **The cut-over (converter `DANTE_REPLACES = "fohabl"`):** every fohabl point (cutters -8/-10 dB,
   speakers) reads `foh_dante`, same channel/output/gain; `rx` order = fohabl-strih's channel
   order. The VBAN fohabl leg is dropped (intercom#69), and so are lv1/mbc (dead on the 13.12.2026 event).
-- **Growing `rx` over a saved state:** dstack keeps the saved names for the old channels and adds
-  the config's for the new, compared case-insensitively; a new name equal to an old one refuses the
-  state and the device never starts (1.9.3's `Click` vs `CLICK`). The old channels also keep their
-  saved NAMES (Controller shows them until renamed); routing is by number, so audio is unaffected. Pinned by
+- **Changing `rx` names over a saved state (dstack v1.5.3, dstack#718):** the state file records the
+  config's channel names (`#@` lines). A name the TOML changes wins and the channel keeps its
+  subscription; a name set in Dante Controller stays while the TOML keeps its own. A file without
+  the record (written before v1.5.3) keeps its saved names at the first start, so a rename made
+  together with that upgrade is ignored. Routing is by number, so audio is unaffected. Pinned by
   `strih_snv_s_device_loads_over_the_phase_1_state_file`. Which source feeds Master/Click is the
   owner's call, and the TX names belong to that device: dstack never picks them.
 - **Two devices on one address** (the hub + OBS's strih-obs) need distinct ARC/CMC/flows ports and
