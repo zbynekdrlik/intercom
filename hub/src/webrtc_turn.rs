@@ -242,6 +242,11 @@ pub struct TurnTransmit {
     pub data: Vec<u8>,
 }
 
+/// An address a public TURN service gives a permission for: global unicast IPv4.
+pub(crate) fn is_global_peer(ip: IpAddr) -> bool {
+    matches!(ip, IpAddr::V4(v4) if is_global_v4(v4))
+}
+
 /// A global unicast IPv4 address: not 0.0.0.0/8, RFC 1918, 100.64/10, 127/8, 169.254/16,
 /// 192.0.0.0/24, 198.18.0.0/15, 224/4 or 240/4 (and not the broadcast).
 fn is_global_v4(ip: Ipv4Addr) -> bool {

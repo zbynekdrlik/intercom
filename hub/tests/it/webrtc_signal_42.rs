@@ -9,8 +9,8 @@ use intercom_hub::matrix::{Matrix, ADAPTER_WEBRTC, JANUS_REMOVED};
 use intercom_hub::webrtc_http::transport_json;
 use intercom_hub::webrtc_signal::{
     clean_display, client_key, filter_offer_candidates, is_json_content_type, is_lan_candidate,
-    offer_rate, parse_display_body, parse_offer_body, pending_cap, PhoneId, RateLimiter,
-    RefusalLog, SignalError, SlotTable, TurnMode, WebrtcConfig, DEFAULT_DISPLAY,
+    offer_candidate_ips, offer_rate, parse_display_body, parse_offer_body, pending_cap, PhoneId,
+    RateLimiter, RefusalLog, SignalError, SlotTable, TurnMode, WebrtcConfig, DEFAULT_DISPLAY,
     DEFAULT_MAX_PHONES, DEFAULT_UDP_BIND, MAX_DISPLAY_CHARS, MAX_OFFER_CANDIDATES, MAX_SDP_BYTES,
     MAX_SIGNAL_BODY_BYTES,
 };
@@ -635,4 +635,48 @@ fn implausible_offer_candidates_are_dropped() {
     let (out, dropped) = filter_offer_candidates(&many, &own);
     assert_eq!(out.matches("a=candidate").count(), MAX_OFFER_CANDIDATES);
     assert_eq!(dropped, 20 - MAX_OFFER_CANDIDATES);
+}
+
+// intercom#146: a browser lists its host addresses first. On a machine with many of them the public
+// and the relayed address came after the eighth line, the hub dropped them, asked the relay for no
+// permission and the phone never connected from outside the hall.
+#[test]
+fn many_host_addresses_leave_the_public_ones_in_the_offer() {
+    let own: Vec<SocketAddr> = vec!["10.77.8.202:6992".parse().unwrap()];
+    let mut lines: Vec<String> = (0..8)
+        .map(|i| format!("a=candidate:h{i} 1 udp 2122260223 10.9.{i}.5 50000 typ host"))
+        .collect();
+    lines.push("a=candidate:l1 1 udp 2122260223 169.254.7.7 50000 typ host".into());
+    lines.push("a=candidate:l2 1 udp 2122260223 100.104.8.1 50000 typ host".into());
+    lines.push("a=candidate:l3 1 udp 2122260223 fe80::1 50000 typ host".into());
+    lines.push("a=candidate:l4 1 udp 2122260223 2a00:1450::5 50000 typ host".into());
+    // One public address behind many ports: it needs one permission, so it takes one place.
+    lines.extend((0..10).map(|i| {
+        format!(
+            "a=candidate:s{i} 1 udp 1686052607 84.16.1.2 {} typ srflx",
+            51000 + i
+        )
+    }));
+    lines.push("a=candidate:r1 1 udp 41885439 172.65.1.1 40000 typ relay".into());
+    lines.push("a=candidate:r2 1 udp 41885439 172.65.1.9 40001 typ relay".into());
+    let total = lines.len();
+    let sdp = format!("v=0\r\n{}\r\na=ice-ufrag:abcd\r\n", lines.join("\r\n"));
+
+    let (out, dropped) = filter_offer_candidates(&sdp, &own);
+    let ips = offer_candidate_ips(&out);
+    for public in ["84.16.1.2", "172.65.1.1", "172.65.1.9"] {
+        assert!(
+            ips.contains(&public.parse().unwrap()),
+            "{public} kept: {out}"
+        );
+    }
+    // The cap stays, and the places left over go to the first of the others, in the offer's order.
+    assert_eq!(out.matches("a=candidate").count(), MAX_OFFER_CANDIDATES);
+    assert_eq!(dropped, total - MAX_OFFER_CANDIDATES);
+    let kept: Vec<&str> = out
+        .lines()
+        .filter_map(|l| l.strip_prefix("a=candidate:")?.split(' ').next())
+        .collect();
+    assert_eq!(kept, ["h0", "h1", "h2", "h3", "h4", "s0", "r1", "r2"]);
+    assert!(out.starts_with("v=0\r\n") && out.ends_with("a=ice-ufrag:abcd\r\n"));
 }

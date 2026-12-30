@@ -363,24 +363,50 @@ impl RefusalLog {
 /// The offer's `a=candidate` lines the hub keeps: UDP, a port of 1024 or more, a unicast address
 /// that is not one of the hub's own, at most [`MAX_OFFER_CANDIDATES`]; `.local` mDNS names are
 /// kept (str0m ignores them). The hub runs ICE-lite, so it never sends a check to any of them;
-/// they are kept for the phase-3 TURN permissions only. Returns the SDP and how many were dropped.
+/// they are kept for the phase-3 TURN permissions only. So the places go first to what the relay
+/// can use, each global IPv4 address once, and the other lines take what is left: a browser lists
+/// its host addresses first, and eight of them left no place for the public ones (intercom#146).
+/// The kept lines stay in the offer's order. Returns the SDP and how many were dropped.
 pub fn filter_offer_candidates(sdp: &str, own: &[SocketAddr]) -> (String, usize) {
-    let mut kept = 0usize;
+    let mut public: Vec<IpAddr> = Vec::new();
+    // The line numbers of the candidates the relay can use, and of the other plausible ones.
+    let mut keep: Vec<usize> = Vec::new();
+    let mut rest: Vec<usize> = Vec::new();
+    for (n, line) in sdp.lines().enumerate() {
+        let Some(cand) = line.strip_prefix("a=candidate:") else {
+            continue;
+        };
+        if !plausible_candidate(cand, own) {
+            continue;
+        }
+        match candidate_ip(cand) {
+            Some(ip) if crate::webrtc_turn::is_global_peer(ip) && !public.contains(&ip) => {
+                if keep.len() < MAX_OFFER_CANDIDATES {
+                    public.push(ip);
+                    keep.push(n);
+                }
+            }
+            _ => rest.push(n),
+        }
+    }
+    let free = MAX_OFFER_CANDIDATES - keep.len();
+    keep.extend(rest.into_iter().take(free));
+
     let mut dropped = 0usize;
     let mut out = String::with_capacity(sdp.len());
-    for line in sdp.split_inclusive('\n') {
-        let body = line.trim_end_matches(['\r', '\n']);
-        if let Some(cand) = body.strip_prefix("a=candidate:") {
-            if kept < MAX_OFFER_CANDIDATES && plausible_candidate(cand, own) {
-                kept += 1;
-            } else {
-                dropped += 1;
-                continue;
-            }
+    for (n, line) in sdp.split_inclusive('\n').enumerate() {
+        if line.starts_with("a=candidate:") && !keep.contains(&n) {
+            dropped += 1;
+            continue;
         }
         out.push_str(line);
     }
     (out, dropped)
+}
+
+/// The address of an `a=candidate:` line's value; `None` for a `.local` mDNS name.
+fn candidate_ip(cand: &str) -> Option<IpAddr> {
+    cand.split_whitespace().nth(4)?.parse().ok()
 }
 
 /// The IP addresses of an (already filtered) offer's `a=candidate:` lines, each once, in order;
@@ -392,11 +418,7 @@ pub fn offer_candidate_ips(sdp: &str) -> Vec<IpAddr> {
         let Some(cand) = line.trim_end().strip_prefix("a=candidate:") else {
             continue;
         };
-        if let Some(ip) = cand
-            .split_whitespace()
-            .nth(4)
-            .and_then(|a| a.parse::<IpAddr>().ok())
-        {
+        if let Some(ip) = candidate_ip(cand) {
             if !out.contains(&ip) {
                 out.push(ip);
             }
