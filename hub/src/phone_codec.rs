@@ -13,7 +13,7 @@
 //! libopus comes from the `opus` crate, whose `opusic-sys` builds the bundled libopus source with
 //! cmake. No system libopus is needed at build time or at run time.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 
 use crate::phone_pacing::{rx_gap, RxGap, FRAME_48K, MAX_CONCEAL_FRAMES};
 
@@ -81,7 +81,7 @@ impl TxEncoder {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RxDecoded {
     /// 48 kHz mono samples: the concealed frames (if any) followed by the packet's own audio.
-    /// Empty for a dropped duplicate or late packet.
+    /// Empty for a dropped duplicate or late packet, and for one that carries no audio.
     pub samples: Vec<i16>,
     /// Frames rebuilt by FEC or PLC because packets before this one were lost.
     pub concealed_frames: u32,
@@ -134,9 +134,6 @@ impl RxDecoder {
         if gap == RxGap::Stale {
             return Ok(RxDecoded::default());
         }
-        if payload.is_empty() {
-            return Err(anyhow!("phone: empty RTP payload (seq {seq})"));
-        }
         self.last_seq = Some(seq);
         let lost = match gap {
             RxGap::Lost(n) => n.min(MAX_CONCEAL_FRAMES),
@@ -144,13 +141,27 @@ impl RxDecoder {
         };
         let mut samples = Vec::with_capacity(FRAME_48K * (lost as usize + 1));
         let mut frame = vec![0i16; FRAME_48K];
+        // A packet with no audio (padding, intercom#149) uses up its number and nothing else. It
+        // has no FEC either, so every frame lost before it is concealed.
+        let has_audio = !payload.is_empty();
+        let by_plc = if has_audio {
+            lost.saturating_sub(1)
+        } else {
+            lost
+        };
         // Frames lost before the one right ahead of this packet: packet-loss concealment.
-        for _ in 1..lost {
+        for _ in 0..by_plc {
             let n = self
                 .dec
                 .decode(&[], &mut frame, false)
                 .context("opus PLC")?;
             samples.extend_from_slice(&frame[..n]);
+        }
+        if !has_audio {
+            return Ok(RxDecoded {
+                samples,
+                concealed_frames: u32::from(lost),
+            });
         }
         // The frame right before this packet: rebuilt from this packet's in-band FEC.
         if lost > 0 {
