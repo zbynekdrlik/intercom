@@ -118,6 +118,43 @@ fn a_loss_before_an_empty_packet_is_still_concealed() {
     assert_eq!(total, 3 * FRAME_48K, "no hole and nothing made up");
 }
 
+/// Two frames lost in a row: both concealed, before a packet with audio and before an empty one.
+#[test]
+fn two_frames_lost_in_a_row_are_both_concealed() {
+    let mut enc = TxEncoder::new().unwrap();
+    let pkt = enc.encode(&tone(1)).unwrap();
+    for (next, own) in [(&pkt[..], 1), (&[][..], 0)] {
+        let mut dec = RxDecoder::new().unwrap();
+        dec.decode(1, &pkt).unwrap();
+        let d = dec.decode(4, next).unwrap();
+        assert_eq!(d.concealed_frames, 2);
+        assert_eq!(d.samples.len(), (2 + own) * FRAME_48K);
+    }
+}
+
+/// intercom#149: an empty packet first, twice in a row, or after a long gap makes up no audio.
+#[test]
+fn empty_packets_anywhere_make_up_no_audio() {
+    let mut enc = TxEncoder::new().unwrap();
+    let pkt = enc.encode(&tone(1)).unwrap();
+    let mut dec = RxDecoder::new().unwrap();
+    let steps: [(u16, &[u8]); 7] = [
+        (99, &[]),
+        (100, &pkt),
+        (101, &[]),
+        (102, &[]),
+        (103, &pkt),
+        (5000, &[]),
+        (5001, &pkt),
+    ];
+    for (seq, payload) in steps {
+        let d = dec.decode(seq, payload).unwrap();
+        assert_eq!(d.concealed_frames, 0, "sequence {seq}");
+        let own = usize::from(!payload.is_empty());
+        assert_eq!(d.samples.len(), own * FRAME_48K, "sequence {seq}");
+    }
+}
+
 #[test]
 fn opus_decoder_drops_duplicates_and_resyncs_after_a_long_gap() {
     let input = tone(3);
