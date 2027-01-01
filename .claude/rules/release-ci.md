@@ -96,6 +96,8 @@ paths:
   by another account. Since 1.58.0 (intercom#111) every project runs on dev1 with CI's own browsers
   (`chromium-1208`, `webkit-2248` in `/opt/ms-playwright`); only `webrtc-turn` needs CI's `turnserver`.
   The WebKit of 1.49.1 (2104) crashed at random on CI (a WASM trap, a crashed page).
+  Every WebKit project needs `launchOptions: keepErrno.launchOptions` (intercom#151): without it a
+  page with WebRTC dies at random (`optional:479 ... RTCIceCandidateFields`), a newer Playwright too.
 - A failed E2E test on CI leaves its trace and screenshot in the run's `e2e-failure` artifact: read it
   with `npx playwright show-trace` before any rerun.
 - Since intercom#34 the E2E run also starts the REAL hub (`start-levels-hub.js`, the `levels`
