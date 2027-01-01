@@ -73,6 +73,12 @@ module.exports = defineConfig({
       testMatch: /access\.spec\.js$/,
       grep: /every engine/,
     },
+    // What keeps the WebKit projects' pages alive on Linux (intercom#151).
+    {
+      name: "webkit-errno",
+      use: { ...devices["iPhone 14"] },
+      testMatch: /keep-errno\.spec\.js$/,
+    },
     // The in-hub WebRTC phone leg (intercom#42): the phone page on the REAL hub with
     // adapter = "webrtc". Each spec starts, kills and restarts that hub itself (webrtc-hub.js).
     {
