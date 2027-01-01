@@ -20,6 +20,7 @@
 const { defineConfig, devices } = require("@playwright/test");
 const levelsEnv = require("./levels-env");
 const webrtcHub = require("./webrtc-hub");
+const keepErrno = require("./keep-errno");
 
 const PORT = Number(process.env.INTERKOM_E2E_PORT || 8792);
 
@@ -46,6 +47,7 @@ function phone() {
 
 module.exports = defineConfig({
   testDir: ".",
+  globalSetup: require.resolve("./keep-errno"),
   timeout: 45000,
   fullyParallel: false,
   workers: 1,
@@ -63,20 +65,20 @@ module.exports = defineConfig({
     // the microphone lean on Chromium's fake media devices, which WebKit lacks.
     {
       name: "iphone-webkit",
-      use: { ...devices["iPhone 14"], baseURL: webrtcHub.BASE_URL },
+      use: { ...devices["iPhone 14"], baseURL: webrtcHub.BASE_URL, launchOptions: keepErrno.launchOptions },
       testMatch: /picture\.spec\.js$/,
     },
     // The same engine for the approval at another venue (intercom#115): the cookie of the other hub.
     {
       name: "access-webkit",
-      use: { ...devices["iPhone 14"] },
+      use: { ...devices["iPhone 14"], launchOptions: keepErrno.launchOptions },
       testMatch: /access\.spec\.js$/,
       grep: /every engine/,
     },
     // What keeps the WebKit projects' pages alive on Linux (intercom#151).
     {
       name: "webkit-errno",
-      use: { ...devices["iPhone 14"] },
+      use: { ...devices["iPhone 14"], launchOptions: keepErrno.launchOptions },
       testMatch: /keep-errno\.spec\.js$/,
     },
     // The in-hub WebRTC phone leg (intercom#42): the phone page on the REAL hub with
@@ -105,6 +107,7 @@ module.exports = defineConfig({
       use: {
         ...devices["Desktop Safari"],
         baseURL: levelsEnv.CONTROL_URL,
+        launchOptions: keepErrno.launchOptions,
       },
     },
   ],

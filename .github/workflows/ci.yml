@@ -505,7 +505,8 @@ jobs:
           fi
           python3 --version
       # intercom#42 phase 3: webrtc-turn.spec.js runs a REAL TURN server (coturn's turnserver).
-      - name: coturn (the forced-relay spec)
+      # A C compiler: keep-errno.c, without which WebKit's pages die at random (intercom#151).
+      - name: coturn (the forced-relay spec) and a C compiler
         # A stuck apt fetch must fail fast (23.11.2026: one hung 1.5 h under the 6 h job default).
         timeout-minutes: 10
         env:
@@ -513,8 +514,9 @@ jobs:
         run: |
           set -euo pipefail
           apt-get -o Acquire::Retries=5 update
-          apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn
+          apt-get -o Acquire::Retries=5 install -y --no-install-recommends coturn gcc libc6-dev
           command -v turnserver
+          command -v cc
       - name: npm ci
         working-directory: tests/e2e
         run: npm ci
